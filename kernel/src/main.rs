@@ -174,6 +174,10 @@ pub(crate) fn kernel_main() -> ! {
     console::status_info("task b");
     console::status_ok("scheduler");
 
+    // Every PCI function's BARs, read and sized while this CPU is the only
+    // one running and no driver has its device yet (`pci::scan`).
+    pci::scan();
+
     smp::init();
     // Prove cross-CPU scheduling: spawn workers that record cpu_id.
     smp_smoke();

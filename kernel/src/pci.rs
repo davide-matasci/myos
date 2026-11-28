@@ -42,67 +42,181 @@ fn enable_mem_master(bdf: Bdf) {
     write32(bdf, 4, v);
 }
 
-/// Decode BAR `index` as MMIO. Handles 64-bit BARs. Returns (bus address,
-/// size): the CPU's is `arch_pci::bus_to_cpu`'s.
-pub fn bar_mmio(bdf: Bdf, index: u8) -> Option<(u64, u64)> {
-    if index > 5 {
-        return None;
-    }
-    let off = 0x10 + index * 4;
-    let lo = read32(bdf, off);
-    if lo == 0 || lo == 0xFFFF_FFFF {
-        return None;
-    }
-    if lo & 1 != 0 {
-        return None;
-    }
-    let is64 = (lo & 0x6) == 0x4;
-    if is64 && index >= 5 {
-        return None;
-    }
-    let orig_hi = if is64 { read32(bdf, off + 4) } else { 0 };
+/// A function's BARs as the kernel found them.
+///
+/// Sizing a BAR (all ones written, read back, the address restored) takes
+/// the function's registers out of the memory map for a moment, so it is
+/// done once, before the other CPUs start and before any driver runs
+/// ([`scan`]); afterwards `bar_mmio` and `bar_io` answer from here, and a
+/// driver that asks again (a rescan, the MSI-X table of a controller that
+/// is running) no longer writes the BAR under its device.
+struct Function {
+    bdf: (u8, u8, u8),
+    /// Vendor and device: another card in the slot is another function.
+    id: u32,
+    /// How many BAR registers its header has: 6, a bridge's 2, or none.
+    bars: usize,
+    /// Each BAR register as it is.
+    value: [u32; 6],
+    /// Each as it reads once all ones are written: the bits it decodes,
+    /// so its size.
+    mask: [u32; 6],
+}
 
-    write32(bdf, off, 0xFFFF_FFFF);
-    if is64 {
-        write32(bdf, off + 4, 0xFFFF_FFFF);
-    }
-    let mask_lo = read32(bdf, off);
-    let mask_hi = if is64 { read32(bdf, off + 4) } else { 0 };
-    write32(bdf, off, lo);
-    if is64 {
-        write32(bdf, off + 4, orig_hi);
+/// A BAR, decoded.
+struct Bar {
+    io: bool,
+    /// Its bus address: 0 when the firmware assigned none.
+    addr: u64,
+    size: u64,
+    is64: bool,
+}
+
+impl Function {
+    /// Read the function's BARs, sizing each register.
+    fn probe(bdf: Bdf) -> Function {
+        let bars = match header_type(bdf) & 0x7F {
+            0 => 6,
+            1 => 2,
+            _ => 0,
+        };
+        let (mut value, mut mask) = ([0u32; 6], [0u32; 6]);
+        for i in 0..bars {
+            let off = 0x10 + 4 * i as u8;
+            value[i] = read32(bdf, off);
+            write32(bdf, off, 0xFFFF_FFFF);
+            mask[i] = read32(bdf, off);
+            write32(bdf, off, value[i]);
+        }
+        Function { bdf: (bdf.bus, bdf.slot, bdf.func), id: read32(bdf, 0), bars, value, mask }
     }
 
-    let mut addr = if is64 {
-        (u64::from(orig_hi) << 32) | u64::from(lo & 0xFFFF_FFF0)
-    } else {
-        u64::from(lo & 0xFFFF_FFF0)
-    };
-    let size = if is64 {
-        let mask = (u64::from(mask_hi) << 32) | u64::from(mask_lo & 0xFFFF_FFF0);
-        (!mask).wrapping_add(1)
-    } else {
-        u64::from((!(mask_lo & 0xFFFF_FFF0)).wrapping_add(1))
-    };
-    if size == 0 || !size.is_power_of_two() {
-        return None;
+    fn bdf(&self) -> Bdf {
+        Bdf { bus: self.bdf.0, slot: self.bdf.1, func: self.bdf.2 }
     }
-    if addr == 0 {
-        addr = (arch_pci::mmio_assign() + size - 1) & !(size - 1);
-        write32(bdf, off, (addr as u32) | (lo & 0xF));
-        if is64 {
-            write32(bdf, off + 4, (addr >> 32) as u32);
+
+    /// Call `each` with every BAR the function implements and the index
+    /// of its (first) register.
+    fn each_bar(&self, mut each: impl FnMut(usize, Bar)) {
+        let mut i = 0;
+        while i < self.bars {
+            let (lo, mask) = (self.value[i], self.mask[i]);
+            let is64 = lo & 0x7 == 0x4 && i + 1 < self.bars;
+            let size = if lo & 1 != 0 {
+                // Bits 31:16 of an I/O BAR may read as 0 on a 16-bit decoder.
+                let mask = mask & 0xFFFF_FFFC;
+                let mask = if mask & 0xFFFF_0000 == 0 { mask | 0xFFFF_0000 } else { mask };
+                u64::from((!mask).wrapping_add(1))
+            } else if is64 {
+                let mask = (u64::from(self.mask[i + 1]) << 32) | u64::from(mask & 0xFFFF_FFF0);
+                (!mask).wrapping_add(1)
+            } else {
+                u64::from((!(mask & 0xFFFF_FFF0)).wrapping_add(1))
+            };
+            if size.is_power_of_two() {
+                let addr = if lo & 1 != 0 {
+                    u64::from(lo & 0xFFFF_FFFC)
+                } else if is64 {
+                    (u64::from(self.value[i + 1]) << 32) | u64::from(lo & 0xFFFF_FFF0)
+                } else {
+                    u64::from(lo & 0xFFFF_FFF0)
+                };
+                each(i, Bar { io: lo & 1 != 0, addr, size, is64 });
+            }
+            i += if is64 { 2 } else { 1 };
         }
     }
-    Some((addr, size))
+
+    /// The BAR whose (first) register is `index`.
+    fn bar(&self, index: u8) -> Option<Bar> {
+        let mut found = None;
+        self.each_bar(|i, bar| {
+            if i == usize::from(index) {
+                found = Some(bar);
+            }
+        });
+        found
+    }
+
+    /// Write BAR register `index`, and keep what it then reads.
+    fn set(&mut self, index: usize, value: u32) {
+        let off = 0x10 + 4 * index as u8;
+        write32(self.bdf(), off, value);
+        self.value[index] = read32(self.bdf(), off);
+    }
+}
+
+static FUNCTIONS: Mutex<Vec<Function>> = Mutex::new(Vec::new());
+
+/// The function at `bdf` among `all`, if it was read and is still the
+/// card that was there.
+fn known(all: &mut Vec<Function>, bdf: Bdf) -> Option<&mut Function> {
+    let i = all.iter().position(|f| f.bdf == (bdf.bus, bdf.slot, bdf.func))?;
+    if all[i].id != read32(bdf, 0) {
+        all.swap_remove(i);
+        return None;
+    }
+    Some(&mut all[i])
+}
+
+/// Run `with` on the function at `bdf`, read now when [`scan`] did not
+/// meet it (it was plugged in since). `None` when there is none.
+fn with_function<R>(bdf: Bdf, with: impl FnOnce(&mut Function) -> Option<R>) -> Option<R> {
+    let mut all = FUNCTIONS.lock();
+    if known(&mut all, bdf).is_none() {
+        if vendor(bdf) == 0xFFFF {
+            return None;
+        }
+        all.push(Function::probe(bdf));
+    }
+    with(known(&mut all, bdf)?)
+}
+
+/// Read and size every function's BARs ([`Function`]). Called while the
+/// boot CPU is the only one running.
+pub fn scan() {
+    *FUNCTIONS.lock() = functions().into_iter().map(Function::probe).collect();
+}
+
+/// Decode BAR `index` as MMIO. Handles 64-bit BARs. Returns (bus address,
+/// size): the CPU's is `arch_pci::bus_to_cpu`'s. One the firmware left
+/// at 0 is assigned from `arch_pci::mmio_assign` (a 32-bit one is not).
+pub fn bar_mmio(bdf: Bdf, index: u8) -> Option<(u64, u64)> {
+    with_function(bdf, |f| {
+        let bar = f.bar(index)?;
+        let i = usize::from(index);
+        if bar.io || f.value[i] == 0 {
+            return None;
+        }
+        let mut addr = bar.addr;
+        if addr == 0 {
+            addr = (arch_pci::mmio_assign() + bar.size - 1) & !(bar.size - 1);
+            f.set(i, (addr as u32) | (f.value[i] & 0xF));
+            if bar.is64 {
+                f.set(i + 1, (addr >> 32) as u32);
+            }
+        }
+        Some((addr, bar.size))
+    })
 }
 
 pub fn cfg_read32(bus: u8, slot: u8, func: u8, off: u8) -> u32 {
     read32(Bdf { bus, slot, func }, off)
 }
 
+/// Write a configuration register of the function. A BAR's new address
+/// (not the all ones a driver sizes it with) is kept for [`bar_mmio`] and
+/// [`bar_io`].
 pub fn cfg_write32(bus: u8, slot: u8, func: u8, off: u8, val: u32) {
-    write32(Bdf { bus, slot, func }, off, val)
+    let bdf = Bdf { bus, slot, func };
+    write32(bdf, off, val);
+    let reg = off & !3;
+    if (0x10..0x28).contains(&reg) && val != 0xFFFF_FFFF {
+        let i = usize::from(reg - 0x10) / 4;
+        if let Some(f) = known(&mut FUNCTIONS.lock(), bdf).filter(|f| i < f.bars) {
+            f.value[i] = read32(bdf, reg);
+        }
+    }
 }
 
 pub fn enable(bus: u8, slot: u8, func: u8) {
@@ -113,31 +227,20 @@ pub fn enable(bus: u8, slot: u8, func: u8) {
 /// size). One the firmware left at 0 is assigned from the host bridge's
 /// I/O window (`arch_pci::io_assign`).
 pub fn bar_io(bdf: Bdf, index: u8) -> Option<(u32, u32)> {
-    if index > 5 {
-        return None;
-    }
-    let off = 0x10 + index * 4;
-    let lo = read32(bdf, off);
-    if lo & 1 == 0 || lo == 0xFFFF_FFFF {
-        return None;
-    }
-    write32(bdf, off, 0xFFFF_FFFF);
-    let mask = read32(bdf, off) & 0xFFFF_FFFC;
-    write32(bdf, off, lo);
-    // Bits 31:16 of an I/O BAR may read as 0 on a 16-bit decoder.
-    let mask = if mask & 0xFFFF_0000 == 0 { mask | 0xFFFF_0000 } else { mask };
-    let size = (!mask).wrapping_add(1);
-    if size == 0 || !size.is_power_of_two() {
-        return None;
-    }
-    let mut addr = lo & 0xFFFF_FFFC;
-    if addr == 0 {
-        addr = arch_pci::io_assign(size)?;
-        write32(bdf, off, addr | 1);
-    }
-    let cmd = read32(bdf, 4);
-    write32(bdf, 4, cmd | 0x0001); // I/O space
-    Some((addr, size))
+    with_function(bdf, |f| {
+        let bar = f.bar(index)?;
+        if !bar.io {
+            return None;
+        }
+        let (mut addr, size) = (bar.addr as u32, bar.size as u32);
+        if addr == 0 {
+            addr = arch_pci::io_assign(size)?;
+            f.set(usize::from(index), addr | 1);
+        }
+        let cmd = read32(bdf, 4);
+        write32(bdf, 4, cmd | 0x0001); // I/O space
+        Some((addr, size))
+    })
 }
 
 /// Map I/O BAR `bar`: where its registers are (x86_64: the first port;
