@@ -526,6 +526,9 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   - At most 1024 distinct files mapped at once; a file mapping past that
     is read in whole.
   - A 256 MiB `brk` heap.
+  - An 8 MiB stack for the main thread (as Linux's default limit; a
+    thread's is what `pthread_create` was asked for). Its top 256 KiB is
+    mapped at exec, the rest a page at a time as it is touched.
   - 256 fds per process, 2048 open file descriptions in the system, 512
     tasks in total, 64 pipes (and 24 named FIFOs) of 64 KiB each.
   - `/tmp` files of at most 128 MiB each (a write or truncate past that

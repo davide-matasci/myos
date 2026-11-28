@@ -590,8 +590,9 @@ pub(super) fn own_frame(aspace: u64, va: u64) -> Option<u64> {
 
 /// Page in the mmap page at `va` of the current process on its first touch,
 /// from userspace (a page fault) or from a kernel copy: a zeroed frame,
-/// filled from the file that backs the region. False when `va` is in no
-/// region or the region's protection forbids `access`: a real fault.
+/// filled from the file that backs the region; the same for a page of the
+/// main thread's stack below the top an exec maps. False when `va` is in
+/// neither or the region's protection forbids `access`: a real fault.
 ///
 /// A private mapping of a file shares the cache's frame for a page, mapped
 /// read-only, until the first store to it: that store faults (a protection
@@ -682,7 +683,14 @@ pub fn fault_in(va: usize, access: Access) -> bool {
         }
     }
     let prot_gen = PROT_GEN.load(Ordering::SeqCst);
-    let Some((prot, file, left)) = task::mmap_backing(page) else {
+    // The main thread's stack below its mapped top is paged in like an
+    // anonymous mapping, zeroed.
+    let stack = || {
+        task::main_stack()
+            .is_some_and(|(lo, end)| (lo..end).contains(&page))
+            .then_some(((PROT_READ | PROT_WRITE) as u32, None, 1))
+    };
+    let Some((prot, file, left)) = task::mmap_backing(page).or_else(stack) else {
         return false;
     };
     // A device's pages are mapped with the region, never paged in.

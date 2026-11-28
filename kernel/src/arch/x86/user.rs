@@ -15,8 +15,10 @@ pub const USER_WINDOW: u64 = 1 << 39;
 /// reserves 4 GiB aligned to 4 GiB (8 GiB of address space), under the
 /// optional Linux layer.
 pub const MMAP_AREA_PAGES: usize = 1 << 24;
-/// User stack below the heap: 1 MiB.
-pub const USER_STACK_PAGES: usize = 256;
+/// The main thread's stack, below the heap: 8 MiB of address space, what
+/// programs written for Linux count on (clang compiles C++ on it). Its top
+/// is mapped at exec, the rest on first touch (`user::STACK_MAPPED_PAGES`).
+pub const USER_STACK_PAGES: usize = 2048;
 /// Per-process brk heap capacity (mapped on demand by `sys_brk`): 256 MiB.
 /// newlib's malloc grows only by `brk`, and the X server's pixmaps are
 /// screen sized (dwm's is the whole screen, 33 MB at 3840x2160).
