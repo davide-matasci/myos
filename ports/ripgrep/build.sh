@@ -8,14 +8,18 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/ripgrep/versions.env
 . "$ROOT/ports/ripgrep/versions.env"
 
-NIGHTLY="${MYOS_NIGHTLY:-nightly-2026-07-26}"
-# Ensure rust-lld is on PATH (dtolnay toolchain layout).
-RUST_LLD_BIN="$(rustc "+$NIGHTLY" --print sysroot)/lib/rustlib/$(rustc "+$NIGHTLY" -vV | awk '/host:/{print $2}')/bin"
-export PATH="$ROOT/target/newlib-bin:$RUST_LLD_BIN:$PATH"
+# rust-lld on PATH (dtolnay toolchain layout); on myos
+# (scripts/self-host.sh) the rustc app has it there.
+if myos_self_host; then
+  export PATH="$ROOT/target/newlib-bin:$PATH"
+else
+  RUST_LLD_BIN="$(rustc "+$MYOS_NIGHTLY" --print sysroot)/lib/rustlib/$(rustc "+$MYOS_NIGHTLY" -vV | awk '/host:/{print $2}')/bin"
+  export PATH="$ROOT/target/newlib-bin:$RUST_LLD_BIN:$PATH"
+fi
 
 if myos_ripgrep_is_current; then
   echo "ripgrep ELFs up to date"
-  for triple in x86_64-unknown-myos aarch64-unknown-myos riscv64-unknown-myos; do
+  for triple in $MYOS_USER_TRIPLES; do
     src="$ROOT/target/rg-${triple}"
     alias="$ROOT/target/coreutils-rg-${triple}"
     if [ -f "$src" ] && [ ! -f "$alias" ]; then
@@ -33,9 +37,17 @@ fi
 # PCRE2 is the pcre2 package's library (`PORT_DEPS`), built here too when
 # it is not current.
 "$(myos_port_dir pcre2)/build.sh"
-"$ROOT/ports/ripgrep/prepare.sh"
 
 RG="$ROOT/target/ripgrep-src"
+# On myos the tree is the myos-src package's, prepared where the package
+# was built, its crates in the package's vendor/; the link's path to
+# newlib is this tree's.
+if myos_self_host; then
+  sed "s|-L../../target/newlib-|-L$ROOT/target/newlib-|" \
+    "$ROOT/ports/ripgrep/cargo-config.toml" >"$RG/.cargo/config.toml"
+else
+  "$ROOT/ports/ripgrep/prepare.sh"
+fi
 TARGET_JSON_DIR="$ROOT/targets"
 
 build_one() (
@@ -58,7 +70,7 @@ build_one() (
     export PCRE2_INCLUDE_DIR="$pcre2/include"
     export PCRE2_SYS_STATIC=1
     # Host build scripts still need a working CC; pcre2-sys short-circuits via PCRE2_LIB_DIR.
-    cargo "+$NIGHTLY" build \
+    myos_cargo build \
       --profile release-myos \
       --features pcre2 \
       --target "$target_json" \
@@ -82,8 +94,8 @@ build_one() (
   echo "rg -> $out ($(du -h "$out" | awk '{print $1}'))"
 )
 
-for triple in x86_64-unknown-myos aarch64-unknown-myos riscv64-unknown-myos; do
+for triple in $MYOS_USER_TRIPLES; do
   build_one "$triple"
 done
 
-echo "$(myos_ripgrep_version_hash)" >"$MYOS_RIPGREP_VERSION"
+myos_self_host || echo "$(myos_ripgrep_version_hash)" >"$MYOS_RIPGREP_VERSION"

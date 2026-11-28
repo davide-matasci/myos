@@ -314,8 +314,9 @@ selfbuilt`: the kernel and the initramfs that boot came from must be the
 ones that test built, and `init`, the `console` module, `http` and a
 `std` program in it the build's (`/boot/boot/self-built` lists their
 sha256); that `http`, whose LibreSSL was compiled on myos too, then
-fetches a page over TLS, and the `std` programs, whose `std` was, run
-their tests.
+fetches a page over TLS, the `std` programs, whose `std` was, run
+their tests, and ripgrep searches with both its engines (PCRE2 is built
+there too).
 
 ## In CI
 

@@ -333,6 +333,16 @@ self_built_std() {
 	/bin/std/thread && /bin/std/fs
 }
 
+# And its ripgrep, a std program over the PCRE2 built there, has both
+# engines (ports/ripgrep/test.sh): a backreference is PCRE2's alone.
+self_built_rg() {
+	printf 'foobar\nabab\nabcd\n' > /tmp/rgs
+	out=$(/bin/coreutils/rg --no-config --no-mmap -P '(ab)\1' /tmp/rgs)
+	echo "$out"
+	rm -f /tmp/rgs
+	[ "$out" = abab ] && [ "$(echo needle | /bin/coreutils/rg --no-config -c needle)" = 1 ]
+}
+
 # The --sync /etc/rc started in the background: done within two minutes.
 apps_synced() {
 	log=/tmp/get-myos-sync.log
@@ -349,6 +359,7 @@ if [ "$MODE" = selfbuilt ]; then
 	t booted_self_built booted_self_built
 	t self_built_https self_built_https
 	t self_built_std self_built_std
+	t self_built_rg self_built_rg
 	echo "TESTS DONE $passed/$total"
 	exit 0
 fi

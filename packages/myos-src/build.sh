@@ -8,7 +8,8 @@
 #                   `http` links, as its fetch script leaves it; with the
 #                   stamps that tell the scripts there is nothing to fetch.
 #                   The sources of the ports a build on myos makes (oksh,
-#                   sbase, ubase, dropbear, curl, zlib, Limine's tool), as
+#                   sbase, ubase, dropbear, curl, zlib, Limine's tool,
+#                   ripgrep with PCRE2 and the crates it patches), as
 #                   their fetch and prepare scripts leave them.
 #                   And Rust's library with myos in it (rust-std-patch:
 #                   the pinned nightly's rust-src as toolchain/std patches
@@ -16,6 +17,7 @@
 #                   std programs is built from
 #   vendor/         every crate of every workspace in the tree (cargo
 #                   vendor: the root's, each module's, each program's)
+#                   and of ripgrep's
 #   Cargo.lock      beside each workspace's manifest: the versions vendor/
 #                   holds (the repository keeps no lock file)
 #   .cargo/config.toml   the tree's, with crates.io replaced by vendor/
@@ -28,6 +30,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
+# shellcheck source=ports/ripgrep/versions.env
+. "$ROOT/ports/ripgrep/versions.env"
 
 if myos_myos_src_is_current; then
   echo "myos-src up to date"
@@ -83,6 +87,16 @@ port_tree curl-src COPYING include lib src .myos-curl-version
 (cd "$ROOT/target/zlib-src" && port_tree zlib-src LICENSE README ./*.c ./*.h)
 "$ROOT/ports/limine/fetch.sh" >/dev/null
 port_tree limine-src LICENSE limine.c limine-bios-hdd.h .version
+# ripgrep: its tree as prepare.sh leaves it (the myos profile and patches,
+# the lock file its crates are vendored by, below), the crates it takes
+# from target/patched-crates, and PCRE2's library sources.
+"$ROOT/ports/ripgrep/prepare.sh" >/dev/null
+port_tree ripgrep-src
+for crate in errno libc rustix getrandom; do
+  (cd "$ROOT/target/patched-crates" && port_tree patched-crates "$crate"-[0-9]*)
+done
+"$(myos_port_dir pcre2)/fetch.sh" >/dev/null
+port_tree pcre2-src LICENCE.md src
 
 echo "==> myos-src: Rust's library"
 python3 "$OUT/toolchain/std/patches/wire-myos.py" "$OUT/target/rust-std-patch/library" \
@@ -98,8 +112,20 @@ for m in $(find kernel modules user -name Cargo.toml | sort); do
     set -- "$@" -s "$m"
   fi
 done
-cargo vendor --versioned-dirs "$@" vendor >"$OUT/.vendor.toml" 2>"$OUT/.vendor.log" \
+cargo vendor --versioned-dirs "$@" -s target/ripgrep-src/Cargo.toml vendor >"$OUT/.vendor.toml" 2>"$OUT/.vendor.log" \
   || { tail -20 "$OUT/.vendor.log" >&2; exit 1; }
+# pcre2-sys with the build script ripgrep's prepare.sh gives it (the
+# prebuilt PCRE2), whatever the registry's copy had when it was vendored.
+python3 - "vendor/pcre2-sys-$PCRE2_SYS_VERSION" "$ROOT/ports/ripgrep/pcre2-sys-build.rs" <<'PY'
+import hashlib, json, shutil, sys
+
+crate, build_rs = sys.argv[1:]
+shutil.copy(build_rs, crate + "/build.rs")
+path = crate + "/.cargo-checksum.json"
+sums = json.load(open(path))
+sums["files"]["build.rs"] = hashlib.sha256(open(build_rs, "rb").read()).hexdigest()
+json.dump(sums, open(path, "w"))
+PY
 {
   printf '\n# packages/myos-src/build.sh: the crates of the tree are in vendor/.\n'
   sed -n '/^\[source/,$p' "$OUT/.vendor.toml"

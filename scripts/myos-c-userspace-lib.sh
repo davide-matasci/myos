@@ -997,10 +997,11 @@ myos_ripgrep_version_hash() (
 )
 
 myos_ripgrep_is_current() (
-  [ -f "$MYOS_RIPGREP_VERSION" ] \
-    && [ "$(cat "$MYOS_RIPGREP_VERSION")" = "$(myos_ripgrep_version_hash)" ] \
+  myos_self_host \
+    || { [ -f "$MYOS_RIPGREP_VERSION" ] \
+      && [ "$(cat "$MYOS_RIPGREP_VERSION")" = "$(myos_ripgrep_version_hash)" ]; } \
     || return 1
-  for arch in x86_64 aarch64 riscv64; do
+  for arch in $MYOS_ARCHES; do
     triple="${arch}-unknown-myos"
     [ -f "$MYOS_ROOT/target/rg-${triple}" ] || return 1
   done
@@ -1816,12 +1817,13 @@ myos_pcre2_version_hash() (
 )
 
 myos_pcre2_is_current() (
-  [ -f "$MYOS_PCRE2_VERSION" ] \
-    && [ "$(cat "$MYOS_PCRE2_VERSION")" = "$(myos_pcre2_version_hash)" ] \
+  myos_self_host \
+    || { [ -f "$MYOS_PCRE2_VERSION" ] \
+      && [ "$(cat "$MYOS_PCRE2_VERSION")" = "$(myos_pcre2_version_hash)" ]; } \
     || return 1
-  for arch in x86_64 aarch64 riscv64; do
+  for arch in $MYOS_ARCHES; do
     [ -f "$MYOS_ROOT/target/pcre2-${arch}/lib/libpcre2-8.a" ] || return 1
-    [ -f "$MYOS_ROOT/target/pcre2-mlibc-${arch}/lib/libpcre2-8.a" ] || return 1
+    myos_self_host || [ -f "$MYOS_ROOT/target/pcre2-mlibc-${arch}/lib/libpcre2-8.a" ] || return 1
   done
 )
 

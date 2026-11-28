@@ -375,6 +375,14 @@ ones that library vendors, and the sysroot the programs then link
 app's own libraries, which build scripts are compiled against. The
 `std` of the mlibc flavour is the rustc app's.
 
+ripgrep (`/bin/coreutils/rg`) is built over that `std` by its port's
+script (`ports/ripgrep/build.sh`), with PCRE2's library, C against
+newlib, built before it (`packages/pcre2/build.sh`). Its tree is the
+package's (`target/ripgrep-src`, as `prepare.sh` left it where the
+package was built, with the four crates it takes patched in
+`target/patched-crates`), and its crates are in `vendor/` with the
+tree's own.
+
 The script then packs the initramfs, `target/initramfs-<arch>.cpio.zst`:
 the running system's (`/proc/boot/initramfs`) with every module and
 program built here in place of its own. The packer is `user/mkinitramfs`,
@@ -389,9 +397,8 @@ cp target/x86_64-unknown-none/debug/kernel /boot/boot/a/kernel
 cp target/initramfs-x86_64.cpio.zst /boot/boot/a/initramfs
 ```
 
-Not built there yet: mlibc and what links it, and ripgrep (a `std`
-program with PCRE2 in it): the new initramfs has them as the system runs
-them. Nor the boot disk itself (the ESP, Limine). `linux-compat/self-host.sh` is the older way to
+Not built there yet: mlibc and what links it: the new initramfs has them
+as the system runs them. Nor the boot disk itself (the ESP, Limine). `linux-compat/self-host.sh` is the older way to
 the same kernel, through Alpine's toolchain under the Linux layer
 (`docs/linux-compat.md`).
 

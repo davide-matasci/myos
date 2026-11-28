@@ -27,7 +27,9 @@
 #
 # Then the std programs (user/std/build.sh: /bin/std), and before them
 # the std they link: Rust's library with myos in it, built from source for
-# <arch>-unknown-myos (toolchain/std, `-Z build-std`).
+# <arch>-unknown-myos (toolchain/std, `-Z build-std`). And ripgrep
+# (ports/ripgrep/build.sh), a std program with C in it: PCRE2, built
+# before it (packages/pcre2/build.sh) against newlib.
 #
 # Then `cargo build -p kernel` for the kernel's bare-metal target, as the
 # launcher does on the build machine: the kernel, and through
@@ -44,7 +46,7 @@
 #     cp target/initramfs-<arch>.cpio.zst /boot/boot/a/initramfs
 #
 # What is not built here is in that initramfs as the system runs it:
-# mlibc and what links it, ripgrep.
+# mlibc and what links it.
 set -euo pipefail
 
 apps=
@@ -125,6 +127,12 @@ echo "self-host: building std and the std programs for $arch-unknown-myos"
 t1=$(date +%s)
 sh user/std/build.sh
 echo "self-host: std and the std programs built in $(($(date +%s) - t1)) s"
+
+echo "self-host: building ripgrep for $arch-unknown-myos"
+t1=$(date +%s)
+sh ports/ripgrep/build.sh > target/ripgrep-build.log 2>&1 \
+	|| { tail -n 40 target/ripgrep-build.log >&2; exit 1; }
+echo "self-host: ripgrep built in $(($(date +%s) - t1)) s"
 
 # The bare-metal links are lld's own: rustc's linker for a myos program
 # (the app's rust-lld) adds the C library to what it links.
