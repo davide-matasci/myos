@@ -106,6 +106,12 @@ port_tree ripgrep-src
 for crate in errno libc rustix getrandom; do
   (cd "$ROOT/target/patched-crates" && port_tree patched-crates "$crate"-[0-9]*)
 done
+# A build script's crates are built for the system the build runs on,
+# which on myos is rustc's own target, on mlibc: the libc crate gets that
+# flavour too (the patch std's copy and rustc's have), beside the newlib
+# one ripgrep itself is built with.
+(cd "$OUT"/target/patched-crates/libc-[0-9]* \
+  && patch -p1 -s --no-backup-if-mismatch -F0 -i "$ROOT/toolchain/std/patches/libc-myos.patch")
 "$(myos_port_dir pcre2)/fetch.sh" >/dev/null
 port_tree pcre2-src LICENCE.md src
 
