@@ -58,11 +58,6 @@ script: oksh (`/bin/sh`), sbase, ubase, dropbear, curl, Limine's tool, and
 (`target/<port>-myos-build`, `target/curl-src`, `target/zlib-src`,
 `target/limine-src`), fetched and patched where it was built.
 
-Then mlibc (`toolchain/mlibc/build.sh`), for the one arch: meson sets the
-build up and samurai, its ninja, runs it, both apps (the meson package
-and what it needs). The image has its dynamic linker and shared libc
-(`/lib/ld.so`, `/lib/libc.so`).
-
 Then `std` for `<arch>-unknown-myos`, from `target/rust-std-patch`
 (`toolchain/std/build-sysroot.sh`, `cargo -Z build-std`, with the crates
 the library vendors in place of crates.io), and the std programs over it
@@ -74,6 +69,11 @@ Then ripgrep (`ports/ripgrep/build.sh`: `/bin/coreutils/rg`), a std
 program with C in it: PCRE2's library first (`packages/pcre2/build.sh`,
 against newlib), then `cargo build` in `target/ripgrep-src` with the
 crates of `vendor/`.
+
+Then mlibc (`toolchain/mlibc/build.sh`), for the one arch: meson sets the
+build up and samurai, its ninja, runs it, both apps (the meson package
+and what it needs). The image has its dynamic linker and shared libc
+(`/lib/ld.so`, `/lib/libc.so`).
 
 Then `cargo build -p kernel` for the kernel's bare-metal target, as the
 launcher does on a build machine: the kernel, and through
