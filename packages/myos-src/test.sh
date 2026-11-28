@@ -58,7 +58,8 @@ self_kernel() {
 		dropbear-x86_64-unknown-none curl-x86_64-unknown-none limine-x86_64-unknown-none \
 		get-myos-x86_64-unknown-none \
 		myos-sysroot/lib/rustlib/x86_64-unknown-myos/lib std-thread-x86_64-unknown-myos \
-		pcre2-x86_64/lib/libpcre2-8.a rg-x86_64-unknown-myos; do
+		pcre2-x86_64/lib/libpcre2-8.a rg-x86_64-unknown-myos \
+		mlibc-x86_64/lib/libc.a mlibc-x86_64/shared/ld.so; do
 		[ -s $SELF_SRC/target/$sk_f ] || { echo "no target/$sk_f"; return 1; }
 	done
 	sk_fs=$SELF_SRC/target/initramfs-x86_64.cpio.zst
@@ -90,6 +91,8 @@ self_kernel() {
 		echo "$(sha256sum $SELF_SRC/target/curl-x86_64-unknown-none | cut -d' ' -f1) /bin/custom/curl"
 		echo "$(sha256sum $SELF_SRC/target/get-myos-x86_64-unknown-none | cut -d' ' -f1) /bin/etc/get-myos"
 		echo "$(sha256sum $SELF_SRC/target/rg-x86_64-unknown-myos | cut -d' ' -f1) /bin/coreutils/rg"
+		echo "$(sha256sum $SELF_SRC/target/mlibc-x86_64/shared/ld.so | cut -d' ' -f1) /lib/ld.so"
+		echo "$(sha256sum $SELF_SRC/target/mlibc-x86_64/shared/libc.so | cut -d' ' -f1) /lib/libc.so"
 	} > /boot/boot/self-built
 	[ "$(sha256sum /boot/boot/$sk_slot/kernel | cut -d' ' -f1)" = "$(sha256sum $sk_elf | cut -d' ' -f1)" ] \
 		&& [ "$(sha256sum /boot/boot/$sk_slot/initramfs | cut -d' ' -f1)" = "$(sha256sum $sk_fs | cut -d' ' -f1)" ]

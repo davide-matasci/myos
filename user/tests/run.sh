@@ -343,6 +343,13 @@ self_built_rg() {
 	[ "$out" = abab ] && [ "$(echo needle | /bin/coreutils/rg --no-config -c needle)" = 1 ]
 }
 
+# And its mlibc, the dynamic linker and the shared libc: the tests' own
+# dynamic program starts through them, loads an object and unloads it
+# (user/c-mlibc/test.sh).
+self_built_dl() {
+	/bin/etc/mlibc/dl_smoke /bin/etc/mlibc/dl_plugin.so
+}
+
 # The --sync /etc/rc started in the background: done within two minutes.
 apps_synced() {
 	log=/tmp/get-myos-sync.log
@@ -360,6 +367,7 @@ if [ "$MODE" = selfbuilt ]; then
 	t self_built_https self_built_https
 	t self_built_std self_built_std
 	t self_built_rg self_built_rg
+	t self_built_dl self_built_dl
 	echo "TESTS DONE $passed/$total"
 	exit 0
 fi

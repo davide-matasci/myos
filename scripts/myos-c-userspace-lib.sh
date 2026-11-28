@@ -446,6 +446,8 @@ MYOS_LYNX_VERSION="$MYOS_ROOT/target/.myos-lynx-version"
 MYOS_MAKE_VERSION="$MYOS_ROOT/target/.myos-make-version"
 MYOS_LUA_VERSION="$MYOS_ROOT/target/.myos-lua-version"
 MYOS_AWK_VERSION="$MYOS_ROOT/target/.myos-awk-version"
+MYOS_SAMURAI_VERSION="$MYOS_ROOT/target/.myos-samurai-version"
+MYOS_MESON_VERSION="$MYOS_ROOT/target/.myos-meson-version"
 MYOS_PYTHON_VERSION="$MYOS_ROOT/target/.myos-python-version"
 MYOS_SQLITE_VERSION="$MYOS_ROOT/target/.myos-sqlite-version"
 MYOS_LIBEDIT_VERSION="$MYOS_ROOT/target/.myos-libedit-version"
@@ -560,10 +562,11 @@ myos_mlibc_version_hash() (
 )
 
 myos_mlibc_is_current() (
-  [ -f "$MYOS_MLIBC_VERSION" ] \
-    && [ "$(cat "$MYOS_MLIBC_VERSION")" = "$(myos_mlibc_version_hash)" ] \
+  myos_self_host \
+    || { [ -f "$MYOS_MLIBC_VERSION" ] \
+      && [ "$(cat "$MYOS_MLIBC_VERSION")" = "$(myos_mlibc_version_hash)" ]; } \
     || return 1
-  for arch in x86_64 aarch64 riscv64; do
+  for arch in $MYOS_ARCHES; do
     [ -f "$MYOS_ROOT/target/mlibc-${arch}/lib/libc.a" ] && [ -f "$MYOS_ROOT/target/mlibc-${arch}/lib/crt0.o" ] \
       && [ -f "$MYOS_ROOT/target/mlibc-${arch}/shared/ld.so" ] && [ -f "$MYOS_ROOT/target/mlibc-${arch}/shared/libc.so" ] || return 1
   done
@@ -1956,6 +1959,42 @@ myos_awk_is_current() (
     [ -f "$MYOS_ROOT/target/awk-${arch}-unknown-none" ] || return 1
   done
 )
+
+# samurai (packages/samurai), against mlibc: its pin and scripts, and mlibc.
+myos_samurai_version_hash() (
+  h="$(
+    {
+      myos_dep_hash mlibc
+      find "$(myos_port_dir samurai)" -type f -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+    } | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+myos_samurai_is_current() (
+  [ -f "$MYOS_SAMURAI_VERSION" ] \
+    && [ "$(cat "$MYOS_SAMURAI_VERSION")" = "$(myos_samurai_version_hash)" ] \
+    || return 1
+  for arch in x86_64 aarch64 riscv64; do
+    [ -f "$MYOS_ROOT/target/samurai-${arch}-unknown-none" ] || return 1
+  done
+)
+
+# Meson (packages/meson), its source as an app: its pin and scripts.
+myos_meson_version_hash() (
+  h="$(
+    find "$(myos_port_dir meson)" -type f -print0 2>/dev/null \
+      | sort -z | xargs -0 sha256sum | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+myos_meson_is_current() {
+  [ -f "$MYOS_MESON_VERSION" ] \
+    && [ "$(cat "$MYOS_MESON_VERSION")" = "$(myos_meson_version_hash)" ] \
+    && [ -f "$MYOS_ROOT/target/meson/meson.py" ]
+}
 
 # SQLite (packages/sqlite), against mlibc: its pin and scripts, and mlibc.
 # SQLite (packages/sqlite), against mlibc: its pin and scripts, and

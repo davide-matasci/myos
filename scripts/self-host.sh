@@ -13,7 +13,7 @@
 # few GiB under target/.
 #
 #     mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
-#     get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk and python
+#     get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk, python and meson
 #     sh /mnt/apps/myos-src/src/myos/scripts/self-host.sh -r /mnt/apps
 #
 # First newlib and libgloss (toolchain/newlib/build.sh: newlib's own
@@ -23,7 +23,9 @@
 # LibreSSL against it (ports/libressl/build.sh), which `http` links
 # through user/tls, and the ports that are C against newlib, each by its
 # own build script: the shell (oksh), sbase, ubase, dropbear, curl,
-# Limine's tool, and get-myos with the zlib it links.
+# Limine's tool, and get-myos with the zlib it links. And mlibc, the
+# second C library (toolchain/mlibc/build.sh: meson, with samurai as its
+# ninja, both apps), whose dynamic linker and shared libc are in the image.
 #
 # Then the std programs (user/std/build.sh: /bin/std), and before them
 # the std they link: Rust's library with myos in it, built from source for
@@ -45,8 +47,8 @@
 #     cp target/<target>/debug/kernel /boot/boot/a/kernel
 #     cp target/initramfs-<arch>.cpio.zst /boot/boot/a/initramfs
 #
-# What is not built here is in that initramfs as the system runs it:
-# mlibc and what links it.
+# What is not built here is the tests' (the mlibc smokes, the C++
+# runtimes they link): the image has nothing else.
 set -euo pipefail
 
 apps=
@@ -58,10 +60,10 @@ fi
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 
 # The rest runs in the view of the apps (run-myos): cargo, rustc, clang,
-# lld, make, awk and python on PATH. MYOS_SELF_HOST tells
+# lld, make, awk, python, meson and its ninja on PATH. MYOS_SELF_HOST tells
 # the tree's scripts where they run (scripts/myos-c-userspace-lib.sh).
 if [ -z "${MYOS_SELF_HOST-}" ]; then
-	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} rustc,make,awk,python:/bin/sh "$SRC/scripts/self-host.sh" "$@"
+	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} rustc,make,awk,python,meson:/bin/sh "$SRC/scripts/self-host.sh" "$@"
 fi
 
 # The kernel's target (soft float) and the programs' (hard float, where
@@ -117,6 +119,14 @@ for port in ports/oksh ports/sbase ports/ubase ports/dropbear ports/curl ports/l
 		|| { tail -n 40 "target/$name-build.log" >&2; exit 1; }
 	echo "self-host: $name built in $(($(date +%s) - t1)) s"
 done
+
+# mlibc: what the image has of it is the dynamic linker and the shared
+# libc (/lib/ld.so, /lib/libc.so and its like).
+echo "self-host: building mlibc for $arch"
+t1=$(date +%s)
+sh toolchain/mlibc/build.sh > target/mlibc-build.log 2>&1 \
+	|| { tail -n 40 target/mlibc-build.log >&2; exit 1; }
+echo "self-host: mlibc built in $(($(date +%s) - t1)) s"
 
 # cargo's settings for every build below. RUSTC_BOOTSTRAP: the tree's
 # unstable ones (.cargo/config.toml: an artifact dependency, a JSON

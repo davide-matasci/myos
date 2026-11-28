@@ -4,7 +4,8 @@
 #
 #   the tree        every checked-in file (git ls-files)
 #   target/         the crates the tree patches, as their prepare scripts
-#                   leave them (acpi, smoltcp), and LibreSSL's source, which
+#                   leave them (acpi, smoltcp), mlibc's source as its
+#                   fetch and patch scripts leave it, and LibreSSL's, which
 #                   `http` links, as its fetch script leaves it; with the
 #                   stamps that tell the scripts there is nothing to fetch.
 #                   The sources of the ports a build on myos makes (oksh,
@@ -60,6 +61,16 @@ echo "==> myos-src: newlib's source"
 mkdir -p "$OUT/target/newlib-src"
 (cd "$ROOT/target/newlib-src" && tar --exclude=./.git -cf - .) | tar -xf - -C "$OUT/target/newlib-src"
 sh "$OUT/toolchain/newlib/patch.sh" >/dev/null
+
+# mlibc as its fetch and patch scripts leave it (the subprojects in place,
+# the myos sysdeps installed), and the compiler-rt builtins its build
+# compiles. A link of the tree is copied as the file it names.
+echo "==> myos-src: mlibc's source"
+"$ROOT/toolchain/mlibc/fetch.sh" >/dev/null
+"$ROOT/toolchain/mlibc/patch.sh" >/dev/null
+mkdir -p "$OUT/target/mlibc-src" "$OUT/target/mlibc-compiler-rt"
+(cd "$ROOT/target/mlibc-src" && tar -h --exclude=.git -cf - .) | tar -xf - -C "$OUT/target/mlibc-src"
+(cd "$ROOT/target/mlibc-compiler-rt" && tar -cf - .) | tar -xf - -C "$OUT/target/mlibc-compiler-rt"
 
 echo "==> myos-src: LibreSSL's source"
 sh "$OUT/ports/libressl/fetch.sh"

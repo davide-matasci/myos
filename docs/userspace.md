@@ -322,7 +322,7 @@ in it runs the build, offline, with no Linux layer:
 
 ```sh
 mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
-get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk and python
+get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk, python and meson
 sh /mnt/apps/myos-src/src/myos/scripts/self-host.sh -r /mnt/apps
 ```
 
@@ -356,6 +356,16 @@ prepare scripts left them where the package was built (the patches
 applied: myos has no `patch`), and curl's CA bundle is the system's
 (`/lib/cacert.pem`). The shell that logs in to the boot of the new
 initramfs, and every tool it runs, are these.
+
+mlibc, the second C library, is built by its own script too
+(`toolchain/mlibc/build.sh`), which is a meson build: the meson app is
+Meson's Python source, run by the python app, and its ninja is the
+samurai app's (`packages/meson`, `packages/samurai`). The source is the
+package's (`target/mlibc-src`, with the subprojects and the myos sysdeps
+in place, and `target/mlibc-compiler-rt`). What the image has of it is
+the dynamic linker and the shared libc (`/lib/ld.so`, `/lib/libc.so` and
+its like); the programs the tests link against it, and the C++ runtimes
+(a CMake build), are still a build machine's.
 
 `MYOS_SELF_HOST` tells the tree's scripts they run on myos: a port is
 current when its outputs exist, since the cache keys of a build machine
@@ -397,8 +407,8 @@ cp target/x86_64-unknown-none/debug/kernel /boot/boot/a/kernel
 cp target/initramfs-x86_64.cpio.zst /boot/boot/a/initramfs
 ```
 
-Not built there yet: mlibc and what links it: the new initramfs has them
-as the system runs them. Nor the boot disk itself (the ESP, Limine). `linux-compat/self-host.sh` is the older way to
+Every program and library of the new initramfs is compiled there. Not
+the boot disk itself (the ESP, Limine), nor the tests module. `linux-compat/self-host.sh` is the older way to
 the same kernel, through Alpine's toolchain under the Linux layer
 (`docs/linux-compat.md`).
 
