@@ -49,6 +49,43 @@ pub fn make_satp(root_phys: u64) -> u64 {
     (8_u64 << 60) | (root_phys >> 12)
 }
 
+/// What this CPU's page tables hold for `va`, for a fault report: the
+/// entry at each level down to the leaf (or to the first one that is not
+/// valid, or that points outside the board's memory: a table that was
+/// written over). A kernel fault at an address that was mapped is either
+/// that, or a device that stopped answering (issue #810, where the
+/// emulator took the access to the wrong device, `docs/testing.md` "QEMU
+/// versions"): this tells them apart.
+pub fn walk_text(va: u64) -> alloc::string::String {
+    use core::fmt::Write;
+    let satp: u64;
+    unsafe {
+        asm!("csrr {s}, satp", s = out(reg) satp, options(nomem, nostack, preserves_flags));
+    }
+    let mut out = alloc::format!(" satp={satp:#x}");
+    if satp >> 60 != 8 {
+        return out;
+    }
+    // QEMU `virt` and the boards the kernel runs on have their memory from
+    // 2 GiB up; the frames in use end below what the allocator counts.
+    let ram = 0x8000_0000u64..0x8000_0000 + crate::mm::usable_frames() * 2 * 4096 + (1 << 30);
+    let mut table = satp_root_phys(satp);
+    for level in (0..3).rev() {
+        if !ram.contains(&table) {
+            let _ = write!(out, " (table at {table:#x}: not memory)");
+            break;
+        }
+        let i = ((va >> (12 + 9 * level)) & 0x1ff) as usize;
+        let pte = unsafe { (*crate::mm::table(table))[i] };
+        let _ = write!(out, " l{level}[{i}]={pte:#x}");
+        if pte & PTE_V == 0 || !pte_is_table(pte) {
+            break;
+        }
+        table = pte_phys(pte);
+    }
+    out
+}
+
 pub fn pte_is_table(pte: u64) -> bool {
     pte & PTE_V != 0 && pte & (PTE_R | PTE_W | PTE_X) == 0
 }

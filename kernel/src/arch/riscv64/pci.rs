@@ -120,3 +120,40 @@ pub fn cfg_write32(bus: u8, slot: u8, func: u8, offset: u8, value: u32) {
 pub fn map_mmio(phys: u64, size: u64) -> Option<usize> {
     paging::map_mmio(phys, size)
 }
+
+/// The PCI function with a memory BAR holding kernel address `va` (where
+/// [`map_mmio`] maps the 32-bit and 64-bit windows), for a fault report:
+/// its command register and that BAR as they read now, which say whether
+/// the function still decodes the address. Empty for any other address.
+pub fn owner_text(va: u64) -> alloc::string::String {
+    let Some(cpu) = va.checked_sub(paging::RELOC_VA).filter(|a| *a >= 1 << 30 && *a < 1 << 37) else {
+        return alloc::string::String::new();
+    };
+    for bdf in crate::pci::functions() {
+        let read = |off: u8| cfg_read32(bdf.bus, bdf.slot, bdf.func, off);
+        let mut bar = 0u8;
+        while bar < 6 {
+            let off = 0x10 + bar * 4;
+            let lo = read(off);
+            let wide = lo & 0x7 == 0x4;
+            let hi = if wide && bar < 5 { read(off + 4) } else { 0 };
+            let at = bus_to_cpu(u64::from(hi) << 32 | u64::from(lo & !0xF));
+            // Its size is not asked for (that writes the BAR): 64 KiB is
+            // more than any of the board's functions decodes.
+            if lo & 1 == 0 && lo & !0xF != 0 && cpu >= at && cpu - at < 0x1_0000 {
+                return alloc::format!(
+                    " pci {:02x}:{:02x}.{} id={:#x} command={:#x} bar{}={:#x}",
+                    bdf.bus,
+                    bdf.slot,
+                    bdf.func,
+                    read(0),
+                    read(4) & 0xFFFF,
+                    bar,
+                    at
+                );
+            }
+            bar += if wide { 2 } else { 1 };
+        }
+    }
+    alloc::string::String::from(" no pci function has a BAR there now")
+}
