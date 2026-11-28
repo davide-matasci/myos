@@ -338,9 +338,10 @@ self_built_std() {
 self_built_rg() {
 	printf 'foobar\nabab\nabcd\n' > /tmp/rgs
 	out=$(/bin/coreutils/rg --no-config --no-mmap -P '(ab)\1' /tmp/rgs)
-	echo "$out"
+	n=$(/bin/coreutils/rg --no-config --no-mmap -c ab /tmp/rgs)
+	echo "$out $n"
 	rm -f /tmp/rgs
-	[ "$out" = abab ] && [ "$(echo needle | /bin/coreutils/rg --no-config -c needle)" = 1 ]
+	[ "$out" = abab ] && [ "$n" = 2 ]
 }
 
 # The --sync /etc/rc started in the background: done within two minutes.
