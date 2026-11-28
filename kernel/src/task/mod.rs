@@ -49,7 +49,7 @@ use crate::arch::switch::{seed_stack, task_switch};
 
 pub const MAX_TASKS: usize = myos_abi::MYOS_MAX_TASKS;
 /// Exec from a syscall runs `load_user_elf` / `copy_user_aspace` on the task
-/// stack (exception frame + the `[USER_STACK_PAGES]` frame array; the image's
+/// stack (exception frame + the `[STACK_MAPPED_PAGES]` frame array; the image's
 /// frames are on the heap). 8 KiB overflowed after widening the user stack to
 /// 64 KiB; 16 KiB then overflowed with a 1024-entry image frame array on the
 /// stack (8 KiB alone, plus stack frames and a nested timer IRQ). Overflow

@@ -67,6 +67,18 @@ const MAX_PATH: usize = fs::vfs::PATH_MAX;
 pub(crate) const MAX_ARGC: usize = 1024;
 pub(crate) const MAX_ENVC: usize = 1024;
 pub(crate) const MAX_EXEC_STRINGS: usize = 128 * 1024;
+/// The pages at the top of the main thread's stack an exec maps: room for
+/// the arguments and the environment (`MAX_EXEC_STRINGS` and their
+/// pointers), which are written before the address space is the current
+/// one. The pages below get their frames on first touch (`fault_in`), down
+/// to `USER_STACK_PAGES`.
+pub(crate) const STACK_MAPPED_PAGES: usize = 64;
+const _: () = assert!(
+    STACK_MAPPED_PAGES <= USER_STACK_PAGES
+        && MAX_EXEC_STRINGS + (MAX_ARGC + MAX_ENVC + 64) * 8 + PAGE <= STACK_MAPPED_PAGES * PAGE
+);
+/// How far below `stack_off` plus the stack's size its mapped top starts.
+pub(crate) const STACK_UNMAPPED_PAGES: usize = USER_STACK_PAGES - STACK_MAPPED_PAGES;
 const SYSERR: usize = usize::MAX;
 /// open(2) of a FIFO for writing with O_NONBLOCK and no reader (ENXIO).
 const SYSERR_ENXIO: usize = usize::MAX - 2;
