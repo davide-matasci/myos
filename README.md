@@ -70,6 +70,9 @@ pages under [`docs/`](docs/) explain each part.
   firmware. CI runs Ubuntu 26.04's QEMU 10.2. The riscv64 boot gets its
   IOMMU only with QEMU 9.2 or later (`-device riscv-iommu-pci`); with
   24.04's QEMU 8.2 it boots without one, and the launcher says so once.
+  QEMU 10.1 and 10.2 have a bug that fails a boot without KVM at random,
+  rarely, and 11.0.3 one that fails the riscv64 `pcidev` tests
+  ([testing](docs/testing.md), "QEMU versions").
 - The tools the build and the boot tests use:
 
 | Tool | Used for |
