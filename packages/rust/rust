@@ -72,6 +72,10 @@ mkdir -p "$X" || exit 1
 # into /usr/local, where musl's loader finds librustc_driver; the server
 # checked against the image's CA bundle, as myos's own clients do, and the
 # tarballs against the channel's sha256s. Their documentation is left out.
+# A download is tried again, as get-alpine's are: the server has left a TLS
+# handshake without an answer and closed it a minute later (CI #2718, the
+# second tarball right after the first), which --connect-timeout ends
+# sooner (the handshake is part of what it times).
 cp /lib/cacert.pem "$X/cacert.pem" || exit 1
 if [ "$(cat "$R/usr/local/.rust-nightly" 2>/dev/null)" != "$NIGHTLY" ]; then
 	echo "rust: fetching the $NIGHTLY toolchain ($HOST)"
@@ -82,7 +86,8 @@ if [ "$(cat "$R/usr/local/.rust-nightly" 2>/dev/null)" != "$NIGHTLY" ]; then
 		for c in $3; do
 			pkg=${c%%:*}-nightly-$2
 			t=/usr/local/$pkg.tar.xz
-			curl -fsSL --cacert /usr/local/libexec/myos/cacert.pem -o $t https://static.rust-lang.org/dist/$1/$pkg.tar.xz
+			curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 30 \
+				--cacert /usr/local/libexec/myos/cacert.pem -o $t https://static.rust-lang.org/dist/$1/$pkg.tar.xz
 			echo "${c#*:}  $t" | sha256sum -c -s
 			# Its one component directory (PKG/COMPONENT/...) straight into
 			# /usr/local: no tree to remove afterwards (issue #584).

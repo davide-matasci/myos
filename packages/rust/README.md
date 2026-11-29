@@ -29,7 +29,8 @@ static.rust-lang.org at run time, the server checked against the image's
 CA bundle and each tarball against the sha256 `versions.env` pins
 (`pin.sh DATE` writes them from that nightly's channel manifest;
 `toolchain/std/bump-nightly.sh --write` runs it), and installs them in the
-root's `/usr/local`. Nothing of the toolchain is in the image or the
+root's `/usr/local`. A download that fails, or a connection the server
+leaves without an answer for 30 s, is tried again, three times. Nothing of the toolchain is in the image or the
 package.
 
 It is that nightly because the std is: the app carries the myos std of
