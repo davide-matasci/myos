@@ -36,8 +36,8 @@ build_arch() (
     clang $(myos_mlibc_hosted_cflags "$arch") -O2 -std=c99 -D_POSIX_C_SOURCE=200809L \
       -c "$SRC/$f" -o "$o"
   done
-  myos_mlibc_link "$arch" "$out" "$@"
-  "$(command -v llvm-strip 2>/dev/null || echo strip)" -s "$out"
+  # Stripped by the linker: the host's strip knows only the host's arch.
+  myos_mlibc_link "$arch" "$out" -s "$@"
   ls -lh "$out"
 )
 
