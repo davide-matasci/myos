@@ -222,9 +222,13 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   test the change never touched. There are no flakes to wave through; a
   re-run can confirm a diagnosis, never replace one, and "intermittent" is
   not a cause (the loop under "Fast local setup" is how one is found). The
-  only exception is a cause a pull request with a potential fix is already
-  open for: say so in a comment, naming it, and wait for it. A cause
-  outside the change gets its own commit in the pull request.
+  only exceptions are a cause a pull request with a potential fix is
+  already open for (say so in a comment, naming it, and wait for it) and
+  the bug of CI's QEMU that `docs/testing.md` describes ("QEMU versions":
+  the xhci panic or the `scause=0x5` trap at a PCI device's registers
+  while the drivers load, nothing else): say so in a comment and re-run
+  the job. A cause outside the change gets its own commit in the pull
+  request.
 - Changing a port's pin or build script changes its cache key; CI rebuilds
   it. The ports matrix of `ci-ports.yml` and the pack/assert lists of the
   build and boot jobs come from the descriptors. Adding a port touches

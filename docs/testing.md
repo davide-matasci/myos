@@ -26,6 +26,37 @@ QEMU emulates, under KVM the host's CPU, both with XSAVE and AVX, as
 real machines have them (`arch/x86/fpu.rs`). The light list then takes about 400 s instead of 670 to 950. CI does
 this for its x86 boots. aarch64 and riscv64 stay under TCG on an x86 host.
 
+### QEMU versions
+
+CI boots with Ubuntu 26.04's QEMU 10.2 (`Dockerfile`). What is known of
+the versions:
+
+- **QEMU 10.1 and 10.2** have a bug in their multi-threaded TCG that
+  fails a boot at random, rarely (issue #810, CI #2710). A CPU's TLB
+  entry for a device's registers holds an index into the list of the
+  memory map's sections; a change of the map renumbers them, and a CPU
+  that reaches its device between another CPU's change and its own TLB
+  flush is given the section that now has the index: another device's
+  registers, or none, which is an access fault on riscv64. A guest
+  changes the map whenever it turns a PCI function's decoding on or off
+  or sizes a BAR, so it happens while the PCI drivers load: xHCI's
+  registers read as garbage (`xhci: panic at array.rs:98`), or a kernel
+  trap with `scause=0x5` at one of them (the riscv64 trap line then
+  shows intact page tables and the function still decoding). The kernel
+  does nothing wrong there, and nothing in it is to be fixed: QEMU 10.0
+  and earlier keep a per-CPU view of the map and 11.0 keeps the section
+  itself in the TLB entry, and neither has the bug; under KVM the
+  guest's accesses do not take this path. On an affected QEMU,
+  `MYOS_TCG_SINGLE=1` (one thread for all CPUs) avoids it.
+- **QEMU 11.0.3** (Ubuntu 26.10's) refuses every translation through a
+  RISC-V IOMMU page table of more than one level: it wants the U bit in
+  the non-leaf entries, which the specification reserves (zero). The
+  riscv64 `pcidev` tests fail on it at their DMA copy. 11.0.2 and
+  earlier do not check the bit, 11.0.4 and later check it in the leaf
+  alone.
+- **Before QEMU 9.2** (Ubuntu 24.04's 8.2) there is no RISC-V IOMMU
+  device: the riscv64 boot has no IOMMU, and the launcher says so once.
+
 ## Selecting tests
 
 Every test carries **tags**: what it needs, what it covers, and its own

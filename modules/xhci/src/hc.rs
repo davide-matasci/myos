@@ -384,8 +384,10 @@ impl Controller {
     pub fn regs(&self) -> Regs {
         // The two offsets the crate builds its register arrays on: one
         // that is not aligned is not the controller's, and the crate
-        // panics on it with a line number alone (issue #810: once at a
-        // boot, cause unknown). What was read is said first.
+        // panics on it with a line number alone (issue #810: QEMU 10.2
+        // gave the read to another device while a driver turned its own
+        // on, `docs/testing.md` "QEMU versions"). What was read is said
+        // first.
         // SAFETY: the BAR the kernel mapped for this controller.
         let cap = |off: usize| unsafe { core::ptr::read_volatile((self.mmio_base + off) as *const u32) };
         let (dboff, rtsoff) = (cap(0x14), cap(0x18));
