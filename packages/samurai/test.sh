@@ -8,7 +8,7 @@ samurai_run() {
 	run-myos samurai:ninja || { cd /; return 1; }
 	[ "$(cat c)" = "one
 one" ] || { cd /; return 1; }
-	run-myos samurai | grep -q 'nothing to do' || { cd /; return 1; }
+	run-myos samurai 2>&1 | grep -q 'nothing to do' || { cd /; return 1; }
 	sleep 1
 	echo two > a
 	run-myos samurai:samu -j 2 || { cd /; return 1; }
