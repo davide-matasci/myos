@@ -15,9 +15,16 @@ if myos_pcre2_is_current; then
   exit 0
 fi
 
-"$HERE/fetch.sh"
+# On myos (scripts/self-host.sh) the source is the myos-src package's, and
+# the library is ripgrep's: against newlib, for the arch it runs on.
+libcs="newlib mlibc"
+if myos_self_host; then
+  libcs=newlib
+else
+  "$HERE/fetch.sh"
+fi
 "$ROOT/toolchain/newlib/build.sh"
-"$ROOT/toolchain/mlibc/build.sh"
+myos_self_host || "$ROOT/toolchain/mlibc/build.sh"
 export PATH="$ROOT/target/newlib-bin:$PATH"
 myos_ensure_llvm_bin
 
@@ -83,9 +90,10 @@ build_arch() (
   echo "pcre2 $arch ($libc): $nobjs objs -> $out/lib/libpcre2-8.a"
 )
 
-for arch in x86_64 aarch64 riscv64; do
-  build_arch "$arch" newlib
-  build_arch "$arch" mlibc
+for arch in $MYOS_ARCHES; do
+  for libc in $libcs; do
+    build_arch "$arch" "$libc"
+  done
 done
-echo "$(myos_pcre2_version_hash)" >"$MYOS_PCRE2_VERSION"
+myos_self_host || echo "$(myos_pcre2_version_hash)" >"$MYOS_PCRE2_VERSION"
 echo "pcre2 build ok"

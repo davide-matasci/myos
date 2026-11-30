@@ -3,7 +3,13 @@
 # Host build scripts, proc-macros, and host-side helper crates must keep the
 # normal linux-gnu sysroot; only explicit cross compiles use the myos overlay.
 set -euo pipefail
-REAL="$(rustc +nightly-2026-07-26 --print sysroot)/bin/rustc"
+# The pinned nightly's rustc; on myos (scripts/self-host.sh) the rustc
+# app's, which is that one.
+if [ -n "${MYOS_SELF_HOST-}" ]; then
+  REAL="$(command -v rustc)"
+else
+  REAL="$(rustc +nightly-2026-07-26 --print sysroot)/bin/rustc"
+fi
 
 host_build=0
 prev=""

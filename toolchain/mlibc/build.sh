@@ -19,7 +19,7 @@ fi
 
 for tool in meson ninja; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "error: $tool not found: apt install meson ninja-build (README.md)" >&2
+    echo "error: $tool not found: apt install meson ninja-build (README.md); on myos the meson app" >&2
     exit 1
   fi
 done
@@ -27,8 +27,12 @@ myos_ensure_llvm_bin
 AR_BIN="$(command -v llvm-ar 2>/dev/null || echo ar)"
 STRIP_BIN="$(command -v llvm-strip 2>/dev/null || echo strip)"
 
-"$HERE/fetch.sh"
-"$HERE/patch.sh"
+# On myos (scripts/self-host.sh) the source is the myos-src package's,
+# fetched and patched where the package was built.
+if ! myos_self_host; then
+  "$HERE/fetch.sh"
+  "$HERE/patch.sh"
+fi
 SRC="$ROOT/target/mlibc-src"
 CRT="$ROOT/target/mlibc-compiler-rt"
 
@@ -174,8 +178,8 @@ C
   fi
 )
 
-build_one x86_64
-build_one aarch64
-build_one riscv64
+for arch in $MYOS_ARCHES; do
+  build_one "$arch"
+done
 
-myos_mlibc_version_hash > "$MYOS_MLIBC_VERSION"
+myos_self_host || myos_mlibc_version_hash > "$MYOS_MLIBC_VERSION"

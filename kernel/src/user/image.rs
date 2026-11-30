@@ -74,11 +74,13 @@ pub(super) fn load_user_elf(bytes: &[u8], base: u64, relocate: bool) -> Option<(
         }
     }
     drop(_scratch_guard);
-    let mut stack_frames = [0u64; USER_STACK_PAGES];
+    // The top of the stack; the rest is paged in when touched.
+    let mut stack_frames = [0u64; STACK_MAPPED_PAGES];
     for frame in &mut stack_frames {
         *frame = mm::alloc_frame_site(5);
     }
-    let aspace = create_aspace(&frames[..n_pages], &stack_frames, base, stack_off);
+    let aspace =
+        create_aspace(&frames[..n_pages], &stack_frames, base, stack_off + (STACK_UNMAPPED_PAGES * PAGE) as u64);
     apply_elf_load_prots(aspace, bytes, base, code_pages);
     map_initial_heap_pages(aspace, base, stack_off);
     let mapped_span = n_pages * PAGE;
@@ -277,6 +279,10 @@ pub(super) fn reload_user_elf(
         free_mapped_page(aspace, va);
         va += PAGE as u64;
     }
+    // And what the old program touched of the stack below its mapped top.
+    for i in 0..STACK_UNMAPPED_PAGES {
+        free_mapped_page(aspace, base + stack_off + (i * PAGE) as u64);
+    }
     flush_user_tlb();
     Some((entry as usize, n_pages * PAGE, stack_off))
 }
@@ -408,10 +414,16 @@ pub(super) fn expand_user_elf(
         map_user_code_page(aspace, va, frame);
         sync_icache(mm::hhdm(frame) as usize, PAGE);
     }
+    // The top of the stack is mapped; what the old program touched below
+    // it goes, and the new one's first touch there gets a zeroed page.
     for i in 0..USER_STACK_PAGES {
         let va = base + new_stack_off + (i * PAGE) as u64;
-        let frame = reuse_or_alloc_frame(aspace, va);
-        map_user_stack_page(aspace, va, frame);
+        if i < STACK_UNMAPPED_PAGES {
+            free_mapped_page(aspace, va);
+        } else {
+            let frame = reuse_or_alloc_frame(aspace, va);
+            map_user_stack_page(aspace, va, frame);
+        }
     }
     map_initial_heap_pages(aspace, base, new_stack_off);
     flush_user_tlb();

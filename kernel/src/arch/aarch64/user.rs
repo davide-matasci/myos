@@ -13,9 +13,8 @@ pub const DEFAULT_USER_BASE: u64 = 0x4000_0000;
 pub const USER_WINDOW: u64 = (super::upaging::USER_L1_TABLES as u64) << 30;
 /// The mmap window (after the brk heap), see x86: 64 GiB.
 pub const MMAP_AREA_PAGES: usize = 1 << 24;
-/// User stack below the heap: 512 KiB (user maps spill into L2[1+] when
-/// code+stack+heap exceed 512 pages).
-pub const USER_STACK_PAGES: usize = 128;
+/// The main thread's stack, below the heap, see x86: 8 MiB.
+pub const USER_STACK_PAGES: usize = 2048;
 /// Per-process brk heap capacity, see x86: 256 MiB.
 pub const HEAP_PAGES: usize = 65536;
 /// Image, stack, heap and the mmap window must fit the window above

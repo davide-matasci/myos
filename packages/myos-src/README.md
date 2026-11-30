@@ -6,7 +6,7 @@ compilers and no network.
 
 ```sh
 mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
-get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk and python (PORT_RDEPS)
+get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk, python and meson (PORT_RDEPS)
 sh /mnt/apps/myos-src/src/myos/scripts/self-host.sh -r /mnt/apps
 ```
 
@@ -20,12 +20,14 @@ GiB under the tree's `target/`.
 | Path | What |
 |------|------|
 | the tree | every checked-in file (`git ls-files`) |
-| `vendor/` | every crate of every workspace in the tree: the root's, each module's and each program's (`cargo vendor`) |
+| `vendor/` | every crate of every workspace in the tree: the root's, each module's and each program's (`cargo vendor`), and ripgrep's |
 | `Cargo.lock` beside each workspace's manifest | the versions `vendor/` holds (the repository keeps no lock file) |
 | `.cargo/config.toml` | the tree's, with crates.io replaced by `vendor/` |
 | `target/acpi-myos`, `target/smoltcp-myos` | the two crates the tree patches, as their prepare scripts leave them, with the stamps that tell those scripts there is nothing to fetch |
 | `target/newlib-src` | newlib's source, the C library of the C userspace, as `toolchain/newlib/fetch.sh` and `patch.sh` leave it (the pinned release with libgloss/myos in it), without its history |
+| `target/mlibc-src`, `target/mlibc-compiler-rt` | mlibc's source, the second C library, as `toolchain/mlibc/fetch.sh` and `patch.sh` leave it (the pinned tag with its meson subprojects in place and the myos sysdeps installed), without its history, and the compiler-rt builtins its build compiles |
 | `target/libressl-src` | LibreSSL's source, which `http` links (`user/tls`), as `ports/libressl/fetch.sh` leaves it: the pinned release with the myos patch, and its stamp |
+| `target/ripgrep-src`, `target/patched-crates`, `target/pcre2-src` | ripgrep's source as `ports/ripgrep/prepare.sh` leaves it (the myos profile and patches, its lock file), the four crates it takes patched (`errno`, `libc`, `rustix`, `getrandom`), and the library sources of PCRE2, which it links |
 | `target/rust-std-patch` | Rust's library with myos in it, which the `std` of the std programs is built from: the pinned nightly's `rust-src` as `toolchain/std/patches/wire-myos.py` patches it, with the crates it vendors |
 
 The crates are fetched from crates.io when the package is built,
@@ -63,6 +65,16 @@ the library vendors in place of crates.io), and the std programs over it
 sysroot they link, `target/myos-sysroot`, has the rustc app's own
 libraries by a symbolic link: what build scripts are compiled against.
 
+Then ripgrep (`ports/ripgrep/build.sh`: `/bin/coreutils/rg`), a std
+program with C in it: PCRE2's library first (`packages/pcre2/build.sh`,
+against newlib), then `cargo build` in `target/ripgrep-src` with the
+crates of `vendor/`.
+
+Then mlibc (`toolchain/mlibc/build.sh`), for the one arch: meson sets the
+build up and samurai, its ninja, runs it, both apps (the meson package
+and what it needs). The image has its dynamic linker and shared libc
+(`/lib/ld.so`, `/lib/libc.so`).
+
 Then `cargo build -p kernel` for the kernel's bare-metal target, as the
 launcher does on a build machine: the kernel, and through
 `kernel/build.rs` every module and every `no_std` program (`init`,
@@ -90,9 +102,9 @@ cp target/initramfs-x86_64.cpio.zst /boot/boot/a/initramfs
 
 ## Limits
 
-- mlibc, what links it and the ports are
-  built on a build machine: the new initramfs has the running system's.
-  So is the boot disk (the ESP with Limine).
+- The boot disk (the ESP with Limine) is made on a build machine. So
+  are the tests' programs (the tests module), the mlibc smokes and the
+  C++ runtimes among them.
 - Not the launcher: `vendor/` holds its crates too, but it is a program
   for a Linux or macOS host.
 
