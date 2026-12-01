@@ -1,0 +1,25 @@
+--- a/backupfile.c
++++ b/backupfile.c
+@@ -106,7 +106,7 @@
+ 	file_name_length = strlen(file);
+ 
+ 	while ((dp = readdir(dirp)) != NULL) {
+-		if (dp->d_namlen <= file_name_length)
++		if (strlen(dp->d_name) <= file_name_length)
+ 			continue;
+ 
+ 		this_version = version_number(file, dp->d_name, file_name_length);
+--- a/patch.c
++++ b/patch.c
+@@ -260,8 +260,9 @@
+ 	if (!Vflag) {
+ 		if ((v = getenv("PATCH_VERSION_CONTROL")) == NULL)
+ 			v = getenv("VERSION_CONTROL");
+-		if (v != NULL || !posix)
+-			backup_type = get_version(v);	/* OK to pass NULL. */
++		/* myos: a backup when asked for one (-b, -V), as --posix. */
++		if (v != NULL)
++			backup_type = get_version(v);
+ 	}
+ 
+ 	/* make sure we clean up /tmp in case of disaster */
