@@ -85,7 +85,7 @@ pages under [`docs/`](docs/) explain each part.
 | `git` | fetching the upstream sources of the ports |
 | `gh` | the GitHub CLI, for pulling CI's cached ports |
 | `libc6-dev` | the host's C runtime (`Scrt1.o`) for the Limine host tool |
-| `rsync` | preparing the oksh and sbase build trees |
+| `rsync` | preparing the build trees of the git, lynx, tcc and vim packages |
 | `patch` | applying the `*.myos.patch` files |
 | `curl` | fetching the pinned Limine binary on the first build |
 | `xorriso` | the hybrid ISO (`cargo run -- iso` only) |
