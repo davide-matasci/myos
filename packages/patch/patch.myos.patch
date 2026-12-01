@@ -11,7 +11,15 @@
  		this_version = version_number(file, dp->d_name, file_name_length);
 --- a/patch.c
 +++ b/patch.c
-@@ -260,8 +260,9 @@
+@@ -86,6 +86,7 @@
+ char		*revision = NULL;	/* prerequisite revision, if any */
+ LINENUM		input_lines = 0;	/* how long is input file in lines */
+ int		posix = 0;		/* strict POSIX mode? */
++static int	no_backup_if_mismatch;	/* myos: accepted, see longopts */
+ 
+ static void	reinitialize_almost_everything(void);
+ static void	get_some_switches(void);
+@@ -260,8 +261,9 @@
  	if (!Vflag) {
  		if ((v = getenv("PATCH_VERSION_CONTROL")) == NULL)
  			v = getenv("VERSION_CONTROL");
@@ -23,7 +31,7 @@
  	}
  
  	/* make sure we clean up /tmp in case of disaster */
-@@ -431,6 +432,8 @@
+@@ -431,6 +433,8 @@
  
  			if (!check_only) {
  				if (move_file(TMPOUTNAME, outname) < 0) {
@@ -32,3 +40,12 @@
  					toutkeep = true;
  					realout = TMPOUTNAME;
  					chmod(TMPOUTNAME, filemode);
+@@ -545,6 +549,8 @@
+ 		{"version",		no_argument,		0,	'v'},
+ 		{"version-control",	required_argument,	0,	'V'},
+ 		{"posix",		no_argument,		&posix,	1},
++		/* myos: GNU's name for what this patch does anyway. */
++		{"no-backup-if-mismatch", no_argument,	&no_backup_if_mismatch, 1},
+ 		{NULL,			0,			0,	0}
+ 	};
+ 	int ch;

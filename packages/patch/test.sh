@@ -1,14 +1,14 @@
 # patch, installed as an app: a unified diff with a path to strip, applied
 # in another directory (-d, -p1) with a hunk the file has a few lines
-# further down, which leaves no backup; the same once more is seen as
-# applied (--forward) and changes nothing; a hunk that fits nowhere is
-# rejected, with the status that says so.
+# further down, which leaves no backup (GNU's option for it is accepted);
+# the same once more is seen as applied (--forward) and changes nothing; a
+# hunk that fits nowhere is rejected, with the status that says so.
 patch_run() {
 	d=/tmp/patch-test
 	rm -rf $d && mkdir -p $d/src || return 1
 	printf 'top\none\ntwo\nthree\nfour\nfive\n' > $d/src/f.txt
 	printf '%s\n' '--- a/f.txt' '+++ b/f.txt' '@@ -1,5 +1,5 @@' ' one' ' two' '-three' '+3' ' four' ' five' > $d/p.diff
-	run-myos patch -d $d/src -p1 -s < $d/p.diff || return 1
+	run-myos patch -d $d/src -p1 -s --no-backup-if-mismatch < $d/p.diff || return 1
 	out=$(cat $d/src/f.txt | tr '\n' ' ')
 	echo "$out"
 	[ "$out" = "top one two 3 four five " ] || return 1

@@ -26,4 +26,5 @@ pinned commit (`versions.env`, each file by its sha256). What is myos's:
 
 The long options the scripts use (`--forward`, `--batch`, `--quiet`,
 `--dry-run`, `--strip`, `--directory`) are its own; GNU's
-`--no-backup-if-mismatch` is not one of them, nor needed.
+`--no-backup-if-mismatch` is accepted too, for what this patch does
+anyway.
