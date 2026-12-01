@@ -113,6 +113,9 @@ fn run(sock: UdpSocket) {
         let awake = heard.is_some_and(|t| t.elapsed() < AWAKE);
         if awake && Instant::now() >= next_beacon {
             air.beacons().into_iter().for_each(send);
+            // A WPA2 client's 4-way handshake, on the air for `wifi
+            // capture` to hear and `wifi crack` to attack.
+            air.handshake_demo().into_iter().for_each(send);
             next_beacon = Instant::now() + Duration::from_micros(u64::from(BEACON_TU) * 1024);
         }
         // A send to a QEMU not up yet fails (connection refused): the next
@@ -141,17 +144,27 @@ pub struct Heard {
 pub struct Air {
     start: Instant,
     stations: Stations,
+    /// A canned WPA2 4-way handshake per WPA2 access point (message 1 and
+    /// message 2 of a fake client), put on the air for `wifi capture`:
+    /// (channel, signal, frame).
+    demo: Vec<(u8, i8, Vec<u8>)>,
 }
 
 impl Air {
     pub fn new() -> Self {
-        Air { start: Instant::now(), stations: Stations::default() }
+        let demo = APS.iter().filter(|ap| ap.wpa2).flat_map(demo_handshake).collect();
+        Air { start: Instant::now(), stations: Stations::default(), demo }
     }
 
     /// Every access point's beacon, now.
     pub fn beacons(&self) -> Vec<Heard> {
         let ts = self.start.elapsed().as_micros() as u64;
         APS.iter().map(|ap| Heard { channel: ap.channel, rssi: ap.rssi, frame: mgmt(ap, 0x80, [0xff; 6], ts) }).collect()
+    }
+
+    /// The canned handshakes, as frames on the air.
+    pub fn handshake_demo(&self) -> Vec<Heard> {
+        self.demo.iter().map(|(channel, rssi, frame)| Heard { channel: *channel, rssi: *rssi, frame: frame.clone() }).collect()
     }
 
     /// What the access points on `channel` answer `frame` (sent on it)
@@ -547,6 +560,38 @@ fn data_frame(bssid: [u8; 6], dst: [u8; 6], ethertype: u16, payload: &[u8]) -> V
     f.extend_from_slice(&ethertype.to_be_bytes());
     f.extend_from_slice(payload);
     f
+}
+
+/// A data frame to the distribution system: from station `sta` to access
+/// point `bssid`, carrying `payload` after its LLC/SNAP header (the
+/// handshake demo's message 2).
+fn data_to_ds(bssid: [u8; 6], sta: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x08, 0x01, 0, 0];
+    f.extend_from_slice(&bssid); // addr1 = RA = BSSID
+    f.extend_from_slice(&sta); // addr2 = TA = station
+    f.extend_from_slice(&bssid); // addr3 = DA
+    f.extend_from_slice(&[0, 0, 0xaa, 0xaa, 0x03, 0, 0, 0]);
+    f.extend_from_slice(&ethertype.to_be_bytes());
+    f.extend_from_slice(payload);
+    f
+}
+
+/// A WPA2 4-way handshake of a fake client of `ap`: message 1 (the access
+/// point's ANonce) and message 2 (the client's SNonce and a valid MIC),
+/// both as frames on the air. The MIC is made with the network's
+/// passphrase, so a `wifi capture` of this pair cracks to [`PASSPHRASE`].
+fn demo_handshake(ap: &Ap) -> Vec<(u8, i8, Vec<u8>)> {
+    let sta = [0x02, 0x00, 0x5e, 0x00, 0x00, 0xaa];
+    let anonce = [0x11u8; 32];
+    let snonce = [0x22u8; 32];
+    let pmk = wpa::psk(PASSPHRASE, ap.ssid).expect("the test passphrase");
+    let ptk = Ptk::derive(&pmk, ap.bssid, sta, &anonce, &snonce);
+    let m1 = eapol::build(INFO_VERSION_AES | INFO_PAIRWISE | INFO_ACK, 16, 1, Some(&anonce), 0, &[], None);
+    let m2 = eapol::build(INFO_VERSION_AES | INFO_PAIRWISE | INFO_MIC, 16, 1, Some(&snonce), 0, &RSN, Some(&ptk.kck));
+    vec![
+        (ap.channel, ap.rssi, data_frame(ap.bssid, sta, eapol::ETHERTYPE, &m1)),
+        (ap.channel, ap.rssi, data_to_ds(ap.bssid, sta, eapol::ETHERTYPE, &m2)),
+    ]
 }
 
 /// The GTK key data encapsulation of group key `idx`.

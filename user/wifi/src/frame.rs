@@ -361,3 +361,30 @@ pub fn station(f: &[u8]) -> Option<([u8; 6], [u8; 6])> {
     };
     (sta[0] & 1 == 0 && sta != bssid).then_some((sta, bssid))
 }
+
+/// The EAPOL payload of a data frame, for a monitor's handshake capture
+/// (`wifi capture`): whether it is from the access point, the BSSID, the
+/// station and the EAPOL bytes (after the LLC/SNAP header). `None` for a
+/// frame that is not a data frame carrying EAPOL (EtherType 0x888e).
+pub fn eapol_capture(f: &[u8]) -> Option<(bool, [u8; 6], [u8; 6], &[u8])> {
+    let hdr = match *f.first()? {
+        DATA => HDR,
+        QOS_DATA => HDR + 2,
+        _ => return None,
+    };
+    if f.len() < hdr + SNAP.len() + 2 {
+        return None;
+    }
+    let a1: [u8; 6] = f[4..10].try_into().ok()?;
+    let a2: [u8; 6] = f[10..16].try_into().ok()?;
+    let (from_ap, bssid, sta) = match f[1] & (TO_DS | FROM_DS) {
+        FROM_DS => (true, a2, a1),
+        TO_DS => (false, a1, a2),
+        _ => return None,
+    };
+    let body = &f[hdr..];
+    if body[..SNAP.len()] != SNAP || u16::from_be_bytes([body[SNAP.len()], body[SNAP.len() + 1]]) != 0x888e {
+        return None;
+    }
+    Some((from_ap, bssid, sta, &body[SNAP.len() + 2..]))
+}

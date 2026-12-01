@@ -123,6 +123,34 @@ wifi_inject() {
 }
 t -t wifi wifi_inject wifi_inject
 
+# Handshake capture and the offline dictionary attack (wifi capture / wifi
+# crack): the launcher puts a WPA2 client's 4-way handshake on the air for
+# the myos-wpa2 network (src/wifi_sim.rs); `capture` hears it on channel 6,
+# and `crack` recovers the passphrase from a wordlist that holds it and
+# reports when a list does not. For one's own network (docs/wifi.md).
+wifi_crack() {
+	/bin/custom/wifi daemon /dev/net1 &
+	wifi_pid=$!
+	wifi_rc=1
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		/bin/custom/wifi status > /dev/null 2>&1 && break
+		sleep 1
+	done
+	/bin/custom/wifi capture 02:00:5e:00:01:06 12 > /tmp/wifi.hs 2>&1
+	printf 'password\nmyos-passphrase\nletmein12\n' > /tmp/wifi.words
+	printf 'password\nwrongpass1\nguessguess\n' > /tmp/wifi.words.no
+	if grep -q '^eapol2 ' /tmp/wifi.hs &&
+		[ "$(/bin/custom/wifi crack /tmp/wifi.hs /tmp/wifi.words)" = 'found myos-passphrase' ] &&
+		! /bin/custom/wifi crack /tmp/wifi.hs /tmp/wifi.words.no > /tmp/wifi.no 2>&1 &&
+		grep -q '^not found' /tmp/wifi.no; then
+		wifi_rc=0
+	fi
+	[ $wifi_rc = 0 ] || cat /tmp/wifi.hs /tmp/wifi.no 2>/dev/null
+	kill $wifi_pid
+	return $wifi_rc
+}
+t -t wifi wifi_crack wifi_crack
+
 # A power off's SIGTERM: the daemon, associated, takes it in its loop,
 # leaves the network and stops the radio (an Intel one's firmware halted,
 # docs/wifi.md), then exits by itself with status 0, within the power
