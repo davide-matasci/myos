@@ -442,6 +442,10 @@ What comes out is what the package has, file for file (the `self_sources`
 test compares them), but for sbase's `bc`, whose parser a build machine
 makes with yacc: a plain checkout's sbase is built without it.
 
+cargo with the network has died as the kernel's build began, twice, in
+libmyos's UDP receive (issue #824): the build is started again and goes
+on from what it had built.
+
 Every program and library of the new initramfs is compiled there. Not
 the boot disk itself (the ESP, Limine), nor the tests module. `linux-compat/self-host.sh` is the older way to
 the same kernel, through Alpine's toolchain under the Linux layer
