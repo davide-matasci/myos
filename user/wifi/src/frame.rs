@@ -20,6 +20,9 @@ pub const ACTION: u8 = 0xd0;
 pub const STATUS_OK: u16 = 0;
 /// Deauthentication reason: the station is leaving.
 pub const REASON_LEAVING: u16 = 3;
+/// Deauthentication reason: a class-3 frame from a station that is not
+/// associated, what an injected deauthentication gives (`wifi inject`).
+pub const REASON_NOT_ASSOCIATED: u16 = 7;
 /// The management header: frame control, duration, three addresses,
 /// sequence control.
 const HDR: usize = 24;
@@ -249,6 +252,15 @@ pub fn deauth(sa: [u8; 6], bssid: [u8; 6], reason: u16) -> Vec<u8> {
     f
 }
 
+/// A deauthentication the access point `bssid` sends to station `sta`
+/// (or a group), for `reason`: what `wifi inject deauth` transmits,
+/// unlike [`deauth`], which a station sends to leave.
+pub fn deauth_from_ap(sta: [u8; 6], bssid: [u8; 6], reason: u16) -> Vec<u8> {
+    let mut f = header(DEAUTH, sta, bssid, bssid);
+    f.extend_from_slice(&reason.to_le_bytes());
+    f
+}
+
 /// What the access point `bssid` said to station `me`: the frame's
 /// subtype and body, for a management frame from it to `me`.
 pub fn from_ap<'a>(f: &'a [u8], me: [u8; 6], bssid: [u8; 6]) -> Option<(u8, &'a [u8])> {
@@ -327,4 +339,25 @@ pub fn data_from_ds(f: &[u8], me: [u8; 6], bssid: [u8; 6]) -> Option<Vec<u8>> {
     eth.extend_from_slice(sa);
     eth.extend_from_slice(&body[SNAP.len()..]);
     Some(eth)
+}
+
+/// The station and the BSSID of a data frame, for a monitor's station
+/// list: which address is the station depends on the frame's direction.
+/// `None` for anything but a data frame to or from the distribution
+/// system, or when the station address is a group one.
+pub fn station(f: &[u8]) -> Option<([u8; 6], [u8; 6])> {
+    if f.len() < HDR || (f[0] != DATA && f[0] != QOS_DATA) {
+        return None;
+    }
+    let a1: [u8; 6] = f[4..10].try_into().ok()?;
+    let a2: [u8; 6] = f[10..16].try_into().ok()?;
+    // To the distribution system: addr1 is the BSSID, addr2 the station;
+    // from it: addr1 the station, addr2 the BSSID. IBSS and WDS are
+    // skipped.
+    let (bssid, sta) = match f[1] & (TO_DS | FROM_DS) {
+        TO_DS => (a1, a2),
+        FROM_DS => (a2, a1),
+        _ => return None,
+    };
+    (sta[0] & 1 == 0 && sta != bssid).then_some((sta, bssid))
 }
