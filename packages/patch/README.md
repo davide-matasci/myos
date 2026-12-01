@@ -21,6 +21,8 @@ pinned commit (`versions.env`, each file by its sha256). What is myos's:
   file unless one is asked for** (`-b`, `-V`): OpenBSD's leaves a `.orig`
   beside every file it patches, GNU's, which the scripts were written
   with, beside none it patches cleanly.
+  And a patched file it cannot put in place is a failure (status 1),
+  where OpenBSD's says so and ends with 0.
 
 The long options the scripts use (`--forward`, `--batch`, `--quiet`,
 `--dry-run`, `--strip`, `--directory`) are its own; GNU's

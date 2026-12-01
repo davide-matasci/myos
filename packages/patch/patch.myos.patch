@@ -23,3 +23,12 @@
  	}
  
  	/* make sure we clean up /tmp in case of disaster */
+@@ -431,6 +432,8 @@
+ 
+ 			if (!check_only) {
+ 				if (move_file(TMPOUTNAME, outname) < 0) {
++					/* myos: a file not written is a failure. */
++					error = 1;
+ 					toutkeep = true;
+ 					realout = TMPOUTNAME;
+ 					chmod(TMPOUTNAME, filemode);
