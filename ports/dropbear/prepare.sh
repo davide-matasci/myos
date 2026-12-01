@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prepare the dropbear source tree for myos builds.
-# Extracts the verified tarball into target/dropbear-myos-build, applies the
+# Copies the fetched release into target/dropbear-myos-build, applies the
 # *.myos.patch files and installs myos overlays (config.h, localoptions.h).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -8,14 +8,15 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=versions.env
 . "$HERE/versions.env"
 
-TARBALL="$ROOT/target/dropbear-${MYOS_DROPBEAR_VERSION}.tar.bz2"
+SRC="$ROOT/target/dropbear-src"
 WORK="$ROOT/target/dropbear-myos-build"
 
-[ -f "$TARBALL" ] || "$HERE/fetch.sh"
+"$HERE/fetch.sh"
 
-# Python's bz2 and tar (scripts/untar.py): the CI image may lack bzip2(1).
+# The release's tree, without the history.
 extract_dropbear() {
-  python3 "$ROOT/scripts/untar.py" "$TARBALL" "$WORK" 1
+  cp -a "$SRC/." "$WORK/"
+  rm -rf "$WORK/.git" "$WORK/.myos-rev"
 }
 
 # A fresh tree whenever the patches change: they apply to pristine sources.

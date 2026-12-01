@@ -55,7 +55,7 @@ under its own license.
 | uutils coreutils (+ its Rust dependencies) | 0.10.0 (see `packages/coreutils/README.md`) | MIT (dependencies: MIT / Apache-2.0 and similar permissive licenses) | https://github.com/uutils/coreutils |
 | ripgrep (+ its Rust dependencies) | 15.2.0 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep |
 | oksh (`/sh`) | 7.9 | Public domain (core) + BSD/ISC (portability files) | https://github.com/ibara/oksh |
-| Dropbear SSH | 2026.94 | MIT-style (plus BSD / public-domain parts; see upstream `LICENSE`; the myos patch, `ports/dropbear/*.myos.patch`, under the same license) | https://matt.ucc.asn.au/dropbear/ |
+| Dropbear SSH | 2026.94 | MIT-style (plus BSD / public-domain parts; see upstream `LICENSE`; the myos patch, `ports/dropbear/*.myos.patch`, under the same license) | https://matt.ucc.asn.au/dropbear/ (fetched from its repository, https://github.com/mkj/dropbear, at the release's tag) |
 | TinyCC (package `tcc`, with newlib's sysroot) and `libtcc1` | `TCC_REV` in `packages/tcc/versions.env` | **LGPL-2.1** | https://github.com/TinyCC/tinycc |
 | Vim | 9.2.0 | Vim license (GPL-compatible, "charityware") | https://github.com/vim/vim |
 | ncurses | 6.5 | X11/MIT-style | https://ftp.gnu.org/gnu/ncurses/ |
