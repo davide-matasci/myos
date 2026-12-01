@@ -453,6 +453,11 @@ pub(super) fn sys_renameat(
     if !crate::sec::may_rename(&old.real, old.cap, &new.real, new.cap, replaced) {
         return SYSERR;
     }
+    // A filesystem renames within itself: from one mount to another the
+    // caller is told so, and moves what is there by copying it.
+    if fs::vfs::crosses_mounts(&old.real, &new.real) && fs::stat(&old.real).is_some() {
+        return SYSERR_EXDEV;
+    }
     if fs::rename(&old.real, &new.real) { 0 } else { SYSERR }
 }
 

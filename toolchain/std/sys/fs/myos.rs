@@ -20,6 +20,7 @@ pub use crate::sys::fs::common::{Dir, copy, exists, remove_dir_all};
 /// value, so each call works out its cause the way libgloss does.
 const ENOENT: i32 = 2;
 const EEXIST: i32 = 17;
+const EXDEV: i32 = 18;
 const ENOTDIR: i32 = 20;
 const EISDIR: i32 = 21;
 const EINVAL: i32 = 22;
@@ -113,10 +114,12 @@ pub fn rmdir(p: &Path) -> io::Result<()> {
 
 pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
     let (a, b) = (path_bytes(old)?, path_bytes(new)?);
-    if abi::renameat(a, b) == 0 {
-        return Ok(());
+    match abi::renameat(a, b) {
+        0 => Ok(()),
+        // From one filesystem to another (`ErrorKind::CrossesDevices`).
+        abi::SYSERR_EXDEV => os_err(EXDEV),
+        _ => os_err(missing_or(a, EROFS)),
     }
-    os_err(missing_or(a, EROFS))
 }
 
 pub fn symlink(original: &Path, link: &Path) -> io::Result<()> {

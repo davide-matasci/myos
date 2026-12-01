@@ -588,7 +588,9 @@ pub const MYOS_SYSERR_EFBIG: usize = usize::MAX - 11;
 pub const MYOS_SYSERR_EPIPE: usize = usize::MAX - 12;
 /// A path longer than [`MYOS_PATH_MAX`], as given or once resolved.
 pub const MYOS_SYSERR_ENAMETOOLONG: usize = usize::MAX - 13;
-pub const MYOS_SYSERR_LOWEST: usize = MYOS_SYSERR_ENAMETOOLONG;
+/// A rename from one filesystem to another: the caller copies instead.
+pub const MYOS_SYSERR_EXDEV: usize = usize::MAX - 14;
+pub const MYOS_SYSERR_LOWEST: usize = MYOS_SYSERR_EXDEV;
 
 /// [`KernelApi::ptimer_create`]'s result when the process has every one of
 /// its POSIX timers taken (the caller's `EAGAIN`).
