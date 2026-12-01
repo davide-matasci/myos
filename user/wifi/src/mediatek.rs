@@ -156,6 +156,14 @@ impl Radio for Mediatek {
         }
     }
 
+    /// Monitor mode through the chip's receive filter.
+    fn monitor(&mut self, on: bool) -> bool {
+        match &mut self.dev {
+            Driver::Mt7601(d) => d.monitor(on).is_ok(),
+            Driver::Mt76x2(d) => d.monitor(on).is_ok(),
+        }
+    }
+
     fn send(&mut self, frame: &[u8]) -> bool {
         match &mut self.dev {
             Driver::Mt7601(d) => d.send(frame).is_ok(),

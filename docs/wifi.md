@@ -25,6 +25,8 @@ on the hardware yet.
 | `wifi connect SSID [PASSPHRASE]` | join the network `SSID`: an open one, or a WPA2-PSK one with its passphrase |
 | `wifi status` | `associated BSSID CHANNEL SSID aid N`, or `disconnected` |
 | `wifi disconnect` | leave the network |
+| `wifi monitor [SECONDS]` | capture on the channels; prints the networks and stations heard |
+| `wifi inject deauth BSSID [STATION] [COUNT]` | send deauthentication frames as an access point |
 
 - `daemon` takes the first radio it finds: an Intel one in `/dev/pci` (when
   no `NIC` is named), else a MediaTek one in `/dev/usb`, else a Broadcom
@@ -36,6 +38,10 @@ on the hardware yet.
   command argument for now, so `ps` shows it.
 - `status` shows `aid 0` on a Broadcom radio, whose firmware keeps the
   association.
+- `monitor` and `inject` are for one's own network, the way `airodump-ng`
+  and `aireplay-ng` are, but native (no Linux `cfg80211`/`nl80211`); see
+  "Monitor and injection" below. A FullMAC radio (Broadcom's) does
+  neither.
 
 A network is a line `BSSID CHANNEL RSSI SECURITY SSID`, the strongest
 first. `SECURITY` is `open`, `wpa2-psk`, `wpa2` (RSN with 802.1X or SAE) or
@@ -95,6 +101,47 @@ asks the network's DHCP for an address. Ethernet frames go out as 802.11
 data frames to the access point, with an LLC/SNAP header, and come back as
 Ethernet. Leaving the network takes the NIC away, and netd lets go of it
 and its lease.
+
+## Monitor and injection
+
+The `Radio` trait is already the primitive for passive capture and
+management-frame injection: it tunes a channel and sends and hears raw
+802.11 frames. `monitor` and `inject` expose it, for use on one's own
+network, the way `airodump-ng` and `aireplay-ng` are but native and
+against the trait (no Linux `cfg80211`, `nl80211`, `PF_PACKET` or
+radiotap, which myos does not have). Both are a SoftMAC radio's; a FullMAC
+radio answers `error: ...`.
+
+- **`wifi monitor [SECONDS]`** is refused while associated (it hops
+  channels and relaxes the receive filter, which cannot coexist with
+  carrying netd's traffic). Else it turns monitor mode on
+  (`Radio::monitor`: every frame on the channel, not only this station's),
+  hops the radio's channels dwelling ~250 ms each (one pass when no
+  SECONDS is given, at most 25 s), and prints the networks heard as a scan
+  does (`BSSID CHANNEL RSSI SECURITY SSID`) and then a `station STATION
+  BSSID CHANNEL` line for each station whose data frames it saw, before
+  restoring the filter.
+- **`wifi inject deauth BSSID [STATION] [COUNT]`** sends COUNT (default 1)
+  deauthentication frames as access point BSSID to STATION (default the
+  broadcast address), on the tuned channel, and answers `injected N
+  deauth`. `frame::deauth_from_ap` builds the frame and `Radio::send`
+  transmits it.
+
+`Radio::monitor(on)` clears, and restores, the drop-unicast-not-to-me bit
+of the receive filter (and the control-frame drops): on MediaTek the
+`mtw`/`mt76x2` `RX_FILTR_CFG`, on the simulated radio nothing (it hears
+the whole channel already), and Intel's firmware-scan radio cannot, so it
+answers `error: the radio does not do monitor mode`. Only passive capture
+and management-frame injection are here; cracking a handshake or WEP is
+separate. Real-hardware support is the MediaTek radios only, and those
+have not been tried on hardware yet. RF transmission and deauthentication
+are regulated and disruptive: use them on networks that are yours.
+
+The tests are `wifi_monitor` and `wifi_inject` (tag `wifi`): over the
+simulated radio (`src/wifi_sim.rs`), `monitor` lists the launcher's three
+access points, and an injected deauthentication of the associated station
+makes the launcher let it go and send it the deauthentication, so the
+link ends.
 
 ## Firmware
 

@@ -162,8 +162,19 @@ impl Air {
         }
         let ta: [u8; 6] = frame[10..16].try_into().unwrap();
         if frame[0] != 0x40 {
-            // Addressed to one access point, on its channel.
             let ra: [u8; 6] = frame[4..10].try_into().unwrap();
+            // A deauthentication injected as an access point (wifi inject
+            // deauth): its transmitter is a BSSID, not a station. Each of
+            // its stations the frame names (one address, or a broadcast)
+            // is let go and sent its own deauthentication, as the attacked
+            // network would, so the guest's radio hears it.
+            if frame[0] == 0xc0
+                && let Some(ap) = APS.iter().find(|ap| ap.bssid == ta && ap.channel == channel)
+            {
+                let out = self.stations.deauth_injected(ap, ra);
+                return out.into_iter().map(|frame| Heard { channel: ap.channel, rssi: ap.rssi, frame }).collect();
+            }
+            // Addressed to one access point, on its channel.
             let Some(ap) = APS.iter().find(|ap| ap.bssid == ra && ap.channel == channel) else {
                 return Vec::new();
             };
@@ -235,6 +246,10 @@ const STATUS_INVALID_AKMP: u16 = 43;
 /// Deauthentication reason: "4-way handshake timeout", what an access
 /// point says when message 2's MIC is wrong (a wrong passphrase).
 const REASON_4WAY_TIMEOUT: u16 = 15;
+/// Deauthentication reason "class-3 frame from a nonassociated station",
+/// what a deauthentication the access point sends to an injected station
+/// carries (`wifi inject deauth`).
+const REASON_NOT_ASSOCIATED: u16 = 7;
 
 impl Stations {
     /// What `ap` answers station `sta`'s `frame` with: an authentication
@@ -325,6 +340,29 @@ impl Stations {
             0x08 | 0x88 if frame[1] & 3 == 1 => self.data(ap, sta, frame).unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    /// An injected deauthentication from access point `ap` to `target` (a
+    /// station, or a broadcast for every station): each matching station
+    /// is let go and sent a deauthentication to its own address, which its
+    /// radio hears (`user/wifi`'s `wifi inject deauth`).
+    fn deauth_injected(&mut self, ap: &Ap, target: [u8; 6]) -> Vec<Vec<u8>> {
+        let all = target[0] & 1 != 0;
+        let hit: Vec<[u8; 6]> = self
+            .sta
+            .keys()
+            .filter(|(b, s)| *b == ap.bssid && (all || *s == target))
+            .map(|(_, s)| *s)
+            .collect();
+        hit.into_iter()
+            .map(|sta| {
+                self.sta.remove(&(ap.bssid, sta));
+                self.ht.remove(&(ap.bssid, sta));
+                let mut d = header(0xc0, sta, ap.bssid);
+                d.extend_from_slice(&REASON_NOT_ASSOCIATED.to_le_bytes());
+                d
+            })
+            .collect()
     }
 
     /// A data frame from associated station `sta`: an EAPOL-Key frame of a

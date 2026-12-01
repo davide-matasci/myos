@@ -316,6 +316,19 @@ impl<U: Usb> Dev<U> {
         self.set_bssid([0; 6])
     }
 
+    /// Monitor mode: hear unicast frames not addressed to this station
+    /// (`FILTR_PROMISC`) and control frames, or restore the station
+    /// filter; the bad-FCS and bad-PHY drops stay (`wifi monitor`).
+    pub fn monitor(&mut self, on: bool) -> Result<()> {
+        let show = FILTR_PROMISC | FILTR_CONTROL | FILTR_PSPOLL;
+        if on {
+            self.rxfilter &= !show;
+        } else {
+            self.rxfilter |= show;
+        }
+        self.write(RX_FILTR_CFG, self.rxfilter)
+    }
+
     /// Send 802.11 frame `frame`, as it is (its duration aside).
     pub fn send(&mut self, frame: &[u8]) -> Result<()> {
         if frame.len() < 24 {

@@ -27,6 +27,13 @@ pub trait Radio {
     }
     /// Hear and send on `channel` from now on.
     fn set_channel(&mut self, channel: u8);
+    /// Pass every frame on the tuned channel (monitor mode), not only
+    /// ours, or restore the station filter; whether the radio does it
+    /// (`wifi monitor`, `docs/wifi.md`). A radio whose firmware does the
+    /// receiving cannot, and says so.
+    fn monitor(&mut self, _on: bool) -> bool {
+        false
+    }
     fn send(&mut self, frame: &[u8]) -> bool;
     /// A frame heard on the channel tuned to, if one is waiting.
     fn recv(&mut self, buf: &mut [u8]) -> Option<Rx>;
@@ -145,6 +152,12 @@ impl Radio for Sim {
 
     fn set_channel(&mut self, channel: u8) {
         self.channel = channel;
+    }
+
+    /// It hears every frame on its channel already (`recv` filters only
+    /// by channel), so monitor mode is always on.
+    fn monitor(&mut self, _on: bool) -> bool {
+        true
     }
 
     /// An 802.11n radio of one stream, as the MT7601U is: the test boots'
