@@ -100,6 +100,16 @@ cp target/x86_64-unknown-none/debug/kernel /boot/boot/a/kernel
 cp target/initramfs-x86_64.cpio.zst /boot/boot/a/initramfs
 ```
 
+## Without the package
+
+`scripts/self-host.sh` builds a plain checkout too (the tree alone, with
+no `vendor/`): it then fetches and patches what this package carries
+under `target/` itself (`scripts/self-host-sources.sh`, with the `patch`
+app and the network) and lets cargo take the crates from crates.io
+(`docs/userspace.md`, "Building myos on myos"). `test.sh`'s
+`self_sources` runs that fetch on a copy of the package's tree and
+compares what it makes with what the package has.
+
 ## Limits
 
 - The boot disk (the ESP with Limine) is made on a build machine. So

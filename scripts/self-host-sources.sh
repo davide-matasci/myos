@@ -24,9 +24,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p target
 
-for tool in curl sha256sum patch python3 cargo; do
+for tool in curl sha256sum awk patch python3 cargo; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "self-host: $tool not found (the sources are fetched with the patch, python and rustc apps)" >&2
+    echo "self-host: $tool not found (the sources are fetched with the patch, awk, python and rustc apps)" >&2
     exit 1
   fi
 done
