@@ -87,9 +87,13 @@ rust_src() (
   echo "$date" >"$dest/.myos-date"
 )
 step "Rust's library ($MYOS_NIGHTLY)" rust_src
-if [ ! -f target/rust-std-patch/library/Cargo.lock ]; then
+# Patched whole or not at all: the stamp is what the patches are.
+wired="$MYOS_NIGHTLY $(cat toolchain/std/patches/wire-myos.py toolchain/std/patches/*.patch | sha256sum | cut -d' ' -f1)"
+if [ "$(cat target/rust-std-patch/.myos-wired 2>/dev/null)" != "$wired" ]; then
+  rm -f target/rust-std-patch/.myos-wired
   step "Rust's library (myos in it)" python3 toolchain/std/patches/wire-myos.py \
     "$ROOT/target/rust-std-patch/library" "$ROOT/target/rust-src/library"
+  echo "$wired" >target/rust-std-patch/.myos-wired
 fi
 rm -f target/sources.log
 echo "self-host: the sources are in $ROOT/target"
