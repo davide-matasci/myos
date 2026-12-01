@@ -12,11 +12,10 @@ MYOS="$ROOT/ports/ubase"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-rsync -a \
-  --exclude='.git' \
-  --exclude='*.1' \
-  --exclude='*.8' \
-  "$UBASE/" "$WORK/"
+# The tree without the history and the manuals.
+cp -a "$UBASE/." "$WORK/"
+rm -rf "$WORK/.git" "$WORK/.myos-rev"
+find "$WORK" \( -name '*.1' -o -name '*.8' \) -exec rm -f {} +
 
 cp "$MYOS/config.h" "$WORK/config.h"
 

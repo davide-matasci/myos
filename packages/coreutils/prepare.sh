@@ -14,6 +14,16 @@ STAMP="$DEST/.coreutils-patches-version"
 FETCH_DIR="$ROOT/target/crate-fetch-coreutils"
 NIGHTLY="${MYOS_NIGHTLY:-nightly-2026-07-26}"
 
+# cargo of the pinned nightly: rustup's, or on myos (MYOS_SELF_HOST) the
+# rustc app's, which is that one.
+nightly_cargo() {
+  if [ -n "${MYOS_SELF_HOST-}" ]; then
+    cargo "$@"
+  else
+    cargo "+$NIGHTLY" "$@"
+  fi
+}
+
 patch_version_hash() {
   {
     echo "errno=$ERRNO_VERSION libc=$LIBC_VERSION rustix=$RUSTIX_VERSION"
@@ -57,7 +67,7 @@ reset_registry_crate() (
   cache="$(dirname "$dir")/../../cache/$(basename "$(dirname "$dir")")/$name_ver.crate"
   if [ -f "$cache" ]; then
     rm -rf "$dir"
-    tar -xzf "$cache" -C "$(dirname "$dir")"
+    python3 "$ROOT/scripts/untar.py" "$cache" "$(dirname "$dir")"
     # Restore cargo's extraction marker — without it cargo silently
     # re-extracts the pristine crate on the next build, wiping the
     # in-place patches we just applied.
@@ -120,7 +130,7 @@ blake3 = "= $BLAKE3_VERSION"
 EOF
 echo '// fetch-only dummy crate' >"$FETCH_DIR/lib.rs"
 
-( cd "$FETCH_DIR" && cargo "+$NIGHTLY" fetch -q )
+( cd "$FETCH_DIR" && nightly_cargo fetch -q )
 
 ERRNO_SRC="$(find_registry_crate "errno-$ERRNO_VERSION")"
 LIBC_SRC="$(find_registry_crate "libc-$LIBC_VERSION")"

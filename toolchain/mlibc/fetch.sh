@@ -13,15 +13,9 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 SRC="$ROOT/target/mlibc-src"
 CRT="$ROOT/target/mlibc-compiler-rt"
 
-clone_at() (
-  url="$1" rev="$2" dir="$3"
-  if [ -d "$dir/.git" ] && [ "$(git -C "$dir" rev-parse HEAD)" = "$rev" ]; then
-    return 0
-  fi
-  rm -rf "$dir"
-  "$ROOT/scripts/git-retry.sh" clone --filter=blob:none --no-checkout "$url" "$dir"
-  git -C "$dir" checkout -q "$rev"
-)
+clone_at() {
+  "$ROOT/scripts/fetch-rev.sh" "$3" "$2" "$1"
+}
 
 echo "==> fetch mlibc ($MLIBC_TAG)"
 clone_at https://github.com/managarm/mlibc.git "$MLIBC_REV" "$SRC"

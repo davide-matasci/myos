@@ -34,7 +34,7 @@ if [ "$got" != "$SMOLTCP_SHA256" ]; then
   echo "error: smoltcp $SMOLTCP_VERSION sha256 $got != pin $SMOLTCP_SHA256" >&2
   exit 1
 fi
-tar -xzf "$crate" -C "$tmp"
+python3 "$ROOT/scripts/untar.py" "$crate" "$tmp"
 for p in "$HERE"/*.myos.patch; do
   patch -d "$tmp/smoltcp-$SMOLTCP_VERSION" -p1 --batch -s <"$p"
 done

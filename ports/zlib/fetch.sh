@@ -24,8 +24,7 @@ curl -fsSL "$ZLIB_URL" -o "$tmp/zlib.tgz"
 if command -v sha256sum >/dev/null && [ -n "${ZLIB_SHA256:-}" ]; then
   echo "${ZLIB_SHA256}  $tmp/zlib.tgz" | sha256sum -c -
 fi
-mkdir -p "$tmp/extract"
-tar -xzf "$tmp/zlib.tgz" -C "$tmp/extract"
+python3 "$ROOT/scripts/untar.py" "$tmp/zlib.tgz" "$tmp/extract"
 mv "$tmp/extract"/zlib-* "$SRC"
 echo "$WANT" >"$STAMP"
 echo "zlib fetch ok ($WANT / $ZLIB_REV)"

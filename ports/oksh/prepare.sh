@@ -12,11 +12,10 @@ MYOS="$ROOT/ports/oksh"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-rsync -a \
-  --exclude='.git' \
-  --exclude='CVS' \
-  --exclude='*.1' \
-  "$OKSH/" "$WORK/"
+# The tree without the history and the manuals.
+cp -a "$OKSH/." "$WORK/"
+rm -rf "$WORK/.git" "$WORK/.myos-rev" "$WORK/CVS"
+find "$WORK" -name '*.1' -exec rm -f {} +
 
 cp "$MYOS/pconfig.h" "$WORK/pconfig.h"
 # Replace ulimit rather than a 200-line reverse patch (needs getrlimit).

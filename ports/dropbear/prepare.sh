@@ -13,15 +13,10 @@ WORK="$ROOT/target/dropbear-myos-build"
 
 [ -f "$TARBALL" ] || "$HERE/fetch.sh"
 
-extract_dropbear() (
-  # Always decompress with python3 bz2 (CI image may lack bzip2(1)), then
-  # let host tar(1) unpack. Avoids incomplete streaming-tarfile rewrites.
-  tmp="$(mktemp "${TMPDIR:-/tmp}/dropbear-XXXXXX.tar")"
-  python3 -c 'import bz2,sys; open(sys.argv[2],"wb").write(bz2.open(sys.argv[1],"rb").read())' \
-    "$TARBALL" "$tmp"
-  tar -xf "$tmp" -C "$WORK" --strip-components=1
-  rm -f "$tmp"
-)
+# Python's bz2 and tar (scripts/untar.py): the CI image may lack bzip2(1).
+extract_dropbear() {
+  python3 "$ROOT/scripts/untar.py" "$TARBALL" "$WORK" 1
+}
 
 # A fresh tree whenever the patches change: they apply to pristine sources.
 PATCH_STAMP="$(cat "$HERE"/*.myos.patch | sha256sum | awk '{print $1}')"
