@@ -1,3 +1,6 @@
+mod boot_modules {
+    include!("src/boot_modules.rs");
+}
 mod limine_image {
     include!("src/limine_image.rs");
 }
@@ -31,7 +34,7 @@ fn ensure_artifact(manifest: &PathBuf, artifact: &str, script: &str) {
     }
     eprintln!("==> cargo: artifact missing ({artifact}); running {script}");
     // Strip cargo-injected env so the nested cargo probes targets cleanly.
-    let status = std::process::Command::new("bash")
+    let status = std::process::Command::new("sh")
         .arg(manifest.join(script))
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -53,6 +56,7 @@ fn main() {
     // include! pulls these into the build script; cargo does not track them
     // automatically, so image-layout fixes must force a bios.img rebuild.
     println!("cargo:rerun-if-changed=src/limine_image.rs");
+    println!("cargo:rerun-if-changed=src/boot_modules.rs");
     // The security policy is packed as /etc/policy (src/initramfs.rs).
     println!("cargo:rerun-if-changed=etc/policy");
     println!("cargo:rerun-if-changed=src/limine_gpt.rs");

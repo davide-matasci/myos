@@ -20,6 +20,26 @@ platform description that names the host bridges (`docs/platform.md`).
 The modules reach the kernel through `KernelApi` (`modules/abi`);
 `docs/modules.md` has the kernel/module split and the ABI versions.
 
+## BARs
+
+The kernel reads and sizes every function's BARs once, in `pci::scan`,
+before the other CPUs start and before any driver has its device. Sizing
+a BAR (all ones written, read back, the address restored) takes the
+function's registers out of the memory map for a moment, so it is not
+done again: `pci_bar_map`, `pci_bar_phys` and `pci_io_map` answer from
+what the scan read, whether a driver asks at its start, at a rescan
+(`/proc/pci`) or for the MSI-X table of a controller that is running.
+What the scan could not know is read when first asked for: the BARs of a
+function plugged in later, an address for a BAR the firmware left at 0
+(below). A BAR address a driver writes itself (`pci_cfg_write32`) is
+kept too.
+
+A driver still turns its function's decoding on when it binds
+(`pci_enable`), and the `virtio_drivers` crate sizes the BARs of its
+devices itself: both change the memory map while the other CPUs run.
+That is legitimate, and QEMU 10.1 and 10.2 mishandle it
+(`docs/testing.md`, "QEMU versions").
+
 ## I/O BARs
 
 A module reaches a function's I/O BAR (UHCI's registers, for example)

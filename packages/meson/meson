@@ -1,0 +1,3 @@
+#!/bin/sh
+# meson on myos: its source, run by the python app (packages/meson).
+exec python3 /usr/lib/meson/meson.py "$@"

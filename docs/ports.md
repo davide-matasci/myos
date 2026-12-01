@@ -106,7 +106,8 @@ path in the image:
 | `file:<port dir file>:<path>` | a checked-in file of the port directory (`vimrc:lib/vim/vimrc`) |
 | `manifest:<target file>:<dir>` | every `name:/path/to/elf` line of the manifest as `<dir>/<name>` (ubase) |
 | `multicall:<elf>:<manifest>:<dir>` | the ELF once, every name of the manifest hard-linked to it (sbase, uutils coreutils) |
-| `tree:<target dir>:<dir>` | a directory tree, keeping the host exec bits |
+| `tree:<target dir>:<dir>` | a directory tree, keeping the host exec bits (without its dot files, `.la` and `.txt` files) |
+| `source:<target dir>:<dir>` | a directory tree with every file in it: a source tree (`packages/myos-src`) |
 
 A missing source file fails the build: the packer never silently leaves a
 file out. The kernel embeds no program; every one, `init` included,
@@ -123,7 +124,9 @@ three. A port that depends on it (`surf`) and that the registry lacks
 while it lacks it too waits for those jobs in the plan's second stage
 (`ports-after` in `ci-ports.yml`, "Cache keys" below), instead of
 building it in its own job; so its arches are always in the first stage,
-their key known or not.
+their key known or not. The exception is one built against another
+(`rustc` against `llvm`'s libraries): its arches wait for the second
+stage too, when the registry lacks the other's.
 
 The keys of the two compilers (`myos_llvm_version_hash`,
 `myos_rustc_version_hash`) leave their `test.sh` and `README.md` out:

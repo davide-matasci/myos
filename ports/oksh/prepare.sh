@@ -1,7 +1,7 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Prepare a myos build tree from fetched upstream oksh (pconfig.h + patches).
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 "$ROOT/ports/oksh/fetch.sh"
 
@@ -30,14 +30,15 @@ cp "$MYOS/c_ulimit.c" "$WORK/c_ulimit.c"
 # tty_fd at FDBASE) works unchanged — no replacement shim needed.
 
 patch_copy() {
-  local base="$1"
-  patch -d "$WORK" -p0 --forward --batch < "$MYOS/${base}.myos.patch"
+  patch -d "$WORK" -p0 --forward --batch < "$MYOS/$1.myos.patch"
 }
 
 patch_copy main
 patch_copy jobs
 patch_copy c_sh
 patch_copy lex
+# A comment inside $(...) is one: its quotes do not open a string.
+patch_copy comsub
 # Not SMALL (the history file, KSH_VERSION), but no curses: Ctrl-L's
 # terminfo clear needs it (pconfig.h's NO_CURSES).
 patch_copy nocurses

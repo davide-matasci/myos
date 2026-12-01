@@ -28,7 +28,7 @@ match the surrounding code's naming, idiom and comment density.
 | `build.rs` | builds the x86_64 kernel and the disk images; checks port artifacts per enabled feature |
 | `kernel/` | the kernel (`arch/`, `task/`, `fs/`, `user/`, `modules/`, `dt.rs` for the device tree) |
 | `modules/` | loadable kernel modules and their `#[repr(C)]` ABI (`modules/abi`); the console module also holds the keymaps and the `ps2-scancode` crate |
-| `user/` | native userspace: Rust (init, netd, the sound server sndd, smokes, `myos_user` lib), C (`user/c`: hello, play/rec and the test smokes; `user/c-mlibc`: the same against mlibc) and the boot tests' runner (`user/tests`); one `port.env` per program |
+| `user/` | native userspace: Rust (init, netd, the sound server sndd, smokes, `myos_user` lib), C (`user/c`: hello, play/rec and the test smokes; `user/c-mlibc`: the same against mlibc) and the boot tests' runner (`user/tests`); one `port.env` per program; `user/mkinitramfs`, the packer a build on myos ends with (`scripts/self-host.sh`) |
 | `toolchain/` | newlib + libgloss/myos, mlibc (`toolchain/mlibc`, the second C library a port opts into with `PORT_LIBC=mlibc`), the C both libcs share (`toolchain/libmyos`), LLVM's C++ runtimes against mlibc (`toolchain/libcxx`: libc++, libc++abi, libunwind), the Rust `std` port (`toolchain/std`); all ports too (`port.env`: newlib and the sysroot of kind `toolchain`, with CI jobs of their own; mlibc a plain one, built and cached as any port) |
 | `ports/<name>/` | one directory per ported program in the image: `port.env` (descriptor, `docs/ports.md`), `versions.env` (pin), `fetch.sh`, `build.sh`, `*.myos.patch`, notes |
 | `packages/<name>/` | the same, for programs CI builds and publishes but the image does not carry (the directory is the list; `get-myos` installs them as apps, `run-myos` runs them, `docs/packages.md`); a port moves between the two by moving its directory |
@@ -49,7 +49,7 @@ don't change it except through `scripts/bump-nightly.sh`.
 ```sh
 ./toolchain/newlib/build.sh          # newlib + libgloss for the 3 arches (once)
 ./toolchain/mlibc/build.sh           # mlibc for the 3 arches (once; meson, ninja, clang 19+)
-./toolchain/libcxx/build.sh          # libc++, libc++abi, libunwind against mlibc (once; cmake)
+./toolchain/libcxx/build.sh          # libc++, libc++abi, libunwind against mlibc (once; cmake, clang 20+)
 ./ports/<name>/build.sh              # a port; skips itself when up to date
 cargo build                          # x86_64 kernel + images (target/*.img)
 cargo run -- [uefi|aarch64|riscv64]  # build and boot in QEMU (default: x86 BIOS)
@@ -90,6 +90,7 @@ cargo run -- packages                      # the package tarballs + indexes (tar
 scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OOM/TCG settings for a loaded host
 cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa   # host unit tests (ext2fs needs e2fsprogs, fatvol dosfstools and mtools)
 cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib   # netd's patched smoltcp (user/net/smoltcp/prepare.sh lays it out)
+cargo test --manifest-path user/mkinitramfs/Cargo.toml          # the packer myos runs on itself (scripts/self-host.sh)
 ```
 
 - Test on every arch you could have affected; arch-specific code needs all
@@ -124,6 +125,7 @@ sudo apt install qemu-system-x86 qemu-system-arm qemu-system-riscv \
   qemu-efi-aarch64 qemu-efi-riscv64 clang lld make meson ninja-build cmake git \
   libc6-dev rsync patch curl zstd e2fsprogs dosfstools mtools openssh-client python3
 export GITHUB_REPOSITORY=davide-matasci/myos
+sh -c 'set -o pipefail' || sudo ln -sf bash /bin/sh   # the scripts' sh has pipefail (dash 0.5.13+; README.md)
 ./scripts/ci-registry.sh pull all            # every port CI built for these sources
 # 24.04's QEMU 8.2 boots riscv64 without its IOMMU (QEMU 9.2 and later have
 # the device; the launcher says so once).
@@ -220,9 +222,13 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   test the change never touched. There are no flakes to wave through; a
   re-run can confirm a diagnosis, never replace one, and "intermittent" is
   not a cause (the loop under "Fast local setup" is how one is found). The
-  only exception is a cause a pull request with a potential fix is already
-  open for: say so in a comment, naming it, and wait for it. A cause
-  outside the change gets its own commit in the pull request.
+  only exceptions are a cause a pull request with a potential fix is
+  already open for (say so in a comment, naming it, and wait for it) and
+  the bug of CI's QEMU that `docs/testing.md` describes ("QEMU versions":
+  the xhci panic or the `scause=0x5` trap at a PCI device's registers
+  while the drivers load, nothing else): say so in a comment and re-run
+  the job. A cause outside the change gets its own commit in the pull
+  request.
 - Changing a port's pin or build script changes its cache key; CI rebuilds
   it. The ports matrix of `ci-ports.yml` and the pack/assert lists of the
   build and boot jobs come from the descriptors. Adding a port touches
@@ -233,6 +239,17 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
 
 ## Rules and conventions
 
+- **Shell scripts are POSIX sh** (POSIX.1-2024: `set -o pipefail` is in,
+  `local`, arrays, `[[ ]]`, `<<<`, `<( )`, `${x//a/b}` and `source` are
+  not), `#!/bin/sh`, so that myos's own shell (oksh) can run them:
+  `scripts/check-posix-sh.sh` checks every one (shellcheck, and a syntax
+  check by yash and the other POSIX shells on the host). Without `local`,
+  a function that only prints, writes files or answers has a subshell for
+  a body (`name() ( ... )`); one that sets something for its caller names
+  its own variables `_<initials>_<name>`. A list is the positional
+  parameters (`set --`), or a string split on purpose when no element can
+  hold a space. A sourced file cannot find itself: its sourcer sets `ROOT`
+  to the checkout first.
 - **No ABI workarounds**: the kernel, the modules, libc and every port and
   package are rebuilt from this tree together, so an ABI (the native
   syscalls, the module `KernelApi` and its `#[repr(C)]` types in

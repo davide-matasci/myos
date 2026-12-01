@@ -64,6 +64,65 @@ wifi_connect() {
 }
 t -t wifi wifi_connect wifi_connect
 
+# Monitor mode (wifi monitor): the daemon, not associated, hops the 2.4
+# GHz channels with the receive filter relaxed (Radio::monitor) and lists
+# the launcher's three access points, as `scan` does (docs/wifi.md); the
+# simulated radio hears the whole channel already, so it sees the same
+# networks. Monitor is refused while associated.
+wifi_monitor() {
+	/bin/custom/wifi daemon /dev/net1 &
+	wifi_pid=$!
+	wifi_rc=1
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		/bin/custom/wifi status > /dev/null 2>&1 && break
+		sleep 1
+	done
+	if /bin/custom/wifi monitor 5 > /tmp/wifi.mon 2>&1 &&
+		grep -q '^02:00:5e:00:01:01 1 -[0-9]* open myos-open$' /tmp/wifi.mon &&
+		grep -q '^02:00:5e:00:01:06 6 -[0-9]* wpa2-psk myos-wpa2$' /tmp/wifi.mon &&
+		grep -q '^02:00:5e:00:01:0b 11 -[0-9]* wpa2-psk myos-far$' /tmp/wifi.mon; then
+		# Refused while associated (a non-zero exit, so not chained above).
+		/bin/custom/wifi connect myos-open > /dev/null 2>&1
+		/bin/custom/wifi monitor > /tmp/wifi.mon2 2>&1
+		grep -q 'monitor while associated' /tmp/wifi.mon2 && wifi_rc=0
+	fi
+	[ $wifi_rc = 0 ] || cat /tmp/wifi.mon /tmp/wifi.mon2 2>/dev/null
+	/bin/custom/wifi disconnect > /dev/null 2>&1
+	kill $wifi_pid
+	return $wifi_rc
+}
+t -t wifi wifi_monitor wifi_monitor
+
+# Frame injection (wifi inject deauth): associated to the open network,
+# inject a deauthentication as its access point to the broadcast address;
+# the launcher (src/wifi_sim.rs) lets the station go and sends it the
+# deauthentication, so the daemon's link ends and `status` turns
+# disconnected (for one's own network, docs/wifi.md).
+wifi_inject() {
+	/bin/custom/wifi daemon /dev/net1 &
+	wifi_pid=$!
+	wifi_rc=1
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		/bin/custom/wifi status > /dev/null 2>&1 && break
+		sleep 1
+	done
+	if /bin/custom/wifi connect myos-open > /tmp/wifi.inj 2>&1 &&
+		grep -q '^associated 02:00:5e:00:01:01 1 myos-open aid ' /tmp/wifi.inj; then
+		/bin/custom/wifi inject deauth 02:00:5e:00:01:01 > /tmp/wifi.inj2 2>&1
+		cat /tmp/wifi.inj2
+		if grep -q '^injected [1-9][0-9]* deauth$' /tmp/wifi.inj2; then
+			for i in 1 2 3 4 5 6 7 8 9 10; do
+				[ "$(/bin/custom/wifi status)" = disconnected ] && wifi_rc=0 && break
+				sleep 1
+			done
+		fi
+	fi
+	[ $wifi_rc = 0 ] || { cat /tmp/wifi.inj; /bin/custom/wifi status; }
+	kill $wifi_pid
+	return $wifi_rc
+}
+t -t wifi wifi_inject wifi_inject
+
 # A power off's SIGTERM: the daemon, associated, takes it in its loop,
 # leaves the network and stops the radio (an Intel one's firmware halted,
 # docs/wifi.md), then exits by itself with status 0, within the power

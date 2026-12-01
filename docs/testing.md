@@ -26,6 +26,37 @@ QEMU emulates, under KVM the host's CPU, both with XSAVE and AVX, as
 real machines have them (`arch/x86/fpu.rs`). The light list then takes about 400 s instead of 670 to 950. CI does
 this for its x86 boots. aarch64 and riscv64 stay under TCG on an x86 host.
 
+### QEMU versions
+
+CI boots with Ubuntu 26.04's QEMU 10.2 (`Dockerfile`). What is known of
+the versions:
+
+- **QEMU 10.1 and 10.2** have a bug in their multi-threaded TCG that
+  fails a boot at random, rarely (issue #810, CI #2710). A CPU's TLB
+  entry for a device's registers holds an index into the list of the
+  memory map's sections; a change of the map renumbers them, and a CPU
+  that reaches its device between another CPU's change and its own TLB
+  flush is given the section that now has the index: another device's
+  registers, or none, which is an access fault on riscv64. A guest
+  changes the map whenever it turns a PCI function's decoding on or off
+  or sizes a BAR, so it happens while the PCI drivers load: xHCI's
+  registers read as garbage (`xhci: panic at array.rs:98`), or a kernel
+  trap with `scause=0x5` at one of them (the riscv64 trap line then
+  shows intact page tables and the function still decoding). The kernel
+  does nothing wrong there, and nothing in it is to be fixed: QEMU 10.0
+  and earlier keep a per-CPU view of the map and 11.0 keeps the section
+  itself in the TLB entry, and neither has the bug; under KVM the
+  guest's accesses do not take this path. On an affected QEMU,
+  `MYOS_TCG_SINGLE=1` (one thread for all CPUs) avoids it.
+- **QEMU 11.0.3** (Ubuntu 26.10's) refuses every translation through a
+  RISC-V IOMMU page table of more than one level: it wants the U bit in
+  the non-leaf entries, which the specification reserves (zero). The
+  riscv64 `pcidev` tests fail on it at their DMA copy. 11.0.2 and
+  earlier do not check the bit, 11.0.4 and later check it in the leaf
+  alone.
+- **Before QEMU 9.2** (Ubuntu 24.04's 8.2) there is no RISC-V IOMMU
+  device: the riscv64 boot has no IOMMU, and the launcher says so once.
+
 ## Selecting tests
 
 Every test carries **tags**: what it needs, what it covers, and its own
@@ -41,7 +72,7 @@ net,pkg,heavy,install,alpine-disk` and `test`.
 | `pkg` | need the packages of this build, installed as apps or from the mirror itself. Every package's own test has `pkg` and its package's name |
 | `heavy` | take minutes under TCG: the curated os-test list, the Alpine apk installs, the heavy smoke with the apps |
 | `alpine-disk` | mount the Alpine roots the host prepares: rustc, Python (with GNU coreutils, bash and diffutils), an X client (`linux-compat/alpine-disks.sh`, built once into `target/alpine-<arch>.img`, attached as `/dev/nvme2n1/data`) |
-| `disk` | install their package themselves, on the scratch disk (the runner's `disk_apps`): the compilers, `llvm` and `rustc`. `/tmp/apps` is a tmpfs, so what is installed there is in the kernel heap: 1 GiB at most for every package of the boot together, and 128 MiB a file. The runner's `packages` test leaves them out |
+| `disk` | install their package themselves, on the scratch disk (the runner's `disk_apps`): the compilers, `llvm` and `rustc`, and the system's source built with them, `myos-src`. `/tmp/apps` is a tmpfs, so what is installed there is in the kernel heap: 1 GiB at most for every package of the boot together, and 128 MiB a file. The runner's `packages` test leaves them out |
 | `install` | change the boot disk: `get-myos --upgrade` and `--install` on the scratch disk (`docs/install.md`) |
 | `smoke` | are the quick basics: the shell, exec, the basic programs, the filesystems on the scratch disk, `heap mini`; about two minutes |
 | a module's name (`netfs`, `console`, `linux`, `ext2`, `fat`, `usb`, `blk`, `virtio_net`, ...) or an area's (`sec`, `tty`, `events`, `timers`, `mm`, `sched`, `proc`, `fs`, `exec`, `x11`, `pci`) | cover it: what a change there must run |
@@ -64,7 +95,9 @@ net,pkg,heavy,install,alpine-disk` and `test`.
   is its load base, `/proc/modules` order, plus the offset into its ELF
   under `target/`), and a PC that moved between the two samples is a loop,
   not a halt.
-- A test still running after 2 minutes (5 when `heavy` is not skipped)
+- A test still running after 2 minutes (5 when `heavy` is not skipped;
+  the seconds of its `t -w SECONDS`, for a test that says it takes
+  longer: a build)
   gets a `HUNG <name>` line on the console. After it, once, come every
   thread's `/proc/<pid>/task/<tid>/status` line and every process's
   command line. The status line shows the thread's state and, in `wait`,
@@ -142,7 +175,7 @@ one from the port's own `host.sh` (`PORT_HOST=host.sh`). The launcher
 knows no test:
 
 1. The guest side prints `HOST <port> <args>` to fd 3.
-2. The launcher runs `bash <port dir>/host.sh <args>` on the host, in the
+2. The launcher runs `sh <port dir>/host.sh <args>` on the host, in the
    background.
 3. The guest side waits, with a bound, for the effect: a file the session
    touched, a reply on its socket.
@@ -304,6 +337,18 @@ After a full list that passed, the launcher boots twice more:
 2. the scratch disk that `get-myos --install --local` made (the list's
    last test, kept as `target/installed-<name>.img`), with `run.sh
    installed`: it must come up from its slot `a`.
+
+After a list in which `self_kernel` passed (x86_64: the kernel and the
+initramfs built on myos, `packages/myos-src`, put in place of the booted
+slot's) and no upgrade ran, it boots the copy once more with `run.sh
+selfbuilt`: the kernel and the initramfs that boot came from must be the
+ones that test built, and `init`, the `console` module, `http` and a
+`std` program in it the build's (`/boot/boot/self-built` lists their
+sha256); that `http`, whose LibreSSL was compiled on myos too, then
+fetches a page over TLS, the `std` programs, whose `std` was, run
+their tests, ripgrep searches with both its engines (PCRE2 is built
+there too), and a dynamic program of the tests starts through the
+dynamic linker and the shared mlibc built there.
 
 ## In CI
 

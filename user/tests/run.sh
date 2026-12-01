@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	mini) SKIP=net,pkg,heavy,install ;;
 	full | tests) ;;
-	reboot | installed) MODE=$1 ;;
+	reboot | installed | selfbuilt) MODE=$1 ;;
 	--tags) TAGS=$2; shift ;;
 	--skip) SKIP=$2; shift ;;
 	*) echo "run.sh: bad argument: $1" >&2; exit 2 ;;
@@ -73,8 +73,9 @@ capture() {
 	"$@" > "$f" 2>&1
 }
 
-# hung_watch NAME (in the background, beside test NAME): once the test has
-# run HUNG seconds, its system as it is, on the console: a `HUNG` line, then
+# hung_watch NAME [SECONDS] (in the background, beside test NAME): once the
+# test has run HUNG seconds (SECONDS for a test that says how long it may
+# take, `t -w`), its system as it is, on the console: a `HUNG` line, then
 # each thread's /proc line (docs/proc.md: its state and the key it waits
 # on) and each process's command line. A test that hangs is shown before
 # the host's stall watchdog ends the boot (180 s of silence in a quick run,
@@ -96,6 +97,7 @@ capture() {
 hung_watch() {
 	HUNG=300
 	has "$SKIP" heavy && HUNG=120
+	[ -z "${2-}" ] || HUNG=$2
 	sleep $HUNG &
 	hw_sleep=$!
 	echo $hw_sleep > $OUT/hw-$1.pid
@@ -116,7 +118,7 @@ hung_watch() {
 hung_watch_start() {
 	: > $OUT/hw-$1.done
 	: > $OUT/hw-$1.pid
-	hung_watch $1 >&3 2>&1 &
+	hung_watch "$@" >&3 2>&1 &
 }
 
 hung_watch_done() {
@@ -208,7 +210,9 @@ shell_phase() {
 	SHELL_BAD=1
 }
 
-# t [-t TAGS] NAME COMMAND...: run one test, if the selection takes it.
+# t [-t TAGS] [-w SECONDS] NAME COMMAND...: run one test, if the selection
+# takes it. -w: a test that runs longer than hung_watch waits (a build) says
+# for how long it is not hung.
 # FILE_TAGS are the tags of the file being sourced (its port's name, `pkg`
 # for a package's), on every test of it. In the first pass over the files
 # (LISTING set) nothing runs: the selected tests' names and tags are
@@ -217,6 +221,11 @@ t() {
 	t_tags=$FILE_TAGS
 	if [ "$1" = -t ]; then
 		t_tags="$2,$t_tags"
+		shift 2
+	fi
+	t_wait=
+	if [ "$1" = -w ]; then
+		t_wait=$2
 		shift 2
 	fi
 	t_name=$1
@@ -239,7 +248,7 @@ t() {
 		t_pre=1
 		SHELL_BAD=
 	fi
-	hung_watch_start $t_name
+	hung_watch_start $t_name $t_wait
 	t_hung=$!
 	capture $OUT/$t_name.out "$@"
 	t_rc=$?
@@ -292,6 +301,56 @@ booted_slot() {
 	[ -n "$g" ] && grep -q "^PARTUUID=$g /data ext2\$" /boot/fstab
 }
 
+# The boot after self_kernel (packages/myos-src/test.sh): what runs is what
+# that test built on myos and put in the booted slot. /boot/boot/self-built
+# lists it, a sha256 and a path per line: the kernel and the initramfs as
+# Limine loaded them, and files of that initramfs (a module, init).
+booted_self_built() {
+	[ -s /boot/boot/self-built ] || { echo "no /boot/boot/self-built"; return 1; }
+	while read -r bs_sum bs_path; do
+		bs_got=$(sha256sum "$bs_path" | cut -d' ' -f1)
+		echo "$bs_path: $bs_got; built on myos: $bs_sum"
+		[ "$bs_got" = "$bs_sum" ] || return 1
+	done < /boot/boot/self-built
+}
+# And its http, the one program of them with C in it (LibreSSL, built there
+# too), does what the system's did: a page over TLS (user/http/test.sh).
+# The network of a boot that has only just logged in may not be up yet:
+# http says so in what it prints, and exits 0 either way.
+self_built_https() {
+	for i in $(seq 10); do
+		http https://github.com/robots.txt > $OUT/self-http.log 2>&1
+		contains "[ OK ] https" $OUT/self-http.log && break
+		sleep 3
+	done
+	tail -n 5 $OUT/self-http.log
+	contains "User-agent" $OUT/self-http.log && contains "[ OK ] https" $OUT/self-http.log
+}
+
+# And its std programs, over the std built there, do what the system's
+# did (user/std/test.sh): threads, locks and thread-locals; files.
+self_built_std() {
+	/bin/std/thread && /bin/std/fs
+}
+
+# And its ripgrep, a std program over the PCRE2 built there, has both
+# engines (ports/ripgrep/test.sh): a backreference is PCRE2's alone.
+self_built_rg() {
+	printf 'foobar\nabab\nabcd\n' > /tmp/rgs
+	out=$(/bin/coreutils/rg --no-config --no-mmap -P '(ab)\1' /tmp/rgs)
+	n=$(/bin/coreutils/rg --no-config --no-mmap -c ab /tmp/rgs)
+	echo "$out $n"
+	rm -f /tmp/rgs
+	[ "$out" = abab ] && [ "$n" = 2 ]
+}
+
+# And its mlibc, the dynamic linker and the shared libc: the tests' own
+# dynamic program starts through them, loads an object and unloads it
+# (user/c-mlibc/test.sh).
+self_built_dl() {
+	/bin/etc/mlibc/dl_smoke /bin/etc/mlibc/dl_plugin.so
+}
+
 # The --sync /etc/rc started in the background: done within two minutes.
 apps_synced() {
 	log=/tmp/get-myos-sync.log
@@ -304,6 +363,15 @@ apps_synced() {
 }
 
 FILE_TAGS=
+if [ "$MODE" = selfbuilt ]; then
+	t booted_self_built booted_self_built
+	t self_built_https self_built_https
+	t self_built_std self_built_std
+	t self_built_rg self_built_rg
+	t self_built_dl self_built_dl
+	echo "TESTS DONE $passed/$total"
+	exit 0
+fi
 if [ "$MODE" = reboot ] || [ "$MODE" = installed ]; then
 	if [ "$MODE" = reboot ]; then
 		t booted_slot_b booted_slot b

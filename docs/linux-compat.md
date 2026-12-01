@@ -45,7 +45,7 @@ and the launcher is needed to run Alpine's packages.
 | Where | What |
 |-------|------|
 | `kernel/build.rs` | builds `modules/linux` for the 3 arches like every module |
-| `src/limine_image.rs` | `OPTIONAL_MODULES`: `linux` is in `/lib/modules/boot.list` only with `linux_compat`, in `/lib/modules` always |
+| `src/boot_modules.rs` | `OPTIONAL_MODULES`: `linux` is in `/lib/modules/boot.list` only with `linux_compat`, in `/lib/modules` always |
 | `Cargo.toml` (root) | feature `linux_compat` (not in `default` or `core`) |
 | `linux-compat/build-launcher.sh` | the `linux` launcher for each arch, in every image |
 | `linux-compat/build.sh` | musl and the Linux test binaries for each arch (run by `build.rs` when the feature is on) |
@@ -138,6 +138,10 @@ attach as a disk.
 
 ## Building myos in myos
 
+The kernel is also built on myos without this layer, by the native
+compiler from the system's own source package (`docs/userspace.md`,
+"Building myos on myos"). What follows is the way through Alpine.
+
 For myos programs (the `*-unknown-myos` targets and their std), the `rust`
 package sets the pinned nightly's own toolchain up in an Alpine root and
 runs cargo there, on every arch (`packages/rust/README.md`).
@@ -159,8 +163,9 @@ there. The scratch disk needs a few GiB. The kernel it builds boots and
 passes `test-mini`. Under TCG a first run takes hours.
 
 Known gaps: the C programs the kernel embeds (the std demos, c-hello,
-oksh, getty, login) and `http` (LibreSSL over newlib: autotools, `make`,
-`python3`) are not built in myos. They are copied from the running
+oksh, getty, login) and `http` (LibreSSL over newlib, which the native
+build compiles with the llvm app's clang, `docs/userspace.md`) are not
+built under the layer. They are copied from the running
 system; `MYOS_PREBUILT=http` has `kernel/build.rs` take `http` as it is.
 
 ## How it works
@@ -521,6 +526,9 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   - At most 1024 distinct files mapped at once; a file mapping past that
     is read in whole.
   - A 256 MiB `brk` heap.
+  - An 8 MiB stack for the main thread (as Linux's default limit; a
+    thread's is what `pthread_create` was asked for). Its top 256 KiB is
+    mapped at exec, the rest a page at a time as it is touched.
   - 256 fds per process, 2048 open file descriptions in the system, 512
     tasks in total, 64 pipes (and 24 named FIFOs) of 64 KiB each.
   - `/tmp` files of at most 128 MiB each (a write or truncate past that

@@ -156,7 +156,8 @@ Programs not in the image (vim, git, `btm` from bottom, ...) are packages:
 - `user/lib` is the no-`std` library: syscalls, `brk` and a bump
   `GlobalAlloc`.
 - `std` programs link the prebuilt sysroot
-  (`toolchain/std/build-sysroot.sh`). The port has `std::fs` (no hard links
+  (`toolchain/std/build-sysroot.sh`; myos builds it too, "Building myos
+  on myos"). The port has `std::fs` (no hard links
   or permissions; `canonicalize` through the kernel's `realpath`),
   `std::thread` on native threads with futex locks on `wait_addr` /
   `wake_addr`, and dlmalloc on anonymous `mmap` regions as the heap.
@@ -299,7 +300,7 @@ time and named threads; and `/bin/std/mlibc/dylib` (`std_dylib`, above).
 The compiler itself is a program of the mlibc flavour: the **rustc**
 package (`packages/rustc/README.md`) is `rustc` and `cargo` with myos as
 their host, built from the pinned nightly's source with the same std.
-`get-myos rustc` (on a disk: the compiler's library is 155 MiB), then
+`get-myos rustc` (on a disk: the compiler's library is 145 MiB), then
 `run-myos rustc hello.rs` or `run-myos rustc:cargo build`: programs for
 `<arch>-unknown-myos-mlibc`, with build scripts and proc macros, linked
 by the llvm app's lld. Under emulation (x86_64, TCG) a small program
@@ -309,6 +310,107 @@ macro builds in under 10.
 The **rust** package (`packages/rust/README.md`) is the older way: the
 official Linux toolchain under the Linux layer, building for the other
 flavour.
+
+### Building myos on myos
+
+The kernel, the modules, the Rust programs (`no_std` and `std`) and
+newlib build on myos, with that compiler and clang, and myos boots what
+it built. The **myos-src** package
+(`packages/myos-src/README.md`) is the source the system was built from,
+with every crate it is built of (`vendor/`), and `scripts/self-host.sh`
+in it runs the build, offline, with no Linux layer:
+
+```sh
+mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
+get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk, python and meson
+sh /mnt/apps/myos-src/src/myos/scripts/self-host.sh -r /mnt/apps
+```
+
+Its main step is `cargo build -p kernel` for the kernel's bare-metal
+target on the arch it runs on: the kernel, every module and every
+`no_std` program (`init`, `netd`, `http`, ...).
+
+One of them has C in it: `http`, whose TLS is LibreSSL (`user/tls`). The
+script compiles LibreSSL first, with the llvm app's clang and the port's
+own build script (`ports/libressl/build.sh`, for the one arch, from the
+source the package carries), against newlib.
+
+And before it newlib itself, with libgloss (`toolchain/newlib/build.sh`,
+for the one arch): newlib's own `configure` and `make all-target-newlib`,
+run by oksh, sbase's tools and three apps, GNU make, awk (`config.status`
+is an awk program) and python (the script's edits of the installed
+headers). The source is the package's (`target/newlib-src`, fetched and
+patched where the package was built); `configure` is told what it runs
+on (`--build`), which `config.guess` does not know.
+
+The C programs (`user/c`) are compiled against it right after
+(`scripts/build-c-smokes.sh`, for the one arch): `sec`, `play` and
+`battery` are in the new initramfs, and `sec` runs `/etc/rc` in the boot
+of it.
+
+The ports of the image that are C against newlib follow LibreSSL, each
+by its own build script (`ports/<name>/build.sh`), for the one arch: the
+shell (oksh), sbase, ubase, dropbear, curl, Limine's tool, and `get-myos`
+with the zlib it links. Their sources are the package's, as the fetch and
+prepare scripts left them where the package was built (the patches
+applied: myos has no `patch`), and curl's CA bundle is the system's
+(`/lib/cacert.pem`). The shell that logs in to the boot of the new
+initramfs, and every tool it runs, are these.
+
+mlibc, the second C library, is built by its own script too
+(`toolchain/mlibc/build.sh`), which is a meson build: the meson app is
+Meson's Python source, run by the python app, and its ninja is the
+samurai app's (`packages/meson`, `packages/samurai`). The source is the
+package's (`target/mlibc-src`, with the subprojects and the myos sysdeps
+in place, and `target/mlibc-compiler-rt`). What the image has of it is
+the dynamic linker and the shared libc (`/lib/ld.so`, `/lib/libc.so` and
+its like); the programs the tests link against it, and the C++ runtimes
+(a CMake build), are still a build machine's.
+
+`MYOS_SELF_HOST` tells the tree's scripts they run on myos: a port is
+current when its outputs exist, since the cache keys of a build machine
+need its tools (GNU `sort` and `find`). The rustc app has
+`core` and `alloc` for the bare-metal targets; build scripts
+(`kernel/build.rs`, which runs the nested builds and the tree's `sh`
+scripts) and proc macros are myos programs.
+
+The `std` programs (`user/std`, `/bin/std`) come with their `std`:
+Rust's library with myos in it, built from source for
+`<arch>-unknown-myos` as on a build machine (`toolchain/std`, `cargo -Z
+build-std`). The source is the package's (`target/rust-std-patch`: the
+pinned nightly's library as `wire-myos.py` patches it, a Python script,
+run where the package is built), the crates `std` is built on are the
+ones that library vendors, and the sysroot the programs then link
+(`target/myos-sysroot`) is that source, the new rlibs and the rustc
+app's own libraries, which build scripts are compiled against. The
+`std` of the mlibc flavour is the rustc app's.
+
+ripgrep (`/bin/coreutils/rg`) is built over that `std` by its port's
+script (`ports/ripgrep/build.sh`), with PCRE2's library, C against
+newlib, built before it (`packages/pcre2/build.sh`). Its tree is the
+package's (`target/ripgrep-src`, as `prepare.sh` left it where the
+package was built, with the four crates it takes patched in
+`target/patched-crates`), and its crates are in `vendor/` with the
+tree's own.
+
+The script then packs the initramfs, `target/initramfs-<arch>.cpio.zst`:
+the running system's (`/proc/boot/initramfs`) with every module and
+program built here in place of its own. The packer is `user/mkinitramfs`,
+a program of myos the script builds too; it takes what it writes from the
+launcher's packer (`src/initramfs.rs`) and compresses with the kernel's
+zstd crate, myos having no `zstd` program. The kernel and that archive
+are a boot slot's two files (`docs/install.md`):
+
+```sh
+cd /mnt/apps/myos-src/src/myos
+cp target/x86_64-unknown-none/debug/kernel /boot/boot/a/kernel
+cp target/initramfs-x86_64.cpio.zst /boot/boot/a/initramfs
+```
+
+Every program and library of the new initramfs is compiled there. Not
+the boot disk itself (the ESP, Limine), nor the tests module. `linux-compat/self-host.sh` is the older way to
+the same kernel, through Alpine's toolchain under the Linux layer
+(`docs/linux-compat.md`).
 
 ## C userspace (newlib and libgloss)
 

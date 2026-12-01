@@ -20,6 +20,14 @@
 //! - `wifi stats`: the link's frame counts (docs/wifi.md), where its
 //!   frames stop when netd gets no answer.
 //! - `wifi disconnect`: leave the network.
+//! - `wifi monitor [SECONDS]`: capture on one's own network (`airodump`'s
+//!   way), refused while associated: the radio's filter relaxed
+//!   (`Radio::monitor`), the channels hopped, the networks and the
+//!   stations heard printed. A SoftMAC radio only.
+//! - `wifi inject deauth BSSID [STATION] [COUNT]`: send COUNT (default 1)
+//!   deauthentication frames as access point BSSID to STATION (default
+//!   broadcast). For one's own network: deauthentication is disruptive
+//!   and transmission is regulated.
 //!
 //! While associated, the link is a virtual NIC of `/dev/tap` for netd
 //! (`tapN` in `/net/ifaddrs`, its address from the network's DHCP): the
@@ -90,6 +98,7 @@ fn radar(ch: u8) -> bool {
 
 fn usage() -> ! {
     write(b"usage: wifi daemon [NIC] | wifi scan | list | connect SSID [PASSPHRASE] | status | stats | disconnect\n");
+    write(b"       wifi monitor [SECONDS] | wifi inject deauth BSSID [STATION] [COUNT]\n");
     exit_code(2);
 }
 
@@ -97,7 +106,7 @@ fn main() -> ! {
     heap_init();
     match myos_user::args::arg(1) {
         Some(b"daemon") => daemon(myos_user::args::arg(2)),
-        Some(b"scan" | b"list" | b"connect" | b"status" | b"stats" | b"disconnect") => client(),
+        Some(b"scan" | b"list" | b"connect" | b"status" | b"stats" | b"disconnect" | b"monitor" | b"inject") => client(),
         _ => usage(),
     }
 }
@@ -347,6 +356,8 @@ fn daemon_softmac(radio: &mut dyn Radio, listener: Conv, term: Option<usize>) ->
                 }
                 b"list" => listing(&seen),
                 b"connect" => connect(radio, &mut seen, &mut link, &arg, &passphrase),
+                b"monitor" => monitor(radio, link.is_some(), &arg),
+                b"inject" => inject(radio, &arg),
                 b"status" => status(link.as_ref().map(|l| (&l.bss, l.aid))),
                 b"stats" => stats(link.as_ref(), radio.unacked()),
                 b"disconnect" => {
@@ -424,6 +435,9 @@ fn daemon_fullmac(radio: &mut dyn FullMac, listener: Conv, term: Option<usize>) 
                 },
                 b"list" => listing(&seen),
                 b"connect" => connect_fullmac(radio, &mut seen, &mut link, &arg, &passphrase),
+                // Monitor and injection want a radio the daemon drives
+                // frame by frame; a FullMAC radio's firmware does not.
+                b"monitor" | b"inject" => error(b"a radio whose firmware keeps the link does not do monitor mode or injection"),
                 // The firmware keeps the association: no aid to show.
                 b"status" => status(link.as_ref().map(|b| (b, 0))),
                 b"stats" => error(b"the radio's firmware carries the frames: no counts"),
@@ -675,6 +689,151 @@ fn hear(seen: &mut Vec<Seen>, bss: Bss, rssi: i8) {
     }
 }
 
+/// How long `monitor` dwells on each channel, ms.
+const MONITOR_DWELL_MS: u64 = 250;
+/// The longest a `monitor` capture runs, s: the client waits 30 s for the
+/// answer, so a longer one would never come back.
+const MONITOR_MAX_S: u32 = 25;
+
+/// A station a monitor heard, and the access point it talked to.
+struct Station {
+    sta: [u8; 6],
+    bssid: [u8; 6],
+    channel: u8,
+}
+
+/// `monitor [SECONDS]`: refused while associated (it hops channels and
+/// relaxes the receive filter, which would break the link); else the
+/// radio's filter relaxed ([`Radio::monitor`]), the channels hopped for
+/// SECONDS (one pass when none is given), and the networks heard listed
+/// as `scan`'s are, then a `station STATION BSSID CHANNEL` line each.
+fn monitor(radio: &mut dyn Radio, associated: bool, arg: &[u8]) -> Vec<u8> {
+    if associated {
+        return error(b"monitor while associated: disconnect first");
+    }
+    let seconds = match arg.trim_ascii() {
+        b"" => None,
+        s => match parse_u32(s) {
+            Some(s) => Some(s),
+            None => return error(b"monitor [SECONDS]"),
+        },
+    };
+    if !radio.monitor(true) {
+        return error(b"the radio does not do monitor mode");
+    }
+    let channels = radio.channels();
+    let total_ns = match seconds {
+        Some(s) if s > 0 => u64::from(s.min(MONITOR_MAX_S)) * 1_000_000_000,
+        _ => channels.len() as u64 * MONITOR_DWELL_MS * 1_000_000,
+    };
+    let end = monotonic_ns() + total_ns;
+    let mut aps: Vec<Seen> = Vec::new();
+    let mut stations: Vec<Station> = Vec::new();
+    let mut buf = [0u8; 2048];
+    let mut i = 0usize;
+    while monotonic_ns() < end {
+        let ch = channels[i % channels.len()];
+        i += 1;
+        radio.set_channel(ch);
+        // A wildcard probe (none on a radar channel) draws out the probe
+        // responses; beacons and other stations' frames come on their own.
+        if !radar(ch) {
+            radio.send(&frame::probe_request(radio.mac(), ch));
+        }
+        let dwell_end = (monotonic_ns() + MONITOR_DWELL_MS * 1_000_000).min(end);
+        loop {
+            while let Some(rx) = radio.recv(&mut buf) {
+                let f = &buf[..rx.len];
+                if let Some(bss) = frame::parse_bss(f, rx.channel) {
+                    hear(&mut aps, bss, rx.rssi);
+                } else if let Some((sta, bssid)) = frame::station(f) {
+                    if !stations.iter().any(|s| s.sta == sta && s.bssid == bssid) {
+                        stations.push(Station { sta, bssid, channel: rx.channel });
+                    }
+                }
+            }
+            let left = dwell_end.saturating_sub(monotonic_ns());
+            if left == 0 {
+                break;
+            }
+            let mut fds = [PollFd { fd: radio.fd() as i32, events: POLLIN, revents: 0 }];
+            poll(&mut fds, (left / 1_000_000).max(1) as i32);
+        }
+    }
+    radio.monitor(false);
+    aps.sort_by(|a, b| b.rssi.cmp(&a.rssi));
+    let mut out = listing(&aps);
+    for s in &stations {
+        out.extend_from_slice(b"station ");
+        mac_text(&mut out, s.sta);
+        out.push(b' ');
+        mac_text(&mut out, s.bssid);
+        out.push(b' ');
+        dec(&mut out, i64::from(s.channel));
+        out.push(b'\n');
+    }
+    out
+}
+
+/// `inject deauth BSSID [STATION] [COUNT]`: COUNT (default 1)
+/// deauthentication frames as access point BSSID to STATION (default
+/// broadcast), on the tuned channel. Only `deauth` for now.
+fn inject(radio: &mut dyn Radio, arg: &[u8]) -> Vec<u8> {
+    let usage = b"inject deauth BSSID [STATION] [COUNT]" as &[u8];
+    let mut it = arg.split(|&c| c == b' ').filter(|t| !t.is_empty());
+    if it.next() != Some(b"deauth") {
+        return error(usage);
+    }
+    let Some(bssid) = it.next().and_then(parse_mac) else {
+        return error(usage);
+    };
+    // STATION (a MAC) and COUNT (a number) are optional and told apart by
+    // shape.
+    let (mut station, mut count) = (frame::BROADCAST, 1u32);
+    for tok in it {
+        if let Some(m) = parse_mac(tok) {
+            station = m;
+        } else if let Some(n) = parse_u32(tok) {
+            count = n;
+        } else {
+            return error(usage);
+        }
+    }
+    let f = frame::deauth_from_ap(station, bssid, frame::REASON_NOT_ASSOCIATED);
+    let mut sent = 0u32;
+    for _ in 0..count {
+        if radio.send(&f) {
+            sent += 1;
+        }
+    }
+    let mut out = Vec::from(b"injected " as &[u8]);
+    dec(&mut out, i64::from(sent));
+    out.extend_from_slice(b" deauth\n");
+    out
+}
+
+/// A `aa:bb:cc:dd:ee:ff` address.
+fn parse_mac(s: &[u8]) -> Option<[u8; 6]> {
+    let mut mac = [0u8; 6];
+    let mut parts = s.split(|&c| c == b':');
+    for b in &mut mac {
+        let hex = parts.next()?;
+        if hex.len() != 2 {
+            return None;
+        }
+        *b = u8::from_str_radix(core::str::from_utf8(hex).ok()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(mac)
+}
+
+/// A non-negative decimal.
+fn parse_u32(s: &[u8]) -> Option<u32> {
+    if s.is_empty() || !s.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(s).ok()?.parse().ok()
+}
+
 fn listing(seen: &[Seen]) -> Vec<u8> {
     let mut out = Vec::new();
     for s in seen {
@@ -746,18 +905,30 @@ fn client() -> ! {
         write(b"wifi: no daemon (wifi daemon)\n");
         exit_code(1);
     };
-    // The command and its argument; `connect`'s passphrase on a line of
-    // its own (an SSID may have spaces in it, and so may a passphrase).
+    // The command and its arguments, one line; `connect`'s SSID and
+    // passphrase are a line each (either may hold spaces), the other
+    // commands' arguments (MACs, numbers) a space-joined line.
     let arg = |i| myos_user::args::arg(i).unwrap_or(b"");
     let argc = myos_user::args::argc();
-    let mut line = Vec::from(arg(1));
-    if argc > 2 {
-        line.push(b' ');
-        line.extend_from_slice(arg(2));
-    }
-    line.push(b'\n');
-    if arg(1) == b"connect" && argc > 3 {
-        line.extend_from_slice(arg(3));
+    let mut line = Vec::new();
+    if arg(1) == b"connect" {
+        line.extend_from_slice(b"connect");
+        if argc > 2 {
+            line.push(b' ');
+            line.extend_from_slice(arg(2));
+        }
+        line.push(b'\n');
+        if argc > 3 {
+            line.extend_from_slice(arg(3));
+            line.push(b'\n');
+        }
+    } else {
+        for i in 1..argc {
+            if i > 1 {
+                line.push(b' ');
+            }
+            line.extend_from_slice(arg(i));
+        }
         line.push(b'\n');
     }
     if !conn.write(&line) {

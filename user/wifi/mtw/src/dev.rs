@@ -327,6 +327,24 @@ impl<U: Usb> Dev<U> {
         self.set_leds(LED_MODE_ON)
     }
 
+    /// Monitor mode: pass unicast frames not addressed to this station
+    /// and the control frames the station filter drops (`RX_FILTR_CFG`),
+    /// or restore that filter. The bad-FCS and bad-PHY drops stay, so only
+    /// good frames come up (`wifi monitor`).
+    pub fn monitor(&mut self, on: bool) -> Result<()> {
+        let show = DROP_UC_NOME
+            | DROP_CTS
+            | DROP_BA
+            | DROP_ACK
+            | DROP_CTRL_RSV
+            | DROP_CFACK
+            | DROP_CFEND
+            | DROP_RTS
+            | DROP_PSPOLL;
+        let filter = self.read(RX_FILTR_CFG)?;
+        self.write(RX_FILTR_CFG, if on { filter & !show } else { filter | show })
+    }
+
     /// Send 802.11 frame `frame`, as it is (its duration aside).
     pub fn send(&mut self, frame: &[u8]) -> Result<()> {
         if frame.len() < 24 {

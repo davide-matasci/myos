@@ -48,7 +48,9 @@ pages under [`docs/`](docs/) explain each part.
   [packages](docs/packages.md)).
 - **Userspace**: Rust programs (with a `std` port), C with newlib or
   mlibc, C++, and ported programs such as sbase, ubase, ripgrep, TinyCC,
-  clang and lld, rustc and cargo, vim, git and Python ([userspace](docs/userspace.md),
+  clang and lld, rustc and cargo, vim, git and Python; the kernel, its
+  modules and the `no_std` programs build on myos from the system's own
+  source package, and myos boots them ([userspace](docs/userspace.md),
   [ports](docs/ports.md), [mlibc](docs/mlibc.md)).
 - **Packages**: programs the image does not carry, installed as apps with
   `get-myos` and run with `run-myos` ([packages](docs/packages.md)).
@@ -68,11 +70,15 @@ pages under [`docs/`](docs/) explain each part.
   firmware. CI runs Ubuntu 26.04's QEMU 10.2. The riscv64 boot gets its
   IOMMU only with QEMU 9.2 or later (`-device riscv-iommu-pci`); with
   24.04's QEMU 8.2 it boots without one, and the launcher says so once.
+  QEMU 10.1 and 10.2 have a bug that fails a boot without KVM at random,
+  rarely, and 11.0.3 one that fails the riscv64 `pcidev` tests
+  ([testing](docs/testing.md), "QEMU versions").
 - The tools the build and the boot tests use:
 
 | Tool | Used for |
 |------|----------|
-| `clang`, `lld` | cross-compiling and linking the C userspace on every arch (`ld.lld`); clang 19 or later for mlibc (C++23) |
+| `clang`, `lld` | cross-compiling and linking the C userspace on every arch (`ld.lld`); clang 19 or later for mlibc (C++23), 20 or later for libc++ and what is built against it |
+| a `/bin/sh` with `pipefail` | every script of the build is POSIX.1-2024 sh and sets it: dash 0.5.13 or later, or bash, busybox, ksh or yash as `/bin/sh` (below) |
 | `make` | building newlib |
 | `meson`, `ninja-build` | building mlibc (`toolchain/mlibc`, [mlibc](docs/mlibc.md)) |
 | `cmake` | building the C++ runtimes against mlibc: libc++, libc++abi, libunwind (`toolchain/libcxx`, [mlibc](docs/mlibc.md) "C++") |
@@ -87,6 +93,15 @@ pages under [`docs/`](docs/) explain each part.
 | `e2fsprogs` | the boot test checks the scratch disk's ext2 with `e2fsck` |
 | `dosfstools`, `mtools` | `cargo test -p fatvol`, and the boot test's `fsck.fat` of the FAT test disk |
 | `openssh-client`, `python3` | the boot test's host side (`host.sh`): SSH sessions into the guest's dropbear, and the TCP and QEMU-monitor peers |
+
+The scripts (the ports' `fetch.sh` and `build.sh`, `scripts/`, the tests'
+host sides) are POSIX sh, not bash: no arrays, no `local`, no `[[ ]]`
+(`scripts/check-posix-sh.sh` checks it, with shellcheck and the POSIX shells
+it finds), so that myos's own shell can run them. They do set `pipefail`,
+which POSIX has since 2024 and Ubuntu's `/bin/sh` only from 26.10 (dash
+0.5.13): on an older one, `sh -c 'set -o pipefail'` fails, and
+`sudo ln -sf bash /bin/sh` (bash runs as a POSIX shell under that name) or a
+newer dash (CI's image builds 0.5.13 from source, `Dockerfile`) is needed.
 
 On Ubuntu 26.04 (on 24.04, use `qemu-system-misc` instead of
 `qemu-system-riscv`):

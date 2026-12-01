@@ -17,6 +17,11 @@
  * call, as an allocator gives memory back (it once kept a CPU in the
  * kernel for seconds, a lookup per page).
  *
+ * The main thread's stack is 8 MiB, paged in as it grows (only its top is
+ * mapped at exec): 6 MiB of frames keep what is stored in them, a read()
+ * into pages of it never touched lands there (the kernel's copy), and a
+ * forked child sees the frames and writes its own copies.
+ *
  * `mmap_smoke [DIR]` works in DIR (default /tmp): the ext2 test runs it on
  * the scratch disk.
  */
@@ -414,6 +419,48 @@ static void many_files(void) {
     }
 }
 
+#define STACK_FRAME (64 * 1024)
+#define STACK_DEPTH 96
+
+/* Below the last frame: a read() into pages nothing touched, and a child
+ * that sees `above` (level `level`) and stores to its own copy. */
+static __attribute__((noinline)) int stack_bottom(int level, volatile char *above, int fd) {
+    char buf[STACK_FRAME];
+    char *fresh = buf + 2 * PAGE - 5;
+    int status = -1;
+    int ok = pread(fd, fresh, PAGES * PAGE, 0) == PAGES * PAGE && (unsigned char)fresh[5] == pattern(5)
+        && (unsigned char)fresh[2 * PAGE + 7] == pattern(2 * PAGE + 7);
+    pid_t pid = fork();
+
+    if (pid == 0) {
+        int same = above[0] == (char)level;
+        above[0] = 'c';
+        _exit(same ? 0 : 1);
+    }
+    return ok && pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* One frame of STACK_FRAME bytes per level; `above` is the caller's. */
+static __attribute__((noinline)) int stack_deeper(int level, volatile char *above, int fd) {
+    volatile char frame[STACK_FRAME];
+    int ok;
+
+    frame[0] = (char)level;
+    frame[STACK_FRAME - 1] = (char)~level;
+    ok = level + 1 < STACK_DEPTH ? stack_deeper(level + 1, frame, fd) : stack_bottom(level, frame, fd);
+    return ok && frame[0] == (char)level && frame[STACK_FRAME - 1] == (char)~level
+        && (above == NULL || above[0] == (char)(level - 1));
+}
+
+static void main_stack(void) {
+    const char *f = in_dir("mmap_stack");
+    int fd = make_file(f, PAGES);
+
+    check(stack_deeper(0, NULL, fd), "6 MiB of the main thread's stack");
+    close(fd);
+    unlink(f);
+}
+
 int main(int argc, char **argv) {
     snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp");
     shared();
@@ -422,5 +469,6 @@ int main(int argc, char **argv) {
     whole();
     fault_around();
     many_files();
+    main_stack();
     return failures != 0;
 }
