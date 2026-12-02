@@ -204,13 +204,17 @@ wifi_data() {
 			/bin/custom/ping 10.0.8.1 > /tmp/wifi.ping 2>&1 && pinged=1 && break
 		done
 	fi
-	# `stats` counts the frames that crossed: netd's sent, none refused
-	# (the simulated radio does not count acknowledgements), the access
-	# point's data heard and delivered.
+	# `stats` counts the frames that crossed: netd's frames sent, the
+	# access point's data frames heard and delivered. `unacked` is `-`
+	# (the simulated radio does not count acknowledgements). `refused`
+	# and the rx drops are present but not pinned: a frame netd hands
+	# over while the NIC pipe is briefly full is refused (netd resends,
+	# so the lease and ping still succeed), and group frames heard before
+	# the rekey are undecrypted; both depend on timing.
 	/bin/custom/wifi stats > /tmp/wifi.stats 2>&1
 	counted=0
-	grep -q '^sent [1-9][0-9]* refused 0 unacked -$' /tmp/wifi.stats &&
-		grep -q '^heard [1-9][0-9]* from-ap [1-9][0-9]* data [1-9][0-9]* delivered [1-9][0-9]* ' /tmp/wifi.stats &&
+	grep -q '^sent [1-9][0-9]* refused [0-9][0-9]* unacked -$' /tmp/wifi.stats &&
+		grep -q '^heard [1-9][0-9]* from-ap [1-9][0-9]* data [1-9][0-9]* delivered [1-9][0-9]* undecrypted [0-9][0-9]* unwanted [0-9][0-9]*$' /tmp/wifi.stats &&
 		counted=1
 	if [ $pinged = 1 ] && [ $counted = 1 ] && ! grep -q 'ip=10\.0\.8\.' /net/ndb &&
 		[ "$(/bin/custom/wifi disconnect)" = disconnected ]; then
