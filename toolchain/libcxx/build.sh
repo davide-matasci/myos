@@ -16,10 +16,11 @@
 # takes its own ctype table (_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE, in
 # __config_site for every program) and pthreads for its threads
 # (LIBCXX_HAS_PTHREAD_API). No time zone database (no tzdata in the
-# image). One change to the source (libcxx-myos.myos.patch): libc++abi's
+# image). Two changes to the source (libcxx-myos.myos.patch): libc++abi's
 # __cxa_thread_atexit, the destructors of thread_local objects, is there
 # for the systems it lists, and myos is one (mlibc has the
-# __cxa_thread_atexit_impl it calls).
+# __cxa_thread_atexit_impl it calls); and LLVM's config.guess, which the
+# runtimes' CMake asks for the system it runs on, knows myos.
 #
 # On myos itself (scripts/self-host-toolchain.sh): for the arch it runs
 # on, with the llvm app's clang and the cmake and samurai apps.

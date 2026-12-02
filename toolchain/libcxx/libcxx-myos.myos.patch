@@ -32,3 +32,16 @@ index 402a52c7..a7d3408e 100644
 -#endif // defined(__linux__) || defined(__Fuchsia__)
 +#endif // defined(__linux__) || defined(__Fuchsia__) || defined(__myos__)
  } // namespace __cxxabiv1
+diff --git a/llvm/cmake/config.guess b/llvm/cmake/config.guess
+--- a/llvm/cmake/config.guess
++++ b/llvm/cmake/config.guess
+@@ -816,6 +816,9 @@
+     i*:PW*:*)
+ 	echo ${UNAME_MACHINE}-pc-pw32
+ 	exit ;;
++    *:myos:*:*)
++	echo ${UNAME_MACHINE}-unknown-myos
++	exit ;;
+     *:SerenityOS:*:*)
+ 	echo ${UNAME_MACHINE}-pc-serenity
+ 	exit ;;
