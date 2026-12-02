@@ -29,10 +29,12 @@
 //! - `wifi capture BSSID [SECONDS]`: monitor the channels and print a
 //!   WPA2 4-way handshake heard for BSSID (a client joining it, which
 //!   `inject deauth` can force), for `crack` to read. A SoftMAC radio.
-//! - `wifi crack CAPTURE WORDLIST`: try each passphrase in WORDLIST
-//!   against a handshake `capture` wrote, to tell whether a network's
-//!   passphrase is a weak, guessable one. Offline, no radio; for one's
-//!   own network (`docs/wifi.md`, "Monitor and injection").
+//! - `wifi crack CAPTURE WORDLIST [rules]`: try each passphrase in
+//!   WORDLIST against a handshake `capture` wrote, to tell whether a
+//!   network's passphrase is a weak, guessable one; `rules` also tries
+//!   common manglings of each word (capitalization, leet, an appended
+//!   number). Offline, no radio; for one's own network (`docs/wifi.md`,
+//!   "Monitor and injection").
 //!
 //! While associated, the link is a virtual NIC of `/dev/tap` for netd
 //! (`tapN` in `/net/ifaddrs`, its address from the network's DHCP): the
@@ -102,7 +104,7 @@ fn radar(ch: u8) -> bool {
 fn usage() -> ! {
     write(b"usage: wifi daemon [NIC] | wifi scan | list | connect SSID [PASSPHRASE] | status | disconnect\n");
     write(b"       wifi monitor [SECONDS] | wifi inject deauth BSSID [STATION] [COUNT]\n");
-    write(b"       wifi capture BSSID [SECONDS] | wifi crack CAPTURE WORDLIST\n");
+    write(b"       wifi capture BSSID [SECONDS] | wifi crack CAPTURE WORDLIST [rules]\n");
     exit_code(2);
 }
 
@@ -927,8 +929,17 @@ fn note_handshake(shakes: &mut Vec<Handshake>, from_ap: bool, sta: [u8; 6], eapo
 /// MIC matches (the network's passphrase), or that none did. Offline.
 fn crack() -> ! {
     let (Some(cap_path), Some(words_path)) = (myos_user::args::arg(2), myos_user::args::arg(3)) else {
-        write(b"usage: wifi crack CAPTURE WORDLIST\n");
+        write(b"usage: wifi crack CAPTURE WORDLIST [rules]\n");
         exit_code(2);
+    };
+    // `rules`: also try common manglings of each word (what a cracker's
+    // rules do), so a self-test catches "letmein" -> "Letmein1".
+    let rules = match myos_user::args::arg(4) {
+        None | Some(b"rules") => myos_user::args::arg(4).is_some(),
+        Some(_) => {
+            write(b"usage: wifi crack CAPTURE WORDLIST [rules]\n");
+            exit_code(2);
+        }
     };
     let Some(cap) = read_file(cap_path) else {
         write(b"wifi: cannot read the capture file\n");
@@ -948,17 +959,27 @@ fn crack() -> ! {
     };
     let mut tried = 0u64;
     let mut found: Option<Vec<u8>> = None;
-    for word in Words::new(wfd) {
-        if word.is_empty() {
-            continue;
+    // A candidate's MIC against the handshake; records the first match.
+    let mut try_one = |cand: &[u8], tried: &mut u64, found: &mut Option<Vec<u8>>| {
+        if found.is_some() || cand.is_empty() {
+            return;
         }
-        tried += 1;
-        if let Some(pmk) = wpa::psk(&word, &ssid) {
+        *tried += 1;
+        if let Some(pmk) = wpa::psk(cand, &ssid) {
             let ptk = wpa::Ptk::derive(&pmk, aa, spa, &anonce, &snonce);
             if wpa::eapol::mic_ok(&ptk.kck, &m2) {
-                found = Some(word);
-                break;
+                *found = Some(cand.to_vec());
             }
+        }
+    };
+    for word in Words::new(wfd) {
+        if rules {
+            mangled(&word, &mut |cand| try_one(cand, &mut tried, &mut found));
+        } else {
+            try_one(&word, &mut tried, &mut found);
+        }
+        if found.is_some() {
+            break;
         }
     }
     myos_user::close(wfd);
@@ -977,6 +998,54 @@ fn crack() -> ! {
     }
     write(&out);
     exit_code(if found.is_some() { 0 } else { 1 });
+}
+
+/// Call `each` with a few common manglings of `word` — the word, its
+/// capitalization and a leet spelling, each with a common suffix appended
+/// — the way a password cracker's rules do, so `crack rules` catches a
+/// passphrase that is a dictionary word dressed up ("letmein" ->
+/// "Letmein1"). Deliberately a small, fixed set: a software PBKDF2 cannot
+/// afford a real rule engine's millions of variants.
+fn mangled(word: &[u8], each: &mut impl FnMut(&[u8])) {
+    const SUFFIXES: &[&[u8]] =
+        &[b"", b"1", b"2", b"123", b"1234", b"!", b"1!", b"123!", b"2024", b"2025", b"2026", b"007", b"69", b"01"];
+    let forms = [word.to_vec(), capitalized(word), leet(word)];
+    let mut buf = Vec::new();
+    // Suffix outer, form inner: the bare word and its plainest manglings
+    // come first, so the common cases cost the fewest PBKDF2 rounds.
+    for suffix in SUFFIXES {
+        for form in &forms {
+            buf.clear();
+            buf.extend_from_slice(form);
+            buf.extend_from_slice(suffix);
+            each(&buf);
+        }
+    }
+}
+
+/// `word` with its first letter in upper case.
+fn capitalized(word: &[u8]) -> Vec<u8> {
+    let mut out = word.to_vec();
+    if let Some(c) = out.first_mut() {
+        c.make_ascii_uppercase();
+    }
+    out
+}
+
+/// `word` with the common leet substitutions (a->@, e->3, i->1, o->0,
+/// s->$, t->7), on either case.
+fn leet(word: &[u8]) -> Vec<u8> {
+    word.iter()
+        .map(|&c| match c.to_ascii_lowercase() {
+            b'a' => b'@',
+            b'e' => b'3',
+            b'i' => b'1',
+            b'o' => b'0',
+            b's' => b'$',
+            b't' => b'7',
+            _ => c,
+        })
+        .collect()
 }
 
 /// The fields `crack` needs from a capture file: SSID, the access point
