@@ -741,6 +741,30 @@ two" ] && cmp $d/dir2/sub/big /tmp/fat-big || return 1
 	rm -r $d/dir2 $d/moved.txt /tmp/fat-big && [ "$(ls $d)" = msg ]
 }
 t -t fat fat_rw fat_rw
+
+# A rename from one filesystem to another is EXDEV, which mv answers by
+# copying: a file goes from the tmpfs to the FAT volume and back, and
+# keeps what it holds.
+mv_across() {
+	d=/tmp/fat
+	grep -q " $d fat " /proc/mounts || { echo "$d is not mounted"; return 1; }
+	echo across > /tmp/mv-x && mv /tmp/mv-x $d/mv-x || return 1
+	[ ! -e /tmp/mv-x ] && [ "$(cat $d/mv-x)" = across ] || return 1
+	mv $d/mv-x /tmp/mv-y || return 1
+	[ ! -e $d/mv-x ] && [ "$(cat /tmp/mv-y)" = across ] && rm /tmp/mv-y
+}
+t -t fat,fs mv_across mv_across
+
+# A file's owner is its label's, which chown cannot change: it succeeds and
+# does nothing, so a copy that keeps its original's owner (cp -p) is made;
+# of a file that is not there it fails.
+chown_nothing() {
+	echo owned > /tmp/chown-a || return 1
+	chown root /tmp/chown-a && cp -p /tmp/chown-a /tmp/chown-b || return 1
+	[ "$(cat /tmp/chown-b)" = owned ] && rm /tmp/chown-a /tmp/chown-b || return 1
+	! chown root /tmp/chown-a 2> /dev/null
+}
+t -t fs chown_nothing chown_nothing
 # How full the FAT volume is (statvfs, the fat module's statfs): a file
 # takes its clusters and gives them back (fileio_smoke.c).
 fat_space() {

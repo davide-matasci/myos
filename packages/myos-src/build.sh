@@ -38,7 +38,7 @@ if myos_myos_src_is_current; then
   echo "myos-src up to date"
   exit 0
 fi
-for tool in git cargo tar curl patch python3 rsync; do
+for tool in git cargo tar curl patch python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "error: $tool not found (README.md)" >&2
     exit 1

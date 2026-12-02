@@ -441,6 +441,11 @@ int __myos_renameat(int olddirfd, const char *oldpath, int newdirfd, const char 
     if (too_long(ret)) {
         return -1;
     }
+    /* From one filesystem to another: mv and its like copy instead. */
+    if (ret == (long)MYOS_EXDEV) {
+        errno = EXDEV;
+        return -1;
+    }
     if (failed(ret)) {
         errno = __myos_fstatat(olddirfd, oldpath, &st, AT_SYMLINK_NOFOLLOW) == 0 ? EACCES : missing(olddirfd, oldpath);
         return -1;

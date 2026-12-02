@@ -3,18 +3,27 @@
 #
 # Build this tree's kernel on myos with myos's own compilers: the rustc
 # package's cargo and rustc, and the llvm package's clang and lld, all
-# native programs. For the arch it runs on, from the crates in vendor/,
-# with no network and no Linux layer (docs/userspace.md "Building myos on
-# myos").
+# native programs. For the arch it runs on, with no Linux layer
+# (docs/userspace.md "Building myos on myos").
 #
 # The tree is the myos-src package's (packages/myos-src: the source the
 # system was built from, with its crates, the sources of LibreSSL and of
 # the ports and Rust's library), installed on a disk: the build writes a
-# few GiB under target/.
+# few GiB under target/, from the crates in vendor/, with no network.
 #
 #     mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
 #     get-myos -r /mnt/apps myos-src        # with rustc, llvm, make, awk, python and meson
 #     sh /mnt/apps/myos-src/src/myos/scripts/self-host.sh -r /mnt/apps
+#
+# Or a plain checkout, any commit's (the tree alone, without vendor/): the
+# sources are then fetched and patched here first
+# (scripts/self-host-sources.sh, with the patch app) and cargo takes the
+# crates from crates.io, over the network.
+#
+#     get-myos -r /mnt/apps rustc make awk python meson patch
+#     curl -fL -o /mnt/myos.tar.gz https://github.com/davide-matasci/myos/archive/master.tar.gz
+#     run-myos -r /mnt/apps python:python3 -m tarfile -e /mnt/myos.tar.gz /mnt
+#     sh /mnt/myos-master/scripts/self-host.sh -r /mnt/apps
 #
 # First newlib and libgloss (toolchain/newlib/build.sh: newlib's own
 # configure and make, with clang; the make, awk and python apps are for
@@ -62,10 +71,13 @@ fi
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 
 # The rest runs in the view of the apps (run-myos): cargo, rustc, clang,
-# lld, make, awk, python, meson and its ninja on PATH. MYOS_SELF_HOST tells
-# the tree's scripts where they run (scripts/myos-c-userspace-lib.sh).
+# lld, make, awk, python, meson and its ninja on PATH, and patch for a
+# plain checkout. MYOS_SELF_HOST tells the tree's scripts where they run
+# (scripts/myos-c-userspace-lib.sh).
 if [ -z "${MYOS_SELF_HOST-}" ]; then
-	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} rustc,make,awk,python,meson:/bin/sh "$SRC/scripts/self-host.sh" "$@"
+	view=rustc,make,awk,python,meson
+	[ -d "$SRC/vendor" ] || view=$view,patch
+	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} "$view:/bin/sh" "$SRC/scripts/self-host.sh" "$@"
 fi
 
 # The kernel's target (soft float) and the programs' (hard float, where
@@ -78,10 +90,22 @@ riscv64) target=riscv64imac-unknown-none-elf user=riscv64gc-unknown-none-elf ;;
 *) echo "self-host: no kernel for $arch" >&2; exit 1 ;;
 esac
 
-[ -d "$SRC/vendor" ] || { echo "self-host: $SRC has no vendor/ (the myos-src package's tree does)" >&2; exit 1; }
-
 cd "$SRC"
 mkdir -p target
+
+# cargo's settings for every build below. RUSTC_BOOTSTRAP: the tree's
+# unstable ones (.cargo/config.toml: an artifact dependency, a JSON
+# target) are a nightly's, and the package's cargo is not built as one.
+export RUSTC_BOOTSTRAP=1 CARGO_HOME="$SRC/target/cargo-home"
+if [ -d vendor ]; then
+	export CARGO_NET_OFFLINE=true
+else
+	# A plain checkout: the sources first, fetched and patched here, and
+	# the crates from crates.io as cargo builds. The CA bundle is the
+	# system's, for cargo and for Python (scripts/git-tree.py).
+	export CARGO_HTTP_CAINFO="${CARGO_HTTP_CAINFO:-/lib/cacert.pem}" SSL_CERT_FILE="${SSL_CERT_FILE:-/lib/cacert.pem}"
+	sh scripts/self-host-sources.sh
+fi
 
 # The builds say little while they run (the C compiles are silent, and
 # cargo shows the kernel's crates but not the modules and programs, which
@@ -121,11 +145,6 @@ for port in ports/oksh ports/sbase ports/ubase ports/dropbear ports/curl ports/l
 		|| { tail -n 40 "target/$name-build.log" >&2; exit 1; }
 	echo "self-host: $name built in $(($(date +%s) - t1)) s"
 done
-
-# cargo's settings for every build below. RUSTC_BOOTSTRAP: the tree's
-# unstable ones (.cargo/config.toml: an artifact dependency, a JSON
-# target) are a nightly's, and the package's cargo is not built as one.
-export RUSTC_BOOTSTRAP=1 CARGO_HOME="$SRC/target/cargo-home" CARGO_NET_OFFLINE=true
 
 echo "self-host: building std and the std programs for $arch-unknown-myos"
 t1=$(date +%s)

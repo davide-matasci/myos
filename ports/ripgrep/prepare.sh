@@ -6,6 +6,16 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/ripgrep/versions.env
 . "$ROOT/ports/ripgrep/versions.env"
 
+# cargo of the pinned nightly: rustup's, or on myos (MYOS_SELF_HOST) the
+# rustc app's, which is that one.
+nightly_cargo() {
+  if [ -n "${MYOS_SELF_HOST-}" ]; then
+    cargo "$@"
+  else
+    cargo "+${MYOS_NIGHTLY:-nightly-2026-07-26}" "$@"
+  fi
+}
+
 "$ROOT/ports/ripgrep/fetch.sh"
 "$ROOT/packages/coreutils/prepare.sh"
 
@@ -61,7 +71,7 @@ fi
 (
   cd "$RG"
   unset RUSTC
-  cargo "+${MYOS_NIGHTLY:-nightly-2026-07-26}" update -p libc >/dev/null 2>&1 || true
+  nightly_cargo update -p libc >/dev/null 2>&1 || true
 )
 
 # Patch pcre2-sys build.rs once cargo has fetched it (prefer prebuilt PCRE2).
@@ -84,13 +94,13 @@ find_pcre2_sys() (
 (
   cd "$RG"
   unset RUSTC
-  cargo "+${MYOS_NIGHTLY:-nightly-2026-07-26}" fetch --locked 2>/dev/null \
-    || cargo "+${MYOS_NIGHTLY:-nightly-2026-07-26}" fetch
+  nightly_cargo fetch --locked 2>/dev/null \
+    || nightly_cargo fetch
 )
 
 PCRE2_SYS="$(find_pcre2_sys)" || {
   # Trigger download via metadata with feature
-  ( cd "$RG" && cargo "+${MYOS_NIGHTLY:-nightly-2026-07-26}" metadata --features pcre2 -q >/dev/null )
+  ( cd "$RG" && nightly_cargo metadata --features pcre2 -q >/dev/null )
   PCRE2_SYS="$(find_pcre2_sys)"
 }
 if [ -z "${PCRE2_SYS:-}" ] || [ ! -d "$PCRE2_SYS" ]; then

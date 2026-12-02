@@ -22,11 +22,7 @@
 
 #include "myos_syscalls.h"
 #include "libc.h"
-
-static int myos_rofs(void) {
-    errno = EROFS;
-    return -1;
-}
+#include "libmyos.h"
 
 static int myos_nosys(void) {
     errno = ENOSYS;
@@ -291,18 +287,23 @@ int __myos_fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
     return 0;
 }
 
-int __myos_chown(const char *path, uid_t owner, gid_t group) {
-    (void)path;
+/* A file's owner is its label's (docs/security.md), which no call
+ * changes: chown of a file that is there succeeds and does nothing, as
+ * chmod and fchown do, so that cp -p, mv and tar, which give a copy its
+ * original's owner, do not fail for it. */
+static int chown_at(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
+    struct stat st;
     (void)owner;
     (void)group;
-    return myos_rofs();
+    return __myos_fstatat(dirfd, path, &st, flags & AT_SYMLINK_NOFOLLOW);
+}
+
+int __myos_chown(const char *path, uid_t owner, gid_t group) {
+    return chown_at(AT_FDCWD, path, owner, group, 0);
 }
 
 int __myos_lchown(const char *path, uid_t owner, gid_t group) {
-    (void)path;
-    (void)owner;
-    (void)group;
-    return myos_rofs();
+    return chown_at(AT_FDCWD, path, owner, group, AT_SYMLINK_NOFOLLOW);
 }
 
 int __myos_fchown(int fd, uid_t owner, gid_t group) {
@@ -314,12 +315,7 @@ int __myos_fchown(int fd, uid_t owner, gid_t group) {
 }
 
 int __myos_fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
-    (void)dirfd;
-    (void)path;
-    (void)owner;
-    (void)group;
-    (void)flags;
-    return myos_rofs();
+    return chown_at(dirfd, path, owner, group, flags);
 }
 
 /* ---- sessions and process groups -------------------------------------- */

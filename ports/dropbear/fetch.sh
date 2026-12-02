@@ -1,17 +1,10 @@
 #!/bin/sh
-# Fetch + verify the pinned dropbear source tarball into target/.
+# Fetch the pinned dropbear release into target/dropbear-src.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=versions.env
 . "$HERE/versions.env"
 
-TARBALL="$ROOT/target/dropbear-${MYOS_DROPBEAR_VERSION}.tar.bz2"
-
-if [ -f "$TARBALL" ] && [ "$(sha256sum "$TARBALL" | cut -d' ' -f1)" = "$MYOS_DROPBEAR_SHA256" ]; then
-  echo "dropbear tarball already fetched + verified"
-else
-  echo "fetching dropbear ${MYOS_DROPBEAR_VERSION}"
-  curl -fL --retry 3 --retry-all-errors --retry-delay 2 -o "$TARBALL" "$MYOS_DROPBEAR_URL"
-  echo "$MYOS_DROPBEAR_SHA256  $TARBALL" | sha256sum -c -
-fi
+echo "==> fetch dropbear ($MYOS_DROPBEAR_VERSION / $MYOS_DROPBEAR_REV)"
+"$ROOT/scripts/fetch-rev.sh" "$ROOT/target/dropbear-src" "$MYOS_DROPBEAR_REV" "$MYOS_DROPBEAR_URL"

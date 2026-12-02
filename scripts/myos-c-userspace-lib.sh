@@ -447,6 +447,7 @@ MYOS_MAKE_VERSION="$MYOS_ROOT/target/.myos-make-version"
 MYOS_LUA_VERSION="$MYOS_ROOT/target/.myos-lua-version"
 MYOS_AWK_VERSION="$MYOS_ROOT/target/.myos-awk-version"
 MYOS_SAMURAI_VERSION="$MYOS_ROOT/target/.myos-samurai-version"
+MYOS_PATCH_VERSION="$MYOS_ROOT/target/.myos-patch-version"
 MYOS_MESON_VERSION="$MYOS_ROOT/target/.myos-meson-version"
 MYOS_PYTHON_VERSION="$MYOS_ROOT/target/.myos-python-version"
 MYOS_SQLITE_VERSION="$MYOS_ROOT/target/.myos-sqlite-version"
@@ -1978,6 +1979,27 @@ myos_samurai_is_current() (
     || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/samurai-${arch}-unknown-none" ] || return 1
+  done
+)
+
+# patch (packages/patch), against mlibc: its pin and scripts, and mlibc.
+myos_patch_version_hash() (
+  h="$(
+    {
+      myos_dep_hash mlibc
+      find "$(myos_port_dir patch)" -type f -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+    } | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+myos_patch_is_current() (
+  [ -f "$MYOS_PATCH_VERSION" ] \
+    && [ "$(cat "$MYOS_PATCH_VERSION")" = "$(myos_patch_version_hash)" ] \
+    || return 1
+  for arch in x86_64 aarch64 riscv64; do
+    [ -f "$MYOS_ROOT/target/patch-${arch}-unknown-none" ] || return 1
   done
 )
 

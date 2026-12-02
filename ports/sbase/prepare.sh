@@ -12,11 +12,9 @@ MYOS="$ROOT/ports/sbase"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-rsync -a \
-  --exclude='.git' \
-  --exclude='tests' \
-  --exclude='sbase-box' \
-  "$SBASE/" "$WORK/"
+# The tree without the history, the tests and sbase-box.
+cp -a "$SBASE/." "$WORK/"
+rm -rf "$WORK/.git" "$WORK/.myos-rev" "$WORK/tests" "$WORK/sbase-box"
 
 patch_copy() {
   patch -d "$WORK" -p0 --forward --batch < "$MYOS/$1.myos.patch"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prepare the dropbear source tree for myos builds.
-# Extracts the verified tarball into target/dropbear-myos-build, applies the
+# Copies the fetched release into target/dropbear-myos-build, applies the
 # *.myos.patch files and installs myos overlays (config.h, localoptions.h).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -8,20 +8,16 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=versions.env
 . "$HERE/versions.env"
 
-TARBALL="$ROOT/target/dropbear-${MYOS_DROPBEAR_VERSION}.tar.bz2"
+SRC="$ROOT/target/dropbear-src"
 WORK="$ROOT/target/dropbear-myos-build"
 
-[ -f "$TARBALL" ] || "$HERE/fetch.sh"
+"$HERE/fetch.sh"
 
-extract_dropbear() (
-  # Always decompress with python3 bz2 (CI image may lack bzip2(1)), then
-  # let host tar(1) unpack. Avoids incomplete streaming-tarfile rewrites.
-  tmp="$(mktemp "${TMPDIR:-/tmp}/dropbear-XXXXXX.tar")"
-  python3 -c 'import bz2,sys; open(sys.argv[2],"wb").write(bz2.open(sys.argv[1],"rb").read())' \
-    "$TARBALL" "$tmp"
-  tar -xf "$tmp" -C "$WORK" --strip-components=1
-  rm -f "$tmp"
-)
+# The release's tree, without the history.
+extract_dropbear() {
+  cp -a "$SRC/." "$WORK/"
+  rm -rf "$WORK/.git" "$WORK/.myos-rev"
+}
 
 # A fresh tree whenever the patches change: they apply to pristine sources.
 PATCH_STAMP="$(cat "$HERE"/*.myos.patch | sha256sum | awk '{print $1}')"

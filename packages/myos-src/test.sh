@@ -36,6 +36,63 @@ self_module() {
 	insmod $st_elf && grep -q "^hello$" /proc/modules
 }
 t -t net,heavy,disk,exec,self self_module self_module
+# The sources the package carries beside the tree, made on myos instead:
+# the tree alone, as a plain checkout is (no target/, no vendor/, the
+# tree's own cargo settings), gets every upstream fetched at its pin and
+# patched by scripts/self-host-sources.sh, over the network, with the
+# patch app. Each file the package has of them is then there, the same.
+# But for what a build machine makes with a tool myos has not (sbase's bc,
+# of yacc), ripgrep's cargo settings, which name the tree they are in, and
+# the backups GNU's patch leaves of a file it patched with an offset. On
+# x86_64, as self_kernel: minutes of Python and cargo there, many more
+# under emulation.
+self_sources() {
+	disk_apps myos-src patch || return 1
+	ss=/tmp/disk/plain
+	rm -rf $ss && mkdir -p $ss || return 1
+	for ss_f in $(ls -A $SELF_SRC); do
+		case $ss_f in
+		target | vendor) ;;
+		*) cp -a "$SELF_SRC/$ss_f" $ss/ || return 1 ;;
+		esac
+	done
+	sed '/^# packages\/myos-src\/build.sh:/,$d' $SELF_SRC/.cargo/config.toml > $ss/.cargo/config.toml || return 1
+	t0=$(date +%s)
+	(cd $ss && MYOS_SELF_HOST=1 RUSTC_BOOTSTRAP=1 CARGO_HOME=$ss/target/cargo-home \
+		CARGO_HTTP_CAINFO=/lib/cacert.pem SSL_CERT_FILE=/lib/cacert.pem \
+		run-myos -r $DISK_APPS rustc,awk,python,patch:/bin/sh scripts/self-host-sources.sh) >&3 2>&1 || return 1
+	echo "self_sources: fetched in $(($(date +%s) - t0)) s" >&3
+	run-myos -r $DISK_APPS python:python3 - $SELF_SRC/target $ss/target << 'PY' || return 1
+import filecmp, os, sys
+
+pkg, got = sys.argv[1:]
+skip = {"ripgrep-src/.cargo/config.toml", "sbase-myos-build/bc.c", "sbase-myos-build/bc.h"}
+dirs = """acpi-myos smoltcp-myos newlib-src mlibc-src mlibc-compiler-rt libressl-src
+oksh-myos-build sbase-myos-build ubase-myos-build dropbear-myos-build curl-src zlib-src
+limine-src ripgrep-src patched-crates pcre2-src rust-std-patch""".split()
+same = bad = 0
+for d in dirs:
+    for root, _, files in os.walk(os.path.join(pkg, d)):
+        for f in files:
+            a = os.path.join(root, f)
+            rel = os.path.relpath(a, pkg)
+            if rel in skip or rel.endswith(".orig"):
+                continue
+            b = os.path.join(got, rel)
+            if os.path.isfile(b) and filecmp.cmp(a, b, shallow=False):
+                same += 1
+                continue
+            bad += 1
+            if bad <= 20:
+                print("differs:" if os.path.isfile(b) else "missing:", rel)
+print(same, "files the same,", bad, "not")
+sys.exit(bad != 0 or same < 15000)
+PY
+	rm -rf $ss
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	t -t net,heavy,disk,exec,self -w 1200 self_sources self_sources
+fi
 # The kernel itself, with every module and no_std program (http among
 # them, over the LibreSSL and the newlib the script builds first), the C
 # programs and ports against that newlib, the std programs over a std

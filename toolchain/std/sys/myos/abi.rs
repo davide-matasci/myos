@@ -79,6 +79,9 @@ pub const SYSERR_EEXIST: isize = (usize::MAX - 4) as isize;
 /// -p myos-abi` (`consts_sync`) checks they still agree with the crate's,
 /// and a new failure value there must come here too.
 pub const SYSERR_ENAMETOOLONG: isize = (usize::MAX - 13) as isize;
+/// [`renameat`]'s result for a rename from one filesystem to another
+/// (`myos_abi::MYOS_SYSERR_EXDEV`).
+pub const SYSERR_EXDEV: isize = (usize::MAX - 14) as isize;
 
 /// Linux's `PATH_MAX` (`myos_abi::MYOS_PATH_MAX`): a path is at most
 /// `PATH_MAX - 1` bytes.

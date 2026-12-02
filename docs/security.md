@@ -133,7 +133,7 @@ Rust's `std` do.
 (write, or create in a directory) and `x` (exec, or read for a
 directory); the group's and others' are clear. `st_uid` is the label's
 owner when it is a user, else 0, so `ls -l` shows who owns a home's
-files. `chmod` and `chown` change nothing.
+files. `chmod` and `chown` succeed and change nothing.
 
 ### Refusals
 
@@ -245,8 +245,8 @@ the cwd (`fchdir` fails) nor hold a program to exec.
 - No hard links, on purpose: a file has one name, so one label, and no
   second name lets a namespace reach it. `link` fails with `EPERM`. (A
   file with several names on a foreign ext2 disk gets each name's label.)
-- `chmod` and `chown` do nothing; libc has one group entry (root). The
-  policy's groups only feed `shared(group)` rules.
+- `chmod` and `chown` succeed and do nothing; libc has one group entry
+  (root). The policy's groups only feed `shared(group)` rules.
 - Linux programs see uid and gid 0; their rights are still their user's
   and domain's.
 - A new policy needs `sec load` or a reboot.

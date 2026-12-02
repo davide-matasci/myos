@@ -225,6 +225,8 @@ struct myos_lock_range {
 /* A path call's path, as given or once resolved (joined to the cwd,
  * through a namespace or a symlink), longer than MYOS_PATH_MAX - 1. */
 #define MYOS_ENAMETOOLONG ((unsigned long)-14)
+/* A rename from one filesystem to another. */
+#define MYOS_EXDEV ((unsigned long)-15)
 
 /* Sleep `ns` nanoseconds (sleep.c). 0 = slept (or an event with
  * MYOS_SLEEP_ANY_EVENT); -1 with errno = EINTR when a caught signal ran. */

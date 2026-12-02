@@ -315,7 +315,8 @@ flavour.
 
 The kernel, the modules, the Rust programs (`no_std` and `std`) and
 newlib build on myos, with that compiler and clang, and myos boots what
-it built. The **myos-src** package
+it built: from the source package, offline, or from a plain checkout,
+whose sources it fetches itself (below). The **myos-src** package
 (`packages/myos-src/README.md`) is the source the system was built from,
 with every crate it is built of (`vendor/`), and `scripts/self-host.sh`
 in it runs the build, offline, with no Linux layer:
@@ -406,6 +407,44 @@ cd /mnt/apps/myos-src/src/myos
 cp target/x86_64-unknown-none/debug/kernel /boot/boot/a/kernel
 cp target/initramfs-x86_64.cpio.zst /boot/boot/a/initramfs
 ```
+
+A **plain checkout** builds too, any commit's: the tree alone, without
+the sources and the crates the package carries. The script then starts
+with `scripts/self-host-sources.sh`, which fetches every upstream at its
+pin and patches it, in the tree's `target/`, by the scripts a build
+machine runs (`fetch.sh`, `prepare.sh`, `patch.sh`), and cargo takes the
+crates from crates.io as it builds:
+
+```sh
+get-myos -r /mnt/apps rustc make awk python meson patch
+curl -fL -o /mnt/myos.tar.gz https://github.com/davide-matasci/myos/archive/master.tar.gz
+run-myos -r /mnt/apps python:python3 -m tarfile -e /mnt/myos.tar.gz /mnt
+sh /mnt/myos-master/scripts/self-host.sh -r /mnt/apps
+```
+
+What fetches and patches there:
+
+- **A pinned git repository** is one commit, by `scripts/fetch-rev.sh`.
+  myos's git has no HTTPS (`packages/git/README.md`), so the fetch is
+  `scripts/git-tree.py`'s: git's smart HTTP in Python (protocol 2, a pack
+  one commit deep), every object checked by the SHA-1 that names it, the
+  commit's tree written out. A build machine fetches the same commit with
+  git.
+- **A tarball** is curl's, checked by `sha256sum` and unpacked by
+  `scripts/untar.py` (Python's `tarfile`: sbase's tar has no
+  `--strip-components` and no gzip to run).
+- **A patch** is applied by the `patch` app (`packages/patch`, OpenBSD's).
+- **Rust's library** is the pinned nightly's `rust-src`, the tarball
+  rustup would install, from static.rust-lang.org, which
+  `toolchain/std/patches/wire-myos.py` then puts myos in.
+
+What comes out is what the package has, file for file (the `self_sources`
+test compares them), but for sbase's `bc`, whose parser a build machine
+makes with yacc: a plain checkout's sbase is built without it.
+
+cargo with the network has died as the kernel's build began, twice, in
+libmyos's UDP receive (issue #824): the build is started again and goes
+on from what it had built.
 
 Every program and library of the new initramfs is compiled there. Not
 the boot disk itself (the ESP, Limine), nor the tests module. `linux-compat/self-host.sh` is the older way to

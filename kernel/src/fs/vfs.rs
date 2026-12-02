@@ -1000,6 +1000,12 @@ pub fn unlink(path: &str) -> bool {
     true
 }
 
+/// Whether `old` and `new` resolve to two mounts: a rename no filesystem
+/// can do, which `renameat` answers apart (EXDEV).
+pub fn crosses_mounts(old: &str, new: &str) -> bool {
+    matches!((resolve_index(old), resolve_index(new)), (Some((a, _)), Some((b, _))) if a != b)
+}
+
 /// Rename within a single mount (`old` and `new` must resolve to the same
 /// mount). What is open below `old` follows it; a file `new` replaces
 /// stays for whoever holds it.

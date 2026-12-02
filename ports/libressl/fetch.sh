@@ -23,8 +23,7 @@ trap 'rm -rf "$tmp"' EXIT
 echo "fetch libressl $LIBRESSL_VERSION"
 curl -fsSL "$LIBRESSL_URL" -o "$tmp/libressl.tgz"
 echo "${LIBRESSL_SHA256}  $tmp/libressl.tgz" | sha256sum -c -
-mkdir -p "$tmp/extract"
-tar -xzf "$tmp/libressl.tgz" -C "$tmp/extract"
+python3 "$ROOT/scripts/untar.py" "$tmp/libressl.tgz" "$tmp/extract"
 mv "$tmp/extract/libressl-${LIBRESSL_VERSION}" "$SRC"
 # The libraries only: not the openssl(1) and nc(1) programs, the tests and
 # the manuals.

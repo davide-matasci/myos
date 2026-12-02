@@ -99,8 +99,14 @@ patch_config_sub() (
 patch_configure_host() (
   f="$NEWLIB_SRC/newlib/configure.host"
   if grep -q '\*-\*-myos\*)' "$f"; then
+    # mkdtemp is ENOSYS without it (libc/stdio/mktemp.c): `mktemp -d`.
+    if grep -q -- '-DHAVE_FCNTL -DHAVE_RENAME"' "$f"; then
+      patch_edit_all "$f" '-DHAVE_FCNTL -DHAVE_RENAME"' '-DHAVE_FCNTL -DHAVE_RENAME -DHAVE_MKDIR"'
+      echo "patched newlib/configure.host myos: added HAVE_MKDIR"
+      return
+    fi
     if grep -q 'HAVE_FCNTL' "$f" && ! grep -q 'HAVE_RENAME' "$f"; then
-      patch_edit "$f" '-DHAVE_FCNTL' '-DHAVE_FCNTL -DHAVE_RENAME' 1
+      patch_edit "$f" '-DHAVE_FCNTL' '-DHAVE_FCNTL -DHAVE_RENAME -DHAVE_MKDIR' 1
       echo "patched newlib/configure.host myos: added HAVE_RENAME"
       return
     fi
@@ -108,7 +114,7 @@ patch_configure_host() (
       # Insert flags after syscall_dir=syscalls inside the myos arm.
       patch_edit "$f" 'syscall_dir=syscalls' \
         'syscall_dir=syscalls\
-	newlib_cflags="${newlib_cflags} -DHAVE_FCNTL -DHAVE_RENAME"' 1
+	newlib_cflags="${newlib_cflags} -DHAVE_FCNTL -DHAVE_RENAME -DHAVE_MKDIR"' 1
       echo "patched newlib/configure.host myos for HAVE_FCNTL HAVE_RENAME"
     fi
     return
@@ -121,7 +127,7 @@ patch_configure_host() (
     '  *)' \
     '  *-*-myos*)\
 	syscall_dir=syscalls\
-	newlib_cflags="${newlib_cflags} -DHAVE_FCNTL -DHAVE_RENAME"\
+	newlib_cflags="${newlib_cflags} -DHAVE_FCNTL -DHAVE_RENAME -DHAVE_MKDIR"\
 	;;\
   *)'
   echo "patched newlib/configure.host for myos"

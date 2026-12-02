@@ -34,13 +34,6 @@ if [ ! -f "$TGZ" ]; then
 fi
 
 rm -rf "$SRC"
-tar -xzf "$TGZ" -C "$ROOT/target"
-if [ -d "$ROOT/target/curl-${CURL_VERSION}" ]; then
-  mv "$ROOT/target/curl-${CURL_VERSION}" "$SRC"
-else
-  found="$(find "$ROOT/target" -maxdepth 1 -type d -name 'curl-*' ! -name 'curl-src' | head -1)"
-  [ -n "$found" ] || { echo "curl extract failed"; exit 1; }
-  mv "$found" "$SRC"
-fi
+python3 "$ROOT/scripts/untar.py" "$TGZ" "$SRC" 1
 echo "$CURL_VERSION" >"$MARKER"
 echo "curl source ready at $SRC"
