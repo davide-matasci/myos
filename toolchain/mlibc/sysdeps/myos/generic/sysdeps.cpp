@@ -748,6 +748,12 @@ int Sysdeps<SetPriority>::operator()(int, id_t, int) {
 	return ENOSYS;
 }
 
+// No load average is kept: getloadavg fails with ENOSYS without mlibc's
+// warning about a missing sysdep (CMake asks at every start).
+int Sysdeps<GetLoadavg>::operator()(double *) {
+	return ENOSYS;
+}
+
 // One scheduling policy, the kernel's own (docs/scheduler.md): SCHED_OTHER
 // at priority 0, which is all a process or a thread may ask for (libgloss
 // answers the same). WebKit sets it on every thread it starts.
