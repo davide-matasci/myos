@@ -211,7 +211,8 @@ jobs:
       # GitHub's Linux runners have the device, a runner without it would
       # not start this container).
       options: -e HOME=/root --device /dev/kvm
-    timeout-minutes: 45
+    # Over the longest boot's budget (the disk boot's: scripts/ci-select.py).
+    timeout-minutes: 60
     needs: [plan, build]
     if: |
       always() &&
