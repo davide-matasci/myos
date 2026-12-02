@@ -26,6 +26,13 @@
 //!   deauthentication frames as access point BSSID to STATION (default
 //!   broadcast). For one's own network: deauthentication is disruptive
 //!   and transmission is regulated.
+//! - `wifi capture BSSID [SECONDS]`: monitor the channels and print a
+//!   WPA2 4-way handshake heard for BSSID (a client joining it, which
+//!   `inject deauth` can force), for `crack` to read. A SoftMAC radio.
+//! - `wifi crack CAPTURE WORDLIST`: try each passphrase in WORDLIST
+//!   against a handshake `capture` wrote, to tell whether a network's
+//!   passphrase is a weak, guessable one. Offline, no radio; for one's
+//!   own network (`docs/wifi.md`, "Monitor and injection").
 //!
 //! While associated, the link is a virtual NIC of `/dev/tap` for netd
 //! (`tapN` in `/net/ifaddrs`, its address from the network's DHCP): the
@@ -95,6 +102,7 @@ fn radar(ch: u8) -> bool {
 fn usage() -> ! {
     write(b"usage: wifi daemon [NIC] | wifi scan | list | connect SSID [PASSPHRASE] | status | disconnect\n");
     write(b"       wifi monitor [SECONDS] | wifi inject deauth BSSID [STATION] [COUNT]\n");
+    write(b"       wifi capture BSSID [SECONDS] | wifi crack CAPTURE WORDLIST\n");
     exit_code(2);
 }
 
@@ -102,7 +110,12 @@ fn main() -> ! {
     heap_init();
     match myos_user::args::arg(1) {
         Some(b"daemon") => daemon(myos_user::args::arg(2)),
-        Some(b"scan" | b"list" | b"connect" | b"status" | b"disconnect" | b"monitor" | b"inject") => client(),
+        // `crack` is offline: it needs no radio, so it runs here, not in
+        // the daemon (where it would block the loop for a long wordlist).
+        Some(b"crack") => crack(),
+        Some(b"scan" | b"list" | b"connect" | b"status" | b"disconnect" | b"monitor" | b"inject" | b"capture") => {
+            client()
+        }
         _ => usage(),
     }
 }
@@ -337,6 +350,7 @@ fn daemon_softmac(radio: &mut dyn Radio, listener: Conv, term: Option<usize>) ->
                 b"connect" => connect(radio, &mut seen, &mut link, &arg, &passphrase),
                 b"monitor" => monitor(radio, link.is_some(), &arg),
                 b"inject" => inject(radio, &arg),
+                b"capture" => capture(radio, link.is_some(), &arg),
                 b"status" => status(link.as_ref().map(|l| (&l.bss, l.aid))),
                 b"disconnect" => {
                     if let Some(l) = link.take() {
@@ -413,9 +427,11 @@ fn daemon_fullmac(radio: &mut dyn FullMac, listener: Conv, term: Option<usize>) 
                 },
                 b"list" => listing(&seen),
                 b"connect" => connect_fullmac(radio, &mut seen, &mut link, &arg, &passphrase),
-                // Monitor and injection want a radio the daemon drives
-                // frame by frame; a FullMAC radio's firmware does not.
-                b"monitor" | b"inject" => error(b"a radio whose firmware keeps the link does not do monitor mode or injection"),
+                // Monitor, injection and capture want a radio the daemon
+                // drives frame by frame; a FullMAC radio's firmware does not.
+                b"monitor" | b"inject" | b"capture" => {
+                    error(b"a radio whose firmware keeps the link does not do monitor mode, injection or capture")
+                }
                 // The firmware keeps the association: no aid to show.
                 b"status" => status(link.as_ref().map(|b| (b, 0))),
                 b"disconnect" => {
@@ -771,6 +787,303 @@ fn inject(radio: &mut dyn Radio, arg: &[u8]) -> Vec<u8> {
     dec(&mut out, i64::from(sent));
     out.extend_from_slice(b" deauth\n");
     out
+}
+
+/// The longest a `capture` listens, s (the client waits 30 s).
+const CAPTURE_MAX_S: u32 = 25;
+
+/// A WPA2 4-way handshake being gathered for one station: the ANonce from
+/// message 1, and message 2 whole (its SNonce and MIC), which together
+/// crack to the passphrase.
+struct Handshake {
+    sta: [u8; 6],
+    anonce: Option<[u8; 32]>,
+    m2: Option<Vec<u8>>,
+}
+
+/// `capture BSSID [SECONDS]`: refused while associated (it hops channels);
+/// else monitor mode on, the channels hopped until a WPA2 4-way handshake
+/// for BSSID is heard (message 1's ANonce and message 2) or SECONDS pass
+/// (default a channel pass, at most 25 s), then the handshake printed for
+/// [`crack`] to read. A client joining the network makes the handshake;
+/// `inject deauth` can force one by knocking a client off.
+fn capture(radio: &mut dyn Radio, associated: bool, arg: &[u8]) -> Vec<u8> {
+    if associated {
+        return error(b"capture while associated: disconnect first");
+    }
+    let mut it = arg.split(|&c| c == b' ').filter(|t| !t.is_empty());
+    let Some(bssid) = it.next().and_then(parse_mac) else {
+        return error(b"capture BSSID [SECONDS]");
+    };
+    let seconds = match it.next() {
+        None => None,
+        Some(s) => match parse_u32(s) {
+            Some(s) => Some(s),
+            None => return error(b"capture BSSID [SECONDS]"),
+        },
+    };
+    if !radio.monitor(true) {
+        return error(b"the radio does not do monitor mode");
+    }
+    let channels = radio.channels();
+    let total_ns = match seconds {
+        Some(s) if s > 0 => u64::from(s.min(CAPTURE_MAX_S)) * 1_000_000_000,
+        _ => channels.len() as u64 * MONITOR_DWELL_MS * 1_000_000,
+    };
+    let end = monotonic_ns() + total_ns;
+    let mut shakes: Vec<Handshake> = Vec::new();
+    let mut ssid: Option<Vec<u8>> = None;
+    let mut done: Option<usize> = None;
+    let mut buf = [0u8; 2048];
+    let mut i = 0usize;
+    'hop: while done.is_none() && monotonic_ns() < end {
+        let ch = channels[i % channels.len()];
+        i += 1;
+        radio.set_channel(ch);
+        if !radar(ch) {
+            radio.send(&frame::probe_request(radio.mac(), ch));
+        }
+        let dwell_end = (monotonic_ns() + MONITOR_DWELL_MS * 1_000_000).min(end);
+        loop {
+            while let Some(rx) = radio.recv(&mut buf) {
+                let f = &buf[..rx.len];
+                if ssid.is_none()
+                    && let Some(bss) = frame::parse_bss(f, rx.channel)
+                    && bss.bssid == bssid
+                {
+                    ssid = Some(bss.ssid);
+                }
+                if let Some((from_ap, b, sta, eapol)) = frame::eapol_capture(f)
+                    && b == bssid
+                    && let Some(key) = wpa::eapol::parse(eapol)
+                {
+                    note_handshake(&mut shakes, from_ap, sta, eapol, &key);
+                    if let Some(n) = shakes.iter().position(|h| h.anonce.is_some() && h.m2.is_some()) {
+                        done = Some(n);
+                        break 'hop;
+                    }
+                }
+            }
+            let left = dwell_end.saturating_sub(monotonic_ns());
+            if left == 0 {
+                break;
+            }
+            let mut fds = [PollFd { fd: radio.fd() as i32, events: POLLIN, revents: 0 }];
+            poll(&mut fds, (left / 1_000_000).max(1) as i32);
+        }
+    }
+    radio.monitor(false);
+    let Some(h) = done.map(|n| &shakes[n]) else {
+        return Vec::from(b"no handshake\n" as &[u8]);
+    };
+    let (Some(anonce), Some(m2)) = (&h.anonce, &h.m2) else {
+        return Vec::from(b"no handshake\n" as &[u8]);
+    };
+    // A capture `crack` reads: the SSID (the PBKDF2 salt), the two MAC
+    // addresses, the ANonce and message 2 whole (its SNonce and MIC).
+    // Binary fields are hex; the SSID may hold any bytes.
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ssid ");
+    hexs(&mut out, ssid.as_deref().unwrap_or(&[]));
+    out.extend_from_slice(b"\nap ");
+    mac_text(&mut out, bssid);
+    out.extend_from_slice(b"\nsta ");
+    mac_text(&mut out, h.sta);
+    out.extend_from_slice(b"\nanonce ");
+    hexs(&mut out, anonce);
+    out.extend_from_slice(b"\neapol2 ");
+    hexs(&mut out, m2);
+    out.push(b'\n');
+    out
+}
+
+/// Record message 1 (from the access point: its ANonce) or message 2
+/// (from the station: its SNonce and MIC) of station `sta`'s handshake.
+fn note_handshake(shakes: &mut Vec<Handshake>, from_ap: bool, sta: [u8; 6], eapol: &[u8], key: &wpa::eapol::Key<'_>) {
+    use wpa::eapol::{INFO_ACK, INFO_INSTALL, INFO_MIC, INFO_PAIRWISE, INFO_SECURE};
+    // Message 1: pairwise, the access point asks (ACK), no MIC. Message 2:
+    // pairwise, the station answers with a MIC, not yet installing or secure.
+    let is_m1 = from_ap && key.info & (INFO_PAIRWISE | INFO_ACK | INFO_MIC) == INFO_PAIRWISE | INFO_ACK;
+    let is_m2 = !from_ap && key.info & (INFO_PAIRWISE | INFO_MIC | INFO_INSTALL | INFO_SECURE) == INFO_PAIRWISE | INFO_MIC;
+    if !is_m1 && !is_m2 {
+        return;
+    }
+    if shakes.iter().all(|h| h.sta != sta) {
+        if shakes.len() >= 16 {
+            return;
+        }
+        shakes.push(Handshake { sta, anonce: None, m2: None });
+    }
+    let h = shakes.iter_mut().find(|h| h.sta == sta).unwrap();
+    if is_m1 {
+        h.anonce = Some(*key.nonce);
+    } else {
+        h.m2 = Some(eapol.to_vec());
+    }
+}
+
+/// `crack CAPTURE WORDLIST`: PBKDF2 each passphrase in WORDLIST against the
+/// handshake [`capture`] wrote to the file CAPTURE, printing the one whose
+/// MIC matches (the network's passphrase), or that none did. Offline.
+fn crack() -> ! {
+    let (Some(cap_path), Some(words_path)) = (myos_user::args::arg(2), myos_user::args::arg(3)) else {
+        write(b"usage: wifi crack CAPTURE WORDLIST\n");
+        exit_code(2);
+    };
+    let Some(cap) = read_file(cap_path) else {
+        write(b"wifi: cannot read the capture file\n");
+        exit_code(1);
+    };
+    let Some((ssid, aa, spa, anonce, m2)) = parse_capture(&cap) else {
+        write(b"wifi: the capture file is not a handshake (wifi capture BSSID)\n");
+        exit_code(1);
+    };
+    let Some(snonce) = wpa::eapol::parse(&m2).map(|k| *k.nonce) else {
+        write(b"wifi: the capture's message 2 is malformed\n");
+        exit_code(1);
+    };
+    let Some(wfd) = myos_user::open_flags(words_path, myos_user::O_RDONLY) else {
+        write(b"wifi: cannot read the wordlist\n");
+        exit_code(1);
+    };
+    let mut tried = 0u64;
+    let mut found: Option<Vec<u8>> = None;
+    for word in Words::new(wfd) {
+        if word.is_empty() {
+            continue;
+        }
+        tried += 1;
+        if let Some(pmk) = wpa::psk(&word, &ssid) {
+            let ptk = wpa::Ptk::derive(&pmk, aa, spa, &anonce, &snonce);
+            if wpa::eapol::mic_ok(&ptk.kck, &m2) {
+                found = Some(word);
+                break;
+            }
+        }
+    }
+    myos_user::close(wfd);
+    let mut out = Vec::new();
+    match &found {
+        Some(w) => {
+            out.extend_from_slice(b"found ");
+            out.extend_from_slice(w);
+            out.push(b'\n');
+        }
+        None => {
+            out.extend_from_slice(b"not found (");
+            dec(&mut out, tried as i64);
+            out.extend_from_slice(b" tried)\n");
+        }
+    }
+    write(&out);
+    exit_code(if found.is_some() { 0 } else { 1 });
+}
+
+/// The fields `crack` needs from a capture file: SSID, the access point
+/// and station addresses, the ANonce and message 2 whole.
+fn parse_capture(cap: &[u8]) -> Option<(Vec<u8>, [u8; 6], [u8; 6], [u8; 32], Vec<u8>)> {
+    let (mut ssid, mut ap, mut sta, mut anonce, mut m2) = (None, None, None, None, None);
+    for line in cap.split(|&c| c == b'\n') {
+        let line = line.trim_ascii();
+        let Some(sp) = line.iter().position(|&c| c == b' ') else {
+            continue;
+        };
+        let (key, val) = (&line[..sp], line[sp + 1..].trim_ascii());
+        match key {
+            b"ssid" => ssid = unhex(val),
+            b"ap" => ap = parse_mac(val),
+            b"sta" => sta = parse_mac(val),
+            b"anonce" => anonce = unhex(val).and_then(|v| v.try_into().ok()),
+            b"eapol2" => m2 = unhex(val),
+            _ => {}
+        }
+    }
+    Some((ssid?, ap?, sta?, anonce?, m2?))
+}
+
+/// The whole of file `path`, up to a sane limit (a capture is small).
+fn read_file(path: &[u8]) -> Option<Vec<u8>> {
+    let fd = myos_user::open_flags(path, myos_user::O_RDONLY)?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = myos_user::read(fd, &mut buf);
+        if n == 0 || n == usize::MAX || out.len() >= 1 << 20 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    myos_user::close(fd);
+    (!out.is_empty()).then_some(out)
+}
+
+/// The passphrases of a wordlist file, one per line, read as the fd is
+/// walked so a large list is not all held at once.
+struct Words {
+    fd: usize,
+    buf: Vec<u8>,
+    chunk: [u8; 4096],
+    eof: bool,
+}
+
+impl Words {
+    fn new(fd: usize) -> Self {
+        Words { fd, buf: Vec::new(), chunk: [0; 4096], eof: false }
+    }
+}
+
+impl Iterator for Words {
+    type Item = Vec<u8>;
+
+    fn next(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some(nl) = self.buf.iter().position(|&c| c == b'\n') {
+                let line = self.buf[..nl].to_vec();
+                self.buf.drain(..nl + 1);
+                return Some(trim_cr(line));
+            }
+            if self.eof {
+                if self.buf.is_empty() {
+                    return None;
+                }
+                let line = core::mem::take(&mut self.buf);
+                return Some(trim_cr(line));
+            }
+            let n = myos_user::read(self.fd, &mut self.chunk);
+            if n == 0 || n == usize::MAX {
+                self.eof = true;
+            } else {
+                self.buf.extend_from_slice(&self.chunk[..n]);
+            }
+        }
+    }
+}
+
+fn trim_cr(mut line: Vec<u8>) -> Vec<u8> {
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    line
+}
+
+/// `s` as bytes, two hex digits each; `None` on an odd length or a
+/// non-hex digit.
+fn unhex(s: &[u8]) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for pair in s.chunks(2) {
+        out.push(u8::from_str_radix(core::str::from_utf8(pair).ok()?, 16).ok()?);
+    }
+    Some(out)
+}
+
+/// The bytes of `data` as hex digits.
+fn hexs(out: &mut Vec<u8>, data: &[u8]) {
+    for &b in data {
+        hex(out, b);
+    }
 }
 
 /// A `aa:bb:cc:dd:ee:ff` address.
