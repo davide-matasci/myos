@@ -52,6 +52,7 @@ fi
 myos_ensure_llvm_bin
 # The binutils: newlib's tool wrappers, <triple>-ar and -strip, over
 # LLVM's (as packages/glib).
+"$ROOT/toolchain/newlib/tool-wrappers.sh"
 export PATH="$ROOT/target/newlib-bin:$PATH"
 for tool in cmake ninja python3 patch; do
   if ! command -v "$tool" >/dev/null 2>&1; then
