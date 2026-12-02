@@ -1,5 +1,5 @@
 #!/bin/sh
-# self-host-toolchain.sh [-r APPS]
+# self-host-toolchain.sh [-r APPS] [libcxx|llvm]
 #
 # Build on myos what myos's own compiler is made of, with myos's own
 # compiler, for the arch it runs on (docs/userspace.md "Building the
@@ -21,6 +21,9 @@
 # the machine runs on the host's CPU, days under emulation; a run that
 # stops goes on where it stopped.
 #
+# `libcxx` stops after the C++ runtimes; `llvm`, and no word, goes on to
+# the compiler.
+#
 # The sources are fetched here (llvm-project at its pin, the directories
 # the build reads: scripts/fetch-rev.sh), over the network, in a plain
 # checkout and in the myos-src package's tree alike: the package does not
@@ -32,10 +35,15 @@ set -euo pipefail
 
 apps=
 if [ "${1-}" = -r ]; then
-	[ $# -ge 2 ] || { echo "usage: self-host-toolchain.sh [-r APPS]" >&2; exit 2; }
+	[ $# -ge 2 ] || { echo "usage: self-host-toolchain.sh [-r APPS] [libcxx|llvm]" >&2; exit 2; }
 	apps=$2
 	shift 2
 fi
+upto=${1-llvm}
+case $upto in
+libcxx | llvm) ;;
+*) echo "usage: self-host-toolchain.sh [-r APPS] [libcxx|llvm]" >&2; exit 2 ;;
+esac
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 
 # The rest runs in the view of the apps (run-myos): clang and lld, cmake
@@ -43,7 +51,7 @@ SRC=$(cd "$(dirname "$0")/.." && pwd)
 # patch.
 if [ -z "${MYOS_SELF_HOST-}" ]; then
 	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} llvm,cmake,samurai,meson,python,patch:/bin/sh \
-		"$SRC/scripts/self-host-toolchain.sh" "$@"
+		"$SRC/scripts/self-host-toolchain.sh" "$upto"
 fi
 
 arch=$(uname -m)
@@ -74,6 +82,7 @@ t1=$(date +%s)
 sh toolchain/libcxx/build.sh > target/libcxx-build.log 2>&1 \
 	|| { tail -n 40 target/libcxx-build.log >&2; exit 1; }
 echo "self-host-toolchain: the C++ runtimes built in $(($(date +%s) - t1)) s: $SRC/target/libcxx-$arch"
+[ "$upto" = llvm ] || exit 0
 
 echo "self-host-toolchain: building LLVM, clang and lld for $arch"
 t1=$(date +%s)

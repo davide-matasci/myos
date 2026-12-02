@@ -494,3 +494,17 @@ diff --git a/llvm/cmake/config.guess b/llvm/cmake/config.guess
      *:SerenityOS:*:*)
  	echo ${UNAME_MACHINE}-pc-serenity
  	exit ;;
+diff --git a/clang/lib/CodeGen/CMakeLists.txt b/clang/lib/CodeGen/CMakeLists.txt
+--- a/clang/lib/CodeGen/CMakeLists.txt
++++ b/clang/lib/CodeGen/CMakeLists.txt
+@@ -164,6 +164,10 @@
+   ClangDriverOptions
+   # These generated headers are included transitively.
+   target_parser_gen
++  # myos: so is TargetLibraryInfo.inc (llvm/Analysis/TargetLibraryInfo.h);
++  # a build whose table generators are built with it (on myos) reaches
++  # this directory before the header is made.
++  analysis_gen
+ 
+   LINK_LIBS
+   clangAST

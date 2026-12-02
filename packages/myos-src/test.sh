@@ -167,7 +167,7 @@ fi
 self_libcxx() {
 	disk_apps myos-src cmake patch || return 1
 	t0=$(date +%s)
-	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS >&3 2>&1 || return 1
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS libcxx >&3 2>&1 || return 1
 	echo "self_libcxx: built in $(($(date +%s) - t0)) s" >&3
 	sl_out=$SELF_SRC/target/libcxx-x86_64
 	for sl_f in lib/libc++.a lib/libunwind.a include/c++/v1/vector include/c++/v1/__config_site; do
