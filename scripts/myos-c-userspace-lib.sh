@@ -448,6 +448,7 @@ MYOS_LUA_VERSION="$MYOS_ROOT/target/.myos-lua-version"
 MYOS_AWK_VERSION="$MYOS_ROOT/target/.myos-awk-version"
 MYOS_SAMURAI_VERSION="$MYOS_ROOT/target/.myos-samurai-version"
 MYOS_PATCH_VERSION="$MYOS_ROOT/target/.myos-patch-version"
+MYOS_CMAKE_VERSION="$MYOS_ROOT/target/.myos-cmake-version"
 MYOS_MESON_VERSION="$MYOS_ROOT/target/.myos-meson-version"
 MYOS_PYTHON_VERSION="$MYOS_ROOT/target/.myos-python-version"
 MYOS_SQLITE_VERSION="$MYOS_ROOT/target/.myos-sqlite-version"
@@ -591,11 +592,18 @@ myos_libcxx_version_hash() (
   printf '%s' "$h"
 )
 
+# The arches it is built for: MYOS_LIBCXX_ARCHES (all by default; on
+# myos, the one it runs on).
+if myos_self_host; then
+  MYOS_LIBCXX_ARCHES="$(uname -m)"
+fi
+MYOS_LIBCXX_ARCHES="${MYOS_LIBCXX_ARCHES:-x86_64 aarch64 riscv64}"
 myos_libcxx_is_current() (
-  [ -f "$MYOS_LIBCXX_VERSION" ] \
-    && [ "$(cat "$MYOS_LIBCXX_VERSION")" = "$(myos_libcxx_version_hash)" ] \
+  myos_self_host \
+    || { [ -f "$MYOS_LIBCXX_VERSION" ] \
+      && [ "$(cat "$MYOS_LIBCXX_VERSION")" = "$(myos_libcxx_version_hash)" ]; } \
     || return 1
-  for arch in x86_64 aarch64 riscv64; do
+  for arch in $MYOS_LIBCXX_ARCHES; do
     [ -f "$MYOS_ROOT/target/libcxx-${arch}/lib/libc++.a" ] || return 1
   done
   return 0
@@ -2000,6 +2008,31 @@ myos_patch_is_current() (
     || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/patch-${arch}-unknown-none" ] || return 1
+  done
+)
+
+# CMake (packages/cmake), against mlibc and libc++: its pin, patch and
+# scripts, the two it links and the cross drivers it is compiled with.
+myos_cmake_version_hash() (
+  h="$(
+    {
+      myos_dep_hash mlibc
+      myos_dep_hash libcxx
+      find "$(myos_port_dir cmake)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
+        _myos_write_cross_driver myos_sh_quote
+    } | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+myos_cmake_is_current() (
+  [ -f "$MYOS_CMAKE_VERSION" ] \
+    && [ "$(cat "$MYOS_CMAKE_VERSION")" = "$(myos_cmake_version_hash)" ] \
+    || return 1
+  for arch in x86_64 aarch64 riscv64; do
+    [ -f "$MYOS_ROOT/target/cmake-${arch}/bin/cmake" ] || return 1
   done
 )
 

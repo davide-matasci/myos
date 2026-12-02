@@ -20,6 +20,9 @@
 # __cxa_thread_atexit, the destructors of thread_local objects, is there
 # for the systems it lists, and myos is one (mlibc has the
 # __cxa_thread_atexit_impl it calls).
+#
+# On myos itself (scripts/self-host-toolchain.sh): for the arch it runs
+# on, with the llvm app's clang and the cmake and samurai apps.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -38,10 +41,14 @@ fi
 myos_ensure_llvm_bin
 
 SRC="$ROOT/target/libcxx-src"
-# The myos patch, on the pristine checkout, once.
+# The myos patch, on the pristine checkout, once: a tree patched with
+# another set is fetched again.
 patches="$(cat "$HERE"/*.myos.patch | sha256sum | cut -d' ' -f1)"
-if [ "$(cat "$SRC/.myos-patched" 2>/dev/null)" != "$patches" ]; then
-  git -C "$SRC" checkout -q -- .
+if [ -f "$SRC/.myos-patched" ] && [ "$(cat "$SRC/.myos-patched")" != "$patches" ]; then
+  rm -rf "$SRC"
+  "$HERE/fetch.sh"
+fi
+if [ ! -f "$SRC/.myos-patched" ]; then
   for p in "$HERE"/*.myos.patch; do
     patch -d "$SRC" -p1 -s <"$p"
   done
@@ -52,7 +59,7 @@ fi
 # versioned LLVM, CI's image), for objects of every arch.
 llvm_tool() (
   command -v "$1" 2>/dev/null && return
-  d="$(dirname "$(readlink -f "$(command -v clang)")")"
+  d="$(dirname "$(readlink -f "$(command -v clang)")")" || d=/nowhere
   if [ -x "$d/$1" ]; then echo "$d/$1"; else command -v "$2"; fi
 )
 AR_BIN="$(llvm_tool llvm-ar ar)"
@@ -129,9 +136,9 @@ build_arch() (
   echo "libc++ -> $prefix"
 )
 
-for arch in ${MYOS_LIBCXX_ARCHES:-x86_64 aarch64 riscv64}; do
+for arch in $MYOS_LIBCXX_ARCHES; do
   build_arch "$arch"
 done
 
-echo "$(myos_libcxx_version_hash)" >"$MYOS_LIBCXX_VERSION"
+myos_self_host || echo "$(myos_libcxx_version_hash)" >"$MYOS_LIBCXX_VERSION"
 echo "libc++ build ok ($LLVM_TAG)"

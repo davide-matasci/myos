@@ -157,3 +157,44 @@ self_kernel() {
 if [ "$(uname -m)" = x86_64 ]; then
 	t -t net,heavy,disk,exec,self -w 1800 self_kernel self_kernel
 fi
+
+# After it, what the compiler is made of (scripts/self-host-toolchain.sh):
+# LLVM's C++ runtimes built on myos against the mlibc self_kernel built,
+# by LLVM's CMake (the cmake app, samurai), from llvm-project fetched
+# there. A C++ program compiled against these headers and linked with
+# this libc++.a (the driver looks in -L before its own tree) throws and
+# catches.
+self_libcxx() {
+	disk_apps myos-src cmake patch || return 1
+	t0=$(date +%s)
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS >&3 2>&1 || return 1
+	echo "self_libcxx: built in $(($(date +%s) - t0)) s" >&3
+	sl_out=$SELF_SRC/target/libcxx-x86_64
+	for sl_f in lib/libc++.a lib/libunwind.a include/c++/v1/vector include/c++/v1/__config_site; do
+		[ -s $sl_out/$sl_f ] || { echo "no $sl_out/$sl_f"; return 1; }
+	done
+	cat > /tmp/self-libcxx.cc <<'EOT'
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+int main() {
+	std::map<std::string, int> m{{"a", 1}, {"b", 2}};
+	try {
+		throw std::runtime_error("built on myos");
+	} catch (const std::exception &e) {
+		std::cout << e.what() << " " << m.size() << "\n";
+	}
+}
+EOT
+	run-myos -r $DISK_APPS llvm:clang++ -O1 -nostdinc++ -isystem $sl_out/include/c++/v1 -L$sl_out/lib \
+		-Wl,-Map=/tmp/self-libcxx.map -o /tmp/self-libcxx /tmp/self-libcxx.cc || return 1
+	grep -q "$sl_out/lib/libc++.a" /tmp/self-libcxx.map || { echo "not linked with $sl_out/lib/libc++.a"; return 1; }
+	sl_said=$(/tmp/self-libcxx)
+	rm -f /tmp/self-libcxx /tmp/self-libcxx.cc /tmp/self-libcxx.map
+	echo "$sl_said"
+	[ "$sl_said" = "built on myos 2" ]
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	t -t net,heavy,disk,exec,self -w 3600 self_libcxx self_libcxx
+fi
