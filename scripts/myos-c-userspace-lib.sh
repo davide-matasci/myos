@@ -2308,11 +2308,15 @@ myos_llvm_version_hash() (
 
 # Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
 # arches MYOS_LLVM_ARCHES lists (all by default).
+if myos_self_host; then
+  MYOS_LLVM_ARCHES="$(uname -m)"
+fi
+MYOS_LLVM_ARCHES="${MYOS_LLVM_ARCHES:-x86_64 aarch64 riscv64}"
 myos_llvm_is_current() (
-  h="$(myos_llvm_version_hash)"
-  for arch in ${MYOS_LLVM_ARCHES:-x86_64 aarch64 riscv64}; do
+  h="$(myos_self_host || myos_llvm_version_hash)"
+  for arch in $MYOS_LLVM_ARCHES; do
     stamp="$MYOS_ROOT/target/.myos-llvm-${arch}-version"
-    [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ] || return 1
+    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
     [ -f "$MYOS_ROOT/target/llvm-${arch}/bin/llvm" ] || return 1
   done
 )

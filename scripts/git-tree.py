@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """git-tree.py URL REV DIR [PATH...]: the tree of the commit REV of the
 repository at URL, checked out into DIR, without git; with PATHs, only
-those files and directories of it (a sparse checkout).
+those files and directories of it (a sparse checkout), less the ones
+under a PATH written !PATH.
 
 For a system whose git has no HTTP(S) (myos: packages/git/README.md), and
 all a fetch script needs of a clone: one commit's files. Git's smart HTTP,
@@ -215,6 +216,9 @@ def wanted(rel, paths):
     if not paths:
         return 2
     for p in paths:
+        if p[0] == "!" and (rel == p[1:] or rel.startswith(p[1:] + "/")):
+            return 0
+    for p in paths:
         if rel == p or rel.startswith(p + "/"):
             return 2
     return 1 if any(p.startswith(rel + "/") for p in paths) else 0
@@ -273,7 +277,7 @@ def main():
     if len(sys.argv) < 4:
         raise SystemExit(__doc__.split("\n\n")[0])
     url, rev, dest = sys.argv[1].rstrip("/"), sys.argv[2].lower(), sys.argv[3]
-    paths = [p.strip("/") for p in sys.argv[4:]]
+    paths = [("!" if p[0] == "!" else "") + p.lstrip("!").strip("/") for p in sys.argv[4:] if p]
     if len(rev) != 40 or any(c not in "0123456789abcdef" for c in rev):
         raise SystemExit("git-tree: %s is not a commit's name (40 hex digits)" % rev)
     if os.path.lexists(dest):

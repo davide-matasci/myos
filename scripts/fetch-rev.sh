@@ -3,7 +3,8 @@
 # REV, from the first of the repositories at the URLs that gives it. What
 # a fetch script takes a pinned upstream with: one commit, no history.
 # With PATHs, only those directories and files of the tree (a sparse
-# checkout: what a build reads of a repository such as llvm-project).
+# checkout: what a build reads of a repository such as llvm-project); a
+# PATH written !PATH is left out of the ones before it.
 #
 # DIR/.myos-rev names the commit DIR holds: a DIR that names REV is left as
 # it is, any other is replaced.
@@ -50,7 +51,10 @@ git_fetch() (
     && git -C "$dir" config remote.origin.promisor true \
     && git -C "$dir" config remote.origin.partialclonefilter blob:none || exit 1
   for p; do
-    echo "/$p"
+    case "$p" in
+      !*) echo "!/${p#!}" ;;
+      *) echo "/$p" ;;
+    esac
   done | git -C "$dir" sparse-checkout set --no-cone --stdin || exit 1
   "$ROOT/scripts/git-retry.sh" -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$rev"
 )

@@ -28,6 +28,11 @@
 # with the build machine's compiler (the NATIVE tree) beside the cross
 # build. The build tree is kept until the build succeeds, so a failed run
 # goes on where it stopped.
+#
+# On myos itself (scripts/self-host-toolchain.sh): for the arch it runs
+# on, by the compiler this builds again (the llvm app's clang and lld),
+# with the cmake app and samurai; the table generators it builds are
+# myos programs and run where they are built, so there is no NATIVE tree.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -61,9 +66,12 @@ SRC="$T/llvm-src"
 # The myos patches, on the pristine checkout; once per set of patches, so
 # that a second run does not touch the sources (and rebuild everything).
 patches="$(cat "$HERE"/*.myos.patch | sha256sum | cut -d' ' -f1)"
-if [ "$(cat "$SRC/.myos-patched" 2>/dev/null)" != "$patches" ]; then
-  git -C "$SRC" checkout -q -- .
-  git -C "$SRC" clean -q -fd -- llvm clang lld
+if [ -f "$SRC/.myos-patched" ] && [ "$(cat "$SRC/.myos-patched")" != "$patches" ]; then
+  # Patched with another set: the pristine tree again.
+  rm -rf "$SRC"
+  "$HERE/fetch.sh"
+fi
+if [ ! -f "$SRC/.myos-patched" ]; then
   for p in "$HERE"/*.myos.patch; do
     patch -d "$SRC" -p1 -s <"$p"
   done
@@ -112,6 +120,11 @@ set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
 set(CMAKE_C_LINKER_LAUNCHER $build/tc/link)
 set(CMAKE_CXX_LINKER_LAUNCHER $build/tc/link)
 EOT
+  # On myos what is built runs: not a cross build, whatever the system's
+  # name above says to CMake.
+  if myos_self_host; then
+    echo "set(CMAKE_CROSSCOMPILING FALSE)" >>"$build/tc/toolchain.cmake"
+  fi
   # The driver's tools nothing on myos uses: the Mach-O, COFF and
   # WebAssembly ones, the profile and debug-info servers.
   for t in SANCOV LLVM_RC LLVM_PROFDATA LLVM_MT LLVM_ML LLVM_LIPO LLVM_LIBTOOL_DARWIN LLVM_IFS \
@@ -146,7 +159,7 @@ EOT
   # With the program, every library of LLVM itself (the program links the
   # ones its tools use): dev/ below.
   # shellcheck disable=SC2046
-  ninja -C "$build" -j"$(nproc)" llvm-driver clang-resource-headers llvm-headers \
+  ninja -C "$build" -j"$(myos_nproc)" llvm-driver clang-resource-headers llvm-headers \
     $(ninja -C "$build" -t targets all | sed -n 's|^\(lib/libLLVM[^:]*\.a\):.*|\1|p') >"$build/ninja.log" 2>&1 \
     || { grep -n "error" "$build/ninja.log" | head -30 >&2 || true; tail -20 "$build/ninja.log" >&2; exit 1; }
 
@@ -177,14 +190,14 @@ EOT
 
 # The arches MYOS_LLVM_ARCHES lists, a stamp each: CI builds one per job
 # (PORT_ARCH_JOBS).
-hash="$(myos_llvm_version_hash)"
-for arch in ${MYOS_LLVM_ARCHES:-x86_64 aarch64 riscv64}; do
+hash="$(myos_self_host || myos_llvm_version_hash)"
+for arch in $MYOS_LLVM_ARCHES; do
   if (MYOS_LLVM_ARCHES="$arch" && myos_llvm_is_current); then
     echo "llvm ($arch) up to date"
     continue
   fi
   echo "==> llvm ($arch-unknown-myos)"
   build_arch "$arch"
-  echo "$hash" >"$T/.myos-llvm-$arch-version"
+  myos_self_host || echo "$hash" >"$T/.myos-llvm-$arch-version"
   echo "llvm ($arch) -> $T/llvm-$arch"
 done

@@ -11,6 +11,13 @@
 # samurai): target/libcxx-<arch>, what every C++ program of myos links,
 # the compiler among them.
 #
+# Then the compiler (packages/llvm/build.sh: LLVM, clang and lld, one
+# program, the llvm app's, with every library of LLVM beside it for the
+# Rust compiler to link): target/llvm-<arch>, built by the llvm app's
+# clang against the mlibc and the libc++ built before it. Hours where
+# the machine runs on the host's CPU, days under emulation; a run that
+# stops goes on where it stopped.
+#
 # The sources are fetched here (llvm-project at its pin, the directories
 # the build reads: scripts/fetch-rev.sh), over the network, in a plain
 # checkout and in the myos-src package's tree alike: the package does not
@@ -46,7 +53,7 @@ export SSL_CERT_FILE="${SSL_CERT_FILE:-/lib/cacert.pem}"
 t0=$(date +%s)
 (
 	while sleep 60; do
-		echo "self-host-toolchain: $(($(date +%s) - t0)) s, $(find "target/libcxx-build-$arch" -name '*.o' 2> /dev/null | grep -c .) objects of the C++ runtimes"
+		echo "self-host-toolchain: $(($(date +%s) - t0)) s, $(find "target/libcxx-build-$arch" -name '*.o' 2> /dev/null | grep -c .) objects of the C++ runtimes, $(find "target/llvm-build-$arch" -name '*.o' 2> /dev/null | grep -c .) of LLVM"
 	done
 ) &
 beat=$!
@@ -56,3 +63,9 @@ echo "self-host-toolchain: building libc++, libc++abi and libunwind for $arch"
 sh toolchain/libcxx/build.sh > target/libcxx-build.log 2>&1 \
 	|| { tail -n 40 target/libcxx-build.log >&2; exit 1; }
 echo "self-host-toolchain: the C++ runtimes built in $(($(date +%s) - t0)) s: $SRC/target/libcxx-$arch"
+
+echo "self-host-toolchain: building LLVM, clang and lld for $arch"
+t1=$(date +%s)
+sh packages/llvm/build.sh > target/llvm-build.log 2>&1 \
+	|| { tail -n 40 target/llvm-build.log >&2; exit 1; }
+echo "self-host-toolchain: the compiler built in $(($(date +%s) - t1)) s: $SRC/target/llvm-$arch/bin/llvm"
