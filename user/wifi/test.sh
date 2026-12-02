@@ -151,6 +151,33 @@ wifi_crack() {
 }
 t -t wifi wifi_crack wifi_crack
 
+# The dictionary attack's rule manglings (wifi crack ... rules): the
+# launcher's myos-far handshake cracks to "Letmein1" (src/wifi_sim.rs), a
+# dressed-up dictionary word; a plain run of the wordlist ["letmein"]
+# misses it (too short to even be a passphrase), and `rules` finds it by
+# capitalizing and appending a digit (docs/wifi.md).
+wifi_crack_rules() {
+	/bin/custom/wifi daemon /dev/net1 &
+	wifi_pid=$!
+	wifi_rc=1
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		/bin/custom/wifi status > /dev/null 2>&1 && break
+		sleep 1
+	done
+	/bin/custom/wifi capture 02:00:5e:00:01:0b 15 > /tmp/wifi.hsr 2>&1
+	printf 'letmein\n' > /tmp/wifi.base
+	if grep -q '^eapol2 ' /tmp/wifi.hsr &&
+		! /bin/custom/wifi crack /tmp/wifi.hsr /tmp/wifi.base > /tmp/wifi.plain 2>&1 &&
+		grep -q '^not found' /tmp/wifi.plain &&
+		[ "$(/bin/custom/wifi crack /tmp/wifi.hsr /tmp/wifi.base rules)" = 'found Letmein1' ]; then
+		wifi_rc=0
+	fi
+	[ $wifi_rc = 0 ] || cat /tmp/wifi.hsr /tmp/wifi.plain 2>/dev/null
+	kill $wifi_pid
+	return $wifi_rc
+}
+t -t wifi wifi_crack_rules wifi_crack_rules
+
 # A power off's SIGTERM: the daemon, associated, takes it in its loop,
 # leaves the network and stops the radio (an Intel one's firmware halted,
 # docs/wifi.md), then exits by itself with status 0, within the power

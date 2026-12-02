@@ -152,7 +152,14 @@ pub struct Air {
 
 impl Air {
     pub fn new() -> Self {
-        let demo = APS.iter().filter(|ap| ap.wpa2).flat_map(demo_handshake).collect();
+        // myos-far's canned handshake cracks to a mangled dictionary word
+        // ("letmein" -> "Letmein1"), for the `wifi crack ... rules` test;
+        // the others to the network's real passphrase.
+        let demo = APS
+            .iter()
+            .filter(|ap| ap.wpa2)
+            .flat_map(|ap| demo_handshake(ap, if ap.ssid == b"myos-far" { b"Letmein1" } else { PASSPHRASE }))
+            .collect();
         Air { start: Instant::now(), stations: Stations::default(), demo }
     }
 
@@ -578,13 +585,13 @@ fn data_to_ds(bssid: [u8; 6], sta: [u8; 6], ethertype: u16, payload: &[u8]) -> V
 
 /// A WPA2 4-way handshake of a fake client of `ap`: message 1 (the access
 /// point's ANonce) and message 2 (the client's SNonce and a valid MIC),
-/// both as frames on the air. The MIC is made with the network's
-/// passphrase, so a `wifi capture` of this pair cracks to [`PASSPHRASE`].
-fn demo_handshake(ap: &Ap) -> Vec<(u8, i8, Vec<u8>)> {
+/// both as frames on the air. The MIC is made with `passphrase`, so a
+/// `wifi capture` of this pair cracks to it.
+fn demo_handshake(ap: &Ap, passphrase: &[u8]) -> Vec<(u8, i8, Vec<u8>)> {
     let sta = [0x02, 0x00, 0x5e, 0x00, 0x00, 0xaa];
     let anonce = [0x11u8; 32];
     let snonce = [0x22u8; 32];
-    let pmk = wpa::psk(PASSPHRASE, ap.ssid).expect("the test passphrase");
+    let pmk = wpa::psk(passphrase, ap.ssid).expect("the test passphrase");
     let ptk = Ptk::derive(&pmk, ap.bssid, sta, &anonce, &snonce);
     let m1 = eapol::build(INFO_VERSION_AES | INFO_PAIRWISE | INFO_ACK, 16, 1, Some(&anonce), 0, &[], None);
     let m2 = eapol::build(INFO_VERSION_AES | INFO_PAIRWISE | INFO_MIC, 16, 1, Some(&snonce), 0, &RSN, Some(&ptk.kck));
