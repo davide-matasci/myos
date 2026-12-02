@@ -481,3 +481,16 @@ index a4f9dd42..eaa27d2f 100644
        .StartsWith("serenity", Triple::Serenity)
        .StartsWith("vulkan", Triple::Vulkan)
        .StartsWith("cheriotrtos", Triple::CheriotRTOS)
+diff --git a/llvm/cmake/config.guess b/llvm/cmake/config.guess
+--- a/llvm/cmake/config.guess
++++ b/llvm/cmake/config.guess
+@@ -816,6 +816,9 @@
+     i*:PW*:*)
+ 	echo ${UNAME_MACHINE}-pc-pw32
+ 	exit ;;
++    *:myos:*:*)
++	echo ${UNAME_MACHINE}-unknown-myos
++	exit ;;
+     *:SerenityOS:*:*)
+ 	echo ${UNAME_MACHINE}-pc-serenity
+ 	exit ;;
