@@ -2,9 +2,12 @@
 # self-host-toolchain.sh [-r APPS]
 #
 # Build on myos what myos's own compiler is made of, with myos's own
-# compiler: after scripts/self-host.sh (the kernel and the programs of
-# the image, and with them mlibc, target/mlibc-<arch>), for the arch it
-# runs on (docs/userspace.md "Building the compiler on myos").
+# compiler, for the arch it runs on (docs/userspace.md "Building the
+# compiler on myos").
+#
+# mlibc first (toolchain/mlibc/build.sh, by meson), unless
+# scripts/self-host.sh, which builds it for the image, left it in
+# target/mlibc-<arch>.
 #
 # LLVM's C++ runtimes against that mlibc (toolchain/libcxx/build.sh:
 # libc++, libc++abi and libunwind, by LLVM's CMake with the cmake app and
@@ -23,7 +26,7 @@
 # checkout and in the myos-src package's tree alike: the package does not
 # carry them.
 #
-#     get-myos -r /mnt/apps llvm cmake python patch
+#     get-myos -r /mnt/apps llvm cmake meson python patch
 #     sh /mnt/myos-master/scripts/self-host-toolchain.sh -r /mnt/apps
 set -euo pipefail
 
@@ -36,16 +39,16 @@ fi
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 
 # The rest runs in the view of the apps (run-myos): clang and lld, cmake
-# and its ninja, python (LLVM's CMake asks for it) and patch.
+# and its ninja, meson (mlibc's), python (LLVM's CMake asks for it) and
+# patch.
 if [ -z "${MYOS_SELF_HOST-}" ]; then
-	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} llvm,cmake,samurai,python,patch:/bin/sh \
+	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} llvm,cmake,samurai,meson,python,patch:/bin/sh \
 		"$SRC/scripts/self-host-toolchain.sh" "$@"
 fi
 
 arch=$(uname -m)
 cd "$SRC"
-[ -f "target/mlibc-$arch/lib/libc.a" ] \
-	|| { echo "self-host-toolchain: no target/mlibc-$arch: scripts/self-host.sh builds it" >&2; exit 1; }
+mkdir -p target
 # The CA bundle of the fetches (scripts/git-tree.py): the system's.
 export SSL_CERT_FILE="${SSL_CERT_FILE:-/lib/cacert.pem}"
 
@@ -59,10 +62,18 @@ t0=$(date +%s)
 beat=$!
 trap 'kill $beat 2> /dev/null' EXIT
 
+if [ ! -f "target/mlibc-$arch/lib/libc.a" ]; then
+	echo "self-host-toolchain: building mlibc for $arch"
+	sh toolchain/mlibc/build.sh > target/mlibc-build.log 2>&1 \
+		|| { tail -n 40 target/mlibc-build.log >&2; exit 1; }
+	echo "self-host-toolchain: mlibc built in $(($(date +%s) - t0)) s"
+fi
+
 echo "self-host-toolchain: building libc++, libc++abi and libunwind for $arch"
+t1=$(date +%s)
 sh toolchain/libcxx/build.sh > target/libcxx-build.log 2>&1 \
 	|| { tail -n 40 target/libcxx-build.log >&2; exit 1; }
-echo "self-host-toolchain: the C++ runtimes built in $(($(date +%s) - t0)) s: $SRC/target/libcxx-$arch"
+echo "self-host-toolchain: the C++ runtimes built in $(($(date +%s) - t1)) s: $SRC/target/libcxx-$arch"
 
 echo "self-host-toolchain: building LLVM, clang and lld for $arch"
 t1=$(date +%s)

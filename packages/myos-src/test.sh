@@ -198,3 +198,43 @@ EOT
 if [ "$(uname -m)" = x86_64 ]; then
 	t -t net,heavy,disk,exec,self -w 3600 self_libcxx self_libcxx
 fi
+
+# And the compiler itself, in a boot of its own (`toolchain`: hours, on
+# the runner's CPU; a run of every test alone, docs/testing.md): mlibc,
+# the C++ runtimes, then LLVM, clang and lld built on myos by the llvm
+# app's clang (scripts/self-host-toolchain.sh). The program it makes,
+# under clang's name beside its own headers, compiles and links (it is
+# lld too, which the driver takes from where it is) a C program that
+# runs: a compiler of myos made by myos.
+self_llvm() {
+	disk_apps myos-src cmake patch || return 1
+	t0=$(date +%s)
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS >&3 2>&1 || return 1
+	echo "self_llvm: built in $(($(date +%s) - t0)) s" >&3
+	sv_out=$SELF_SRC/target/llvm-x86_64
+	for sv_f in bin/llvm lib/clang/22/include/stddef.h lib/mlibc/lib/libc.a lib/mlibc/lib/libc++.a; do
+		[ -s $sv_out/$sv_f ] || { echo "no $sv_out/$sv_f"; return 1; }
+	done
+	ln -sf llvm $sv_out/bin/clang && ln -sf llvm $sv_out/bin/ld.lld || return 1
+	cat > /tmp/self-llvm.c <<'EOT'
+#include <stdio.h>
+int main(void) {
+	printf("%s on myos\n", __VERSION__);
+	return 0;
+}
+EOT
+	# In the app's view for its /lib/mlibc, the target's development tree.
+	run-myos -r $DISK_APPS llvm:/bin/sh -c "$sv_out/bin/clang -v -O2 -o /tmp/self-llvm /tmp/self-llvm.c" \
+		> /tmp/self-llvm.log 2>&1 || { cat /tmp/self-llvm.log; return 1; }
+	grep -q "\"$sv_out/bin/ld.lld\"" /tmp/self-llvm.log || { cat /tmp/self-llvm.log; echo "not linked by $sv_out/bin/ld.lld"; return 1; }
+	sv_said=$(/tmp/self-llvm)
+	rm -f /tmp/self-llvm /tmp/self-llvm.c /tmp/self-llvm.log
+	echo "$sv_said"
+	case $sv_said in
+	*"Clang 22."*" on myos") ;;
+	*) return 1 ;;
+	esac
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	t -t net,heavy,toolchain,exec,self -w 19200 self_llvm self_llvm
+fi
