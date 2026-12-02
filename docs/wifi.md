@@ -28,6 +28,8 @@ on the hardware yet.
 | `wifi disconnect` | leave the network |
 | `wifi monitor [SECONDS]` | capture on the channels; prints the networks and stations heard |
 | `wifi inject deauth BSSID [STATION] [COUNT]` | send deauthentication frames as an access point |
+| `wifi capture BSSID [SECONDS]` | print a WPA2 4-way handshake heard for BSSID |
+| `wifi crack CAPTURE WORDLIST` | try each passphrase in WORDLIST against a captured handshake |
 
 - `daemon` takes the first radio it finds: an Intel one in `/dev/pci` (when
   no `NIC` is named), else a MediaTek one in `/dev/usb`, else a Broadcom
@@ -39,10 +41,11 @@ on the hardware yet.
   command argument for now, so `ps` shows it.
 - `status` shows `aid 0` on a Broadcom radio, whose firmware keeps the
   association.
-- `monitor` and `inject` are for one's own network, the way `airodump-ng`
-  and `aireplay-ng` are, but native (no Linux `cfg80211`/`nl80211`); see
-  "Monitor and injection" below. A FullMAC radio (Broadcom's) does
-  neither.
+- `monitor`, `inject`, `capture` and `crack` are for one's own network,
+  the way `airodump-ng`, `aireplay-ng` and `cowpatty` are, but native (no
+  Linux `cfg80211`/`nl80211`); see "Monitor and injection" below. The
+  radio ones (all but `crack`) need a SoftMAC radio; a FullMAC radio
+  (Broadcom's) does none.
 
 A network is a line `BSSID CHANNEL RSSI SECURITY SSID`, the strongest
 first. `SECURITY` is `open`, `wpa2-psk`, `wpa2` (RSN with 802.1X or SAE) or
@@ -149,6 +152,25 @@ radio answers `error: ...`.
   broadcast address), on the tuned channel, and answers `injected N
   deauth`. `frame::deauth_from_ap` builds the frame and `Radio::send`
   transmits it.
+- **`wifi capture BSSID [SECONDS]`** is refused while associated; else it
+  monitors the channels until it hears a WPA2 4-way handshake for BSSID
+  (message 1's ANonce from the access point and message 2 from a client)
+  or SECONDS pass (default a channel pass, at most 25 s), and prints it:
+  the SSID, the two addresses, the ANonce and message 2, binary fields in
+  hex. A client joining the network makes the handshake; `inject deauth`
+  knocks a client off to force one. `frame::eapol_capture` pulls the
+  EAPOL out of the data frames.
+- **`wifi crack CAPTURE WORDLIST`** is offline (no radio, so it runs in
+  the command, not the daemon): for each passphrase in WORDLIST it derives
+  the pairwise master key (PBKDF2 over the SSID, the `wpa` crate) and the
+  pairwise transient key for the handshake's nonces and addresses, and
+  checks message 2's MIC; it prints `found PASSPHRASE` for the one that
+  matches, else `not found (N tried)`. This tells whether a network's
+  passphrase is a weak, guessable one — run it against a handshake of your
+  own network. It is `cowpatty`/`aircrack-ng -w` in miniature: a
+  dictionary attack, no key stretching beyond WPA2's own, so a strong
+  passphrase is not feasibly recovered. WEP cracking (statistical attacks
+  on RC4 IVs) is not here: WEP is obsolete and unrelated work.
 
 `Radio::monitor(on)` clears, and restores, the drop-unicast-not-to-me bit
 of the receive filter (and the control-frame drops): on MediaTek the
@@ -160,11 +182,13 @@ separate. Real-hardware support is the MediaTek radios only, and those
 have not been tried on hardware yet. RF transmission and deauthentication
 are regulated and disruptive: use them on networks that are yours.
 
-The tests are `wifi_monitor` and `wifi_inject` (tag `wifi`): over the
-simulated radio (`src/wifi_sim.rs`), `monitor` lists the launcher's three
-access points, and an injected deauthentication of the associated station
-makes the launcher let it go and send it the deauthentication, so the
-link ends.
+The tests are `wifi_monitor`, `wifi_inject` and `wifi_crack` (tag `wifi`):
+over the simulated radio (`src/wifi_sim.rs`), `monitor` lists the
+launcher's three access points, an injected deauthentication of the
+associated station makes the launcher let it go and send it the
+deauthentication (so the link ends), and `capture` hears a WPA2 handshake
+the launcher puts on the air for a fake client of the myos-wpa2 network,
+which `crack` recovers the passphrase of from a wordlist.
 
 ## Firmware
 
