@@ -473,7 +473,7 @@ sh /mnt/myos-master/scripts/self-host-toolchain.sh -r /mnt/apps
   against that mlibc and those runtimes, into `target/llvm-<arch>`. A
   native build: the table generators it makes run as they are built,
   where the build machine builds them twice. 3760 compiles and links:
-  three and a half hours where the machine runs on the host's CPU (four
+  three and a half to four and a half hours where the machine runs on the host's CPU (four
   of them, CI's test machine), days under emulation;
   a run that stops goes on where it stopped.
 

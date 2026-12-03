@@ -136,7 +136,7 @@ TOOLCHAIN_MACHINE = "uefi"
 # minutes before those, on the runner's CPU. The toolchain boot builds
 # mlibc, the runtimes and the compiler: as long as a job of GitHub's may
 # be, six hours, less what comes before the boot and after it (the build
-# takes three and a half).
+# took three hours and 25 minutes on one runner and four and 26 on another).
 BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20, "toolchain": 330}
 # A boot job's own limit in minutes (ci-runtime.yml's timeout-minutes):
 # over every budget but the toolchain boot's, which has its own.
