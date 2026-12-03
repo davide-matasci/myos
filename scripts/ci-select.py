@@ -135,7 +135,8 @@ TOOLCHAIN_MACHINE = "uefi"
 # runner's CPU), then LLVM's C++ runtimes (`self_libcxx`): 22 to 27
 # minutes before those, on the runner's CPU. The toolchain boot builds
 # mlibc, the runtimes and the compiler: as long as a job of GitHub's may
-# be, six hours, less what comes before the boot and after it.
+# be, six hours, less what comes before the boot and after it (the build
+# takes three and a half).
 BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20, "toolchain": 330}
 # A boot job's own limit in minutes (ci-runtime.yml's timeout-minutes):
 # over every budget but the toolchain boot's, which has its own.

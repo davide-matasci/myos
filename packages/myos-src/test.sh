@@ -217,16 +217,22 @@ self_llvm() {
 	done
 	ln -sf llvm $sv_out/bin/clang && ln -sf llvm $sv_out/bin/ld.lld || return 1
 	cat > /tmp/self-llvm.c <<'EOT'
+#include <stddef.h>
 #include <stdio.h>
 int main(void) {
 	printf("%s on myos\n", __VERSION__);
 	return 0;
 }
 EOT
-	# In the app's view for its /lib/mlibc, the target's development tree.
-	run-myos -r $DISK_APPS llvm:/bin/sh -c "$sv_out/bin/clang -v -O2 -o /tmp/self-llvm /tmp/self-llvm.c" \
+	# In the app's view for its /lib/mlibc, the target's development tree;
+	# clang's own headers are two directories above the program in the
+	# app (/bin/custom, /lib/clang), one here. The driver names the
+	# linker by the path the disk has it at (the package's directory,
+	# which $DISK_APPS/myos-src is a link to).
+	run-myos -r $DISK_APPS llvm:/bin/sh -c "$sv_out/bin/clang -v -O2 -resource-dir $sv_out/lib/clang/22 -o /tmp/self-llvm /tmp/self-llvm.c" \
 		> /tmp/self-llvm.log 2>&1 || { cat /tmp/self-llvm.log; return 1; }
-	grep -q "\"$sv_out/bin/ld.lld\"" /tmp/self-llvm.log || { cat /tmp/self-llvm.log; echo "not linked by $sv_out/bin/ld.lld"; return 1; }
+	grep -q "/target/llvm-x86_64/bin/ld.lld\" -pie" /tmp/self-llvm.log \
+		|| { cat /tmp/self-llvm.log; echo "not linked by $sv_out/bin/ld.lld"; return 1; }
 	sv_said=$(/tmp/self-llvm)
 	rm -f /tmp/self-llvm /tmp/self-llvm.c /tmp/self-llvm.log
 	echo "$sv_said"
