@@ -20,6 +20,11 @@ get_alpine_fetch() {
 	grep -q '^jq$' $r/etc/apk/world || { echo "jq not in world"; cat $r/etc/apk/world; return 1; }
 	[ -x $r/usr/bin/jq ] && ls $r/lib/ld-musl-*.so.1 > /dev/null || { ls -R $r | head -40; return 1; }
 	[ -L $r/bin/ls ] || { echo "no busybox links"; ls -la $r/bin | head; return 1; }
+	# The root is on the release latest-stable named when it was made, not
+	# on the link (apk's repositories too): on the day the link moves, a
+	# CDN has the index of one release and the packages of the other.
+	b=$(cat $r/.get-alpine/branch) && [ "${b#v[0-9]}" != "$b" ] && grep -q "/$b/main\$" $r/etc/apk/repositories \
+		|| { echo "not on a release branch: $b"; cat $r/etc/apk/repositories; return 1; }
 	# Every root gets the CAs, for a TLS client's default trust store.
 	[ -s $r/etc/ssl/certs/ca-certificates.crt ] || { ls -R $r/etc; return 1; }
 	# Installed packages are skipped: nothing is fetched or unpacked again.

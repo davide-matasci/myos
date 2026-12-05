@@ -101,7 +101,16 @@ into `ROOT`. Binds last until reboot or `umount TARGET`.
 ### Mirror, branch and root
 
 - `ALPINE_MIRROR` overrides `https://dl-cdn.alpinelinux.org/alpine`.
-- `ALPINE_BRANCH` overrides `latest-stable`.
+- `ALPINE_BRANCH` overrides `latest-stable`. A root is not left on
+  `latest-stable`: its first run asks the mirror which release that is
+  (`latest-stable/releases/<arch>/latest-releases.yaml`, `branch: v3.25`)
+  and keeps the answer in `ROOT/.get-alpine/branch` and in the root's
+  `/etc/apk/repositories`. The link moves on a release day, and a CDN
+  then serves the index of one release with packages of the other
+  (`checksum mismatch`, the same version being built once per release);
+  a release's own branch always names the same files. The root stays on
+  its release, as an installed Alpine does: to move it, edit both files
+  and run `linux --root ROOT apk upgrade --available`.
 - The default root is `/data/alpine` when the data partition is mounted
   at `/data` (`docs/install.md`), kept across reboots and upgrades.
 - Otherwise it is `/tmp/alpine`, a tmpfs in the kernel heap: room for a

@@ -38,7 +38,8 @@
  *
  * Alpine has x86_64, aarch64 and riscv64 repositories. ALPINE_MIRROR
  * overrides https://dl-cdn.alpinelinux.org/alpine and ALPINE_BRANCH
- * latest-stable.
+ * latest-stable, which a root is not left on: its first run resolves it
+ * to the release it names then (v3.25; resolve_branch).
  *
  * The download, tar and gzip code is shared with get-myos
  * (user/get-myos/pkgtools.c). Uses fputs, not printf: newlib's printf
@@ -795,6 +796,59 @@ static int run_apk(int update, int npkgs, char **pkgs) {
     return WEXITSTATUS(status);
 }
 
+/* latest-stable is a link to the newest release's branch, and a root
+ * that followed it would take its index and its packages from two
+ * releases on the day the link moves: a CDN caches each URL on its own,
+ * and a package both releases have at one version (libssl3 3.5.10-r0) is
+ * built once for each, so the new index's checksum met the old file for
+ * hours after 3.25.0 came out. The root is given the branch the link
+ * names on its first run instead ("branch: v3.25" in the mirror's list of
+ * the release's images), kept in ROOT/.get-alpine/branch: the URLs of a
+ * release's own branch always name the same files, and a root stays on
+ * its release until its repositories are edited, as an installed Alpine
+ * does. */
+static int resolve_branch(void) {
+    char url[512], cache[PATH_MAX_GV], kept[PATH_MAX_GV], text[4097];
+    if (db_path(cache, "latest-releases.yaml") || db_path(kept, "branch")) {
+        return die("root path too long", NULL);
+    }
+    FILE *f = fopen(kept, "r");
+    int fresh = f == NULL;
+    strcpy(url, kept);
+    if (fresh) {
+        strcpy(url, mirror);
+        strcat(url, "/" DEFAULT_BRANCH "/releases/" ALPINE_ARCH "/latest-releases.yaml");
+        if (download(url, cache) != 0) {
+            return die("download failed: ", url);
+        }
+        f = fopen(cache, "r");
+    }
+    size_t n = f != NULL ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f != NULL) {
+        fclose(f);
+    }
+    unlink(cache);
+    text[n] = '\0';
+    /* The kept file is the name alone; the list has it in a line. */
+    const char *b = strstr(text, "branch: ");
+    b = b != NULL ? b + 8 : text;
+    size_t len = strspn(b, "abcdefghijklmnopqrstuvwxyz0123456789.-");
+    if (len == 0 || len >= sizeof branch || (b[len] != '\n' && b[len] != '\r')) {
+        return die("no release branch in ", url);
+    }
+    copy_field(branch, sizeof branch, b, len);
+    if (fresh) {
+        f = fopen(kept, "w");
+        if (f == NULL) {
+            return die("cannot write ", kept);
+        }
+        fputs(branch, f);
+        fputc('\n', f);
+        fclose(f);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int update = 0, native = 0, i = 1;
     pkg_prog = "get-alpine";
@@ -836,6 +890,9 @@ int main(int argc, char **argv) {
         if (under_root(path, dirs[k]) == 0) {
             mkdirs(path, 1);
         }
+    }
+    if (strcmp(branch, DEFAULT_BRANCH) == 0 && resolve_branch() != 0) {
+        return 1;
     }
     /* The DNS servers the system uses, for musl: the `dns=` lines of the
      * DHCP lease (/net/ndb), QEMU user networking's when it names none. */
