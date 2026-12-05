@@ -12,7 +12,7 @@ fetch() {
   echo "==> fetch python $PYTHON_VERSION ($PYTHON_URL)"
   mkdir -p "$ROOT/target"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$TARBALL" "$PYTHON_URL"
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$TARBALL" "$PYTHON_URL"
   else
     wget -q -O "$TARBALL" "$PYTHON_URL"
   fi

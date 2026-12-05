@@ -17,7 +17,7 @@ fetch_ca_bundle() (
   ca="$ROOT/target/cacert.pem"
   if [ ! -f "$ca" ]; then
     echo "fetch CA bundle"
-    curl -fsSL "$CACERT_URL" -o "$ca"
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$CACERT_URL" -o "$ca"
   fi
 )
 
@@ -30,7 +30,7 @@ fi
 
 if [ ! -f "$TGZ" ]; then
   echo "fetching curl $CURL_VERSION"
-  curl -fsSL -L -o "$TGZ" "https://github.com/curl/curl/releases/download/${TAG}/curl-${CURL_VERSION}.tar.gz"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$TGZ" "https://github.com/curl/curl/releases/download/${TAG}/curl-${CURL_VERSION}.tar.gz"
 fi
 
 rm -rf "$SRC"

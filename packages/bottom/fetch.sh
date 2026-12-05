@@ -18,7 +18,7 @@ fetch_crate() (
     return
   fi
   echo "==> fetch $name $version"
-  curl -fsSL -o "$file.part" "https://static.crates.io/crates/$name/$name-$version.crate"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$file.part" "https://static.crates.io/crates/$name/$name-$version.crate"
   got="$(sha256sum "$file.part" | cut -d' ' -f1)"
   if [ "$got" != "$sha" ]; then
     echo "$name-$version.crate sha256 mismatch: $got != $sha" >&2

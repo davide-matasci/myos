@@ -21,7 +21,14 @@ mkdir -p "$ROOT/target"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 echo "fetch libressl $LIBRESSL_VERSION"
-curl -fsSL "$LIBRESSL_URL" -o "$tmp/libressl.tgz"
+# The tarball from the first of LIBRESSL_URLS that answers.
+for url in $LIBRESSL_URLS; do
+  if curl -fsSL --connect-timeout 20 --retry 2 --retry-all-errors --retry-delay 2 "$url" -o "$tmp/libressl.tgz"; then
+    break
+  fi
+  echo "fetch $url failed; trying the next mirror" >&2
+  rm -f "$tmp/libressl.tgz"
+done
 echo "${LIBRESSL_SHA256}  $tmp/libressl.tgz" | sha256sum -c -
 python3 "$ROOT/scripts/untar.py" "$tmp/libressl.tgz" "$tmp/extract"
 mv "$tmp/extract/libressl-${LIBRESSL_VERSION}" "$SRC"

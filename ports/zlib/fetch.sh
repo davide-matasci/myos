@@ -20,7 +20,7 @@ mkdir -p "$ROOT/target"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 echo "fetch zlib $WANT"
-curl -fsSL "$ZLIB_URL" -o "$tmp/zlib.tgz"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$ZLIB_URL" -o "$tmp/zlib.tgz"
 if command -v sha256sum >/dev/null && [ -n "${ZLIB_SHA256:-}" ]; then
   echo "${ZLIB_SHA256}  $tmp/zlib.tgz" | sha256sum -c -
 fi
