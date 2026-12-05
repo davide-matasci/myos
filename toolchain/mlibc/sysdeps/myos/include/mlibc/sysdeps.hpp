@@ -201,6 +201,7 @@ struct MyosSysdepTags :
 	ThreadExit,
 	ThreadSetname,
 	ThreadGetname,
+	GetLoadavg,
 	Yield
 {};
 

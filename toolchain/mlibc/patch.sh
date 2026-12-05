@@ -494,3 +494,30 @@ if new not in s:
     open(path, "w").write(s.replace(old, new))
     print("patched linker.cpp: no symbols in an object without a hash table")
 PY
+
+# scanf's floating point conversions take a leading 0 off to look for a
+# hexadecimal prefix and do not count it as a digit: "0" alone (and "0x")
+# then converts nothing, and sscanf("0", "%lg") answers 0. The 0 is a
+# digit read. CMake compares numbers so: with it every `EQUAL 0` is false.
+python3 - "$SRC/options/ansi/generic/stdio.cpp" <<'PY'
+import sys
+path = sys.argv[1]
+s = open(path).read()
+old = """				if (c == '0') {
+					handler.consume();
+					c = handler.look_ahead();
+
+					if (c == 'x' || c == 'X') {
+"""
+new = """				if (c == '0') {
+					handler.consume();
+					c = handler.look_ahead();
+					++count;
+
+					if (c == 'x' || c == 'X') {
+"""
+if new not in s:
+    assert s.count(old) == 1, "stdio.cpp: scanf's leading 0 of a float not found"
+    open(path, "w").write(s.replace(old, new))
+    print("patched stdio.cpp: scanf counts a float's leading 0")
+PY

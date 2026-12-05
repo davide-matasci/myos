@@ -1,0 +1,87 @@
+diff -ruN a/Modules/Platform/myos.cmake b/Modules/Platform/myos.cmake
+--- a/Modules/Platform/myos.cmake	1970-01-01 00:00:00.000000000 +0000
++++ b/Modules/Platform/myos.cmake	2026-12-02 08:45:58.757770204 +0000
+@@ -0,0 +1,6 @@
++# myos (https://github.com/davide-matasci/myos): programs are static,
++# against mlibc and libc++, by clang for <arch>-unknown-myos.
++set(CMAKE_DL_LIBS "")
++set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)
++set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
++include(Platform/UnixPaths)
+diff -ruN a/Utilities/cmlibuv/CMakeLists.txt b/Utilities/cmlibuv/CMakeLists.txt
+--- a/Utilities/cmlibuv/CMakeLists.txt	2026-12-02 08:45:58.745617901 +0000
++++ b/Utilities/cmlibuv/CMakeLists.txt	2026-12-02 08:45:58.750850346 +0000
+@@ -198,7 +198,22 @@
+     )
+ endif()
+ 
+-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++# myos: a POSIX system with poll (CMake_MYOS, packages/cmake in myos;
++# CMAKE_SYSTEM_NAME is Linux there, for CMake's Unix logic).
++if(CMake_MYOS)
++  list(APPEND uv_headers
++    include/uv/posix.h
++    )
++  list(APPEND uv_defines _GNU_SOURCE)
++  list(APPEND uv_sources
++    src/unix/posix-hrtime.c
++    src/unix/posix-poll.c
++    src/unix/no-fsevents.c
++    src/unix/no-proctitle.c
++    )
++endif()
++
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMake_MYOS)
+   list(APPEND uv_libraries dl rt)
+   list(APPEND uv_headers
+     include/uv/linux.h
+diff -ruN a/Utilities/cmlibuv/include/uv/unix.h b/Utilities/cmlibuv/include/uv/unix.h
+--- a/Utilities/cmlibuv/include/uv/unix.h	2026-12-02 08:45:58.745986834 +0000
++++ b/Utilities/cmlibuv/include/uv/unix.h	2026-12-02 08:45:58.751337257 +0000
+@@ -74,6 +74,7 @@
+       defined(__MSYS__)   || \
+       defined(__HAIKU__)  || \
+       defined(__QNX__)    || \
++      defined(__myos__)   || \
+       defined(__GNU__)
+ # include "posix.h"
+ #endif
+diff -ruN a/Utilities/cmlibuv/src/unix/fs.c b/Utilities/cmlibuv/src/unix/fs.c
+--- a/Utilities/cmlibuv/src/unix/fs.c	2026-12-02 08:45:58.746639107 +0000
++++ b/Utilities/cmlibuv/src/unix/fs.c	2026-12-02 08:45:58.752247906 +0000
+@@ -88,6 +88,7 @@
+       defined(__MVS__)    || \
+       defined(__NetBSD__) || \
+       defined(__HAIKU__)  || \
++      defined(__myos__)   || \
+       defined(__QNX__)
+ # include <sys/statvfs.h>
+ #else
+@@ -683,6 +684,7 @@
+     defined(__MVS__)    || \
+     defined(__NetBSD__) || \
+     defined(__HAIKU__)  || \
++    defined(__myos__)   || \
+     defined(__QNX__)
+   struct statvfs buf;
+ 
+@@ -705,6 +707,7 @@
+     defined(__OpenBSD__)  || \
+     defined(__NetBSD__)   || \
+     defined(__HAIKU__)    || \
++    defined(__myos__)     || \
+     defined(__QNX__)
+   stat_fs->f_type = 0;  /* f_type is not supported. */
+ #else
+diff -ruN a/Utilities/cmlibuv/src/unix/process.c b/Utilities/cmlibuv/src/unix/process.c
+--- a/Utilities/cmlibuv/src/unix/process.c	2026-12-02 08:45:58.747250732 +0000
++++ b/Utilities/cmlibuv/src/unix/process.c	2026-12-02 08:45:58.753511507 +0000
+@@ -60,7 +60,7 @@
+ extern char **environ;
+ #endif
+ 
+-#if defined(__linux__) || defined(__GLIBC__)
++#if defined(__linux__) || defined(__GLIBC__) || defined(__myos__)
+ # include <grp.h>
+ #endif
+ 

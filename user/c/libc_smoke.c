@@ -235,6 +235,16 @@ static int check_double(void) {
     if (strtod("2.5e2", NULL) != 250.0 || atof("0.125") * 8 != 1.0) {
         return fail("strtod");
     }
+    /* scanf's: a lone 0 is a number (mlibc took its leading 0 for a
+     * prefix and converted nothing: toolchain/mlibc/patch.sh). */
+    {
+        double zero = 1, half = 0, big = 0;
+        if (sscanf("0", "%lg", &zero) != 1 || zero != 0 || sscanf("0.5 7", "%lg", &half) != 1 || half != 0.5
+            || sscanf("-2.5e2", "%lg", &big) != 1 || big != -250.0) {
+            printf("sscanf: %g %g %g\n", zero, half, big);
+            return fail("scanf of a double");
+        }
+    }
     return 0;
 }
 

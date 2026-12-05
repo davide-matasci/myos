@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""git-tree.py URL REV DIR: the tree of the commit REV of the repository at
-URL, checked out into DIR, without git.
+"""git-tree.py URL REV DIR [PATH...]: the tree of the commit REV of the
+repository at URL, checked out into DIR, without git; with PATHs, only
+those files and directories of it (a sparse checkout), less the ones
+under a PATH written !PATH.
 
 For a system whose git has no HTTP(S) (myos: packages/git/README.md), and
 all a fetch script needs of a clone: one commit's files. Git's smart HTTP,
 protocol version 2 (gitprotocol-v2, gitprotocol-http): one `fetch` of the
 commit, a history one commit deep, answered with a pack, which is read
-here (gitformat-pack) and its tree written out.
+here (gitformat-pack) and its tree written out. With PATHs the fetch asks
+for no file (`filter blob:none`, a partial clone's), and a second one for
+the files under the PATHs alone, by their names in the trees: a tenth of
+a repository such as llvm-project's is not paid for with the rest.
 
 Every object is named by the SHA-1 of what was received, the commit REV
 among them, and the tree is walked by those names: what lands in DIR is
@@ -49,8 +54,9 @@ def pkts(stream):
         yield body
 
 
-def fetch_pack(url, rev):
-    """The pack the server makes of REV, one commit deep."""
+def fetch_pack(url, rev, blobs=None):
+    """The pack the server makes of REV, one commit deep: whole, without
+    its files (blobs == []), or of the files `blobs` names alone."""
     headers = {"Git-Protocol": "version=2", "User-Agent": "git/2.0 (myos git-tree.py)"}
     req = urllib.request.Request(url + "/info/refs?service=git-upload-pack", headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -62,8 +68,17 @@ def fetch_pack(url, rev):
     body = pkt(b"command=fetch\n")
     if b"object-format=" in advert:
         body += pkt(b"object-format=sha1\n")
-    body += b"0001" + pkt(b"deepen 1\n") + pkt(b"no-progress\n")
-    body += pkt(b"want %s\n" % rev.encode()) + pkt(b"done\n") + b"0000"
+    body += b"0001" + pkt(b"no-progress\n")
+    if blobs:
+        for name in blobs:
+            body += pkt(b"want %s\n" % name.encode())
+    else:
+        body += pkt(b"deepen 1\n") + pkt(b"want %s\n" % rev.encode())
+        if blobs is not None:
+            if b"filter" not in advert:
+                raise SystemExit("git-tree: %s has no partial fetch (filter)" % url)
+            body += pkt(b"filter blob:none\n")
+    body += pkt(b"done\n") + b"0000"
     headers["Content-Type"] = "application/x-git-upload-pack-request"
     headers["Accept"] = "application/x-git-upload-pack-result"
     req = urllib.request.Request(base + "/git-upload-pack", data=body, headers=headers)
@@ -195,24 +210,55 @@ def read_pack(pack):
     return by_name
 
 
-def write_tree(objects, name, path):
+def wanted(rel, paths):
+    """Whether `rel` is to be written: 2 when a PATH is it or holds it
+    (all of it, then), 1 when it is on the way to one (a directory)."""
+    if not paths:
+        return 2
+    for p in paths:
+        if p[0] == "!" and (rel == p[1:] or rel.startswith(p[1:] + "/")):
+            return 0
+    for p in paths:
+        if rel == p or rel.startswith(p + "/"):
+            return 2
+    return 1 if any(p.startswith(rel + "/") for p in paths) else 0
+
+
+def tree_entries(objects, name):
     kind, data = objects[name]
     if kind != TREE:
         raise SystemExit("git-tree: %s is not a tree" % name)
-    os.mkdir(path)
     i = 0
     while i < len(data):
         sp = data.index(b" ", i)
         nul = data.index(b"\0", sp)
-        mode = int(data[i:sp], 8)
-        entry = data[sp + 1 : nul].decode("utf-8", "surrogateescape")
-        child = data[nul + 1 : nul + 21].hex()
+        yield int(data[i:sp], 8), data[sp + 1 : nul].decode("utf-8", "surrogateescape"), data[nul + 1 : nul + 21].hex()
         i = nul + 21
+
+
+def blobs_of(objects, name, rel, paths, out):
+    """The names of the files under the PATHs, into `out`."""
+    for mode, entry, child in tree_entries(objects, name):
+        sub = rel + "/" + entry if rel else entry
+        if not wanted(sub, paths):
+            continue
+        if mode == 0o40000:
+            blobs_of(objects, child, sub, paths, out)
+        elif mode != 0o160000 and wanted(sub, paths) == 2:
+            out.add(child)
+
+
+def write_tree(objects, name, path, rel="", paths=()):
+    os.mkdir(path)
+    for mode, entry, child in tree_entries(objects, name):
+        sub = rel + "/" + entry if rel else entry
         if "/" in entry or entry in ("", ".", "..", ".git"):
             raise SystemExit("git-tree: a tree entry named %r" % entry)
+        if not wanted(sub, paths) or (mode != 0o40000 and wanted(sub, paths) != 2):
+            continue
         dest = os.path.join(path, entry)
         if mode == 0o40000:
-            write_tree(objects, child, dest)
+            write_tree(objects, child, dest, sub, paths)
         elif mode == 0o160000:
             os.mkdir(dest)
         else:
@@ -228,14 +274,15 @@ def write_tree(objects, name, path):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4:
         raise SystemExit(__doc__.split("\n\n")[0])
     url, rev, dest = sys.argv[1].rstrip("/"), sys.argv[2].lower(), sys.argv[3]
+    paths = [("!" if p[0] == "!" else "") + p.lstrip("!").strip("/") for p in sys.argv[4:] if p]
     if len(rev) != 40 or any(c not in "0123456789abcdef" for c in rev):
         raise SystemExit("git-tree: %s is not a commit's name (40 hex digits)" % rev)
     if os.path.lexists(dest):
         raise SystemExit("git-tree: %s exists" % dest)
-    objects = read_pack(fetch_pack(url, rev))
+    objects = read_pack(fetch_pack(url, rev, [] if paths else None))
     if rev not in objects or objects[rev][0] != COMMIT:
         raise SystemExit("git-tree: the pack of %s has no commit %s" % (url, rev))
     commit = objects[rev][1]
@@ -244,7 +291,14 @@ def main():
     part = dest.rstrip("/") + ".partial"
     if os.path.lexists(part):
         raise SystemExit("git-tree: %s exists" % part)
-    write_tree(objects, commit[5:45].decode(), part)
+    root = commit[5:45].decode()
+    if paths:
+        blobs = set()
+        blobs_of(objects, root, "", paths, blobs)
+        blobs -= set(objects)
+        if blobs:
+            objects.update(read_pack(fetch_pack(url, rev, sorted(blobs))))
+    write_tree(objects, root, part, "", paths)
     with open(os.path.join(part, ".myos-rev"), "w") as f:
         f.write(rev + "\n")
     os.rename(part, dest)

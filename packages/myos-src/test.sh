@@ -157,3 +157,90 @@ self_kernel() {
 if [ "$(uname -m)" = x86_64 ]; then
 	t -t net,heavy,disk,exec,self -w 1800 self_kernel self_kernel
 fi
+
+# After it, what the compiler is made of (scripts/self-host-toolchain.sh):
+# LLVM's C++ runtimes built on myos against the mlibc self_kernel built,
+# by LLVM's CMake (the cmake app, samurai), from llvm-project fetched
+# there. A C++ program compiled against these headers and linked with
+# this libc++.a (the driver looks in -L before its own tree) throws and
+# catches.
+self_libcxx() {
+	disk_apps myos-src cmake patch || return 1
+	t0=$(date +%s)
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS libcxx >&3 2>&1 || return 1
+	echo "self_libcxx: built in $(($(date +%s) - t0)) s" >&3
+	sl_out=$SELF_SRC/target/libcxx-x86_64
+	for sl_f in lib/libc++.a lib/libunwind.a include/c++/v1/vector include/c++/v1/__config_site; do
+		[ -s $sl_out/$sl_f ] || { echo "no $sl_out/$sl_f"; return 1; }
+	done
+	cat > /tmp/self-libcxx.cc <<'EOT'
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+int main() {
+	std::map<std::string, int> m{{"a", 1}, {"b", 2}};
+	try {
+		throw std::runtime_error("built on myos");
+	} catch (const std::exception &e) {
+		std::cout << e.what() << " " << m.size() << "\n";
+	}
+}
+EOT
+	run-myos -r $DISK_APPS llvm:clang++ -O1 -nostdinc++ -isystem $sl_out/include/c++/v1 -L$sl_out/lib \
+		-Wl,-Map=/tmp/self-libcxx.map -o /tmp/self-libcxx /tmp/self-libcxx.cc || return 1
+	grep -q "$sl_out/lib/libc++.a" /tmp/self-libcxx.map || { echo "not linked with $sl_out/lib/libc++.a"; return 1; }
+	sl_said=$(/tmp/self-libcxx)
+	rm -f /tmp/self-libcxx /tmp/self-libcxx.cc /tmp/self-libcxx.map
+	echo "$sl_said"
+	[ "$sl_said" = "built on myos 2" ]
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	t -t net,heavy,disk,exec,self -w 3600 self_libcxx self_libcxx
+fi
+
+# And the compiler itself, in a boot of its own (`toolchain`: hours, on
+# the runner's CPU; a run of every test alone, docs/testing.md): mlibc,
+# the C++ runtimes, then LLVM, clang and lld built on myos by the llvm
+# app's clang (scripts/self-host-toolchain.sh). The program it makes,
+# under clang's name beside its own headers, compiles and links (it is
+# lld too, which the driver takes from where it is) a C program that
+# runs: a compiler of myos made by myos.
+self_llvm() {
+	disk_apps myos-src cmake patch || return 1
+	t0=$(date +%s)
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS >&3 2>&1 || return 1
+	echo "self_llvm: built in $(($(date +%s) - t0)) s" >&3
+	sv_out=$SELF_SRC/target/llvm-x86_64
+	for sv_f in bin/llvm lib/clang/22/include/stddef.h lib/mlibc/lib/libc.a lib/mlibc/lib/libc++.a; do
+		[ -s $sv_out/$sv_f ] || { echo "no $sv_out/$sv_f"; return 1; }
+	done
+	ln -sf llvm $sv_out/bin/clang && ln -sf llvm $sv_out/bin/ld.lld || return 1
+	cat > /tmp/self-llvm.c <<'EOT'
+#include <stddef.h>
+#include <stdio.h>
+int main(void) {
+	printf("%s on myos\n", __VERSION__);
+	return 0;
+}
+EOT
+	# In the app's view for its /lib/mlibc, the target's development tree;
+	# clang's own headers are two directories above the program in the
+	# app (/bin/custom, /lib/clang), one here. The driver names the
+	# linker by the path the disk has it at (the package's directory,
+	# which $DISK_APPS/myos-src is a link to).
+	run-myos -r $DISK_APPS llvm:/bin/sh -c "$sv_out/bin/clang -v -O2 -resource-dir $sv_out/lib/clang/22 -o /tmp/self-llvm /tmp/self-llvm.c" \
+		> /tmp/self-llvm.log 2>&1 || { cat /tmp/self-llvm.log; return 1; }
+	grep -q "/target/llvm-x86_64/bin/ld.lld\" -pie" /tmp/self-llvm.log \
+		|| { cat /tmp/self-llvm.log; echo "not linked by $sv_out/bin/ld.lld"; return 1; }
+	sv_said=$(/tmp/self-llvm)
+	rm -f /tmp/self-llvm /tmp/self-llvm.c /tmp/self-llvm.log
+	echo "$sv_said"
+	case $sv_said in
+	*"Clang 22."*" on myos") ;;
+	*) return 1 ;;
+	esac
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	t -t net,heavy,toolchain,exec,self -w 19200 self_llvm self_llvm
+fi
