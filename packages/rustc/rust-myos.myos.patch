@@ -11,8 +11,10 @@ one for them. The library and the vendored crates are changed by scripts
 - compiler/rustc_llvm: LLVM is linked with libc++, static.
 - compiler/rustc_driver_impl: no Ctrl-C handler (its crate goes through
   nix, which does not know myos).
-- Cargo.lock, src/tools/cargo/Cargo.lock: the libc crate at 0.2.189, the
-  version libc-myos.patch is for (the compiler and cargo lock older ones).
+- Cargo.lock, src/tools/cargo/Cargo.lock, src/bootstrap/Cargo.lock: the
+  libc crate at 0.2.189, the version libc-myos.patch is for (the compiler,
+  cargo and the build system lock older ones; the build system is itself
+  built for myos in a build there).
 
 MIT OR Apache-2.0 as the compiler (THIRD_PARTY_NOTICES.md).
 
@@ -231,6 +233,20 @@ MIT OR Apache-2.0 as the compiler (THIRD_PARTY_NOTICES.md).
 +        options: base,
 +    }
 +}
+--- a/src/bootstrap/Cargo.lock
++++ b/src/bootstrap/Cargo.lock
+@@ -373,9 +373,9 @@
+ 
+ [[package]]
+ name = "libc"
+-version = "0.2.186"
++version = "0.2.189"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
++checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+ 
+ [[package]]
+ name = "libredox"
 --- a/src/bootstrap/src/core/sanity.rs
 +++ b/src/bootstrap/src/core/sanity.rs
 @@ -34,6 +34,9 @@
