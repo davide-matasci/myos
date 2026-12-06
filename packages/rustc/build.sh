@@ -162,6 +162,11 @@ for a in "\$@"; do
       # \$ORIGIN in a RUNPATH needs no flag, and mlibc's ld.so says so of
       # one it does not know at every start.
       continue ;;
+    -Wl,--compress-debug-sections=*)
+      # The build asks for zlib-compressed debug sections: the llvm
+      # app's lld has no zlib, and the result is stripped (no debug
+      # sections at all).
+      continue ;;
     -Wl,*)
       IFS=,
       set -f
@@ -283,7 +288,8 @@ EOF
       "$py" x.py build --config "$BUILD/bootstrap-$arch.toml" --stage "$stage" \
       compiler/rustc $(myos_self_host || echo src/tools/cargo) --host "$triple" --target "$triple"
   ) >"$BUILD/build-$arch.log" 2>&1 \
-    || { grep -n "^error" -A12 "$BUILD/build-$arch.log" | head -80 >&2 || true; tail -20 "$BUILD/build-$arch.log" >&2; exit 1; }
+    || { # (myos's grep, sbase's, has no -A: the log's end alone there.)
+      myos_self_host || grep -n "^error" -A12 "$BUILD/build-$arch.log" | head -80 >&2 || true; tail -20 "$BUILD/build-$arch.log" >&2; exit 1; }
   # core, alloc and compiler_builtins for the arch's bare-metal targets,
   # by the same stage 1 compiler: what the kernel, its modules and the
   # no_std programs are built for (as `rustup target add` gives a host).
@@ -295,7 +301,7 @@ EOF
       "$py" x.py build --config "$BUILD/bootstrap-$arch.toml" --stage 1 library \
       --target "$triple$(for bare in $(bare_targets "$arch"); do printf ',%s' "$bare"; done)"
   ) >"$BUILD/build-bare-$arch.log" 2>&1 \
-    || { grep -n "^error" -A12 "$BUILD/build-bare-$arch.log" | head -80 >&2 || true; tail -20 "$BUILD/build-bare-$arch.log" >&2; exit 1; }
+    || { myos_self_host || grep -n "^error" -A12 "$BUILD/build-bare-$arch.log" | head -80 >&2 || true; tail -20 "$BUILD/build-bare-$arch.log" >&2; exit 1; }
   stage2="$BUILD/$triple/stage$stage"
   std="$BUILD/$host/stage1/lib/rustlib/$triple/lib"
   tools="$BUILD/$host/stage2-tools/$triple/release"
