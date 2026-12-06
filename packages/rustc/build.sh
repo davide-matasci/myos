@@ -254,6 +254,9 @@ incremental = false
 deny-warnings = false
 lld = false
 llvm-tools = false
+# No test is run: without this the build asks for the FileCheck of an
+# LLVM it is given (llvm-config's), which the llvm package does not keep.
+codegen-tests = false
 
 [target.$triple]
 cc = "$tc/cc"
