@@ -37,6 +37,14 @@ pub fn by_name(name: &str) -> Option<LoadedModule> {
     MODULES.lock().iter().copied().find(|m| m.name == name)
 }
 
+/// The module whose image holds `addr`, and how far into it: for a report
+/// made where the table's lock cannot be waited for (the stuck-CPU
+/// report, `task::lockup`), so `None` too when the lock is taken.
+pub fn containing_try(addr: usize) -> Option<(&'static str, usize)> {
+    let modules = MODULES.try_lock()?;
+    modules.iter().find(|m| (m.base..m.base + m.size).contains(&addr)).map(|m| (m.name, addr - m.base))
+}
+
 /// Every loaded module, in load order.
 pub fn all() -> Vec<LoadedModule> {
     MODULES.lock().clone()

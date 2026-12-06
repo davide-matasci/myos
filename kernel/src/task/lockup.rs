@@ -32,6 +32,14 @@
 //! [ WARN ] cpu 3 at 0xffffffff8012a3f0 in the kernel, called from 0xffffffff80131c22 0xffffffff800f0a17
 //! ```
 //!
+//! An address in a module's image, which is in the heap, comes with the
+//! module's name and the offset into it (`llvm-objdump -d` the module's
+//! ELF, `target/<name>-<target>`):
+//!
+//! ```text
+//! [ WARN ] cpu 1 at 0xffff80000082fbad in the kernel (module ext2+0x1fbad), called from 0xffffffff8001e0ff
+//! ```
+//!
 //! The report is made in the timer interrupt, so it allocates nothing and
 //! takes no lock it could wait on: the stuck CPU may hold any of them, the
 //! console module's screen included (`console::status_warn_now` tries the
@@ -146,7 +154,12 @@ fn sample(cpu: usize) -> Option<Line> {
         let _ = write!(line, "cpu {cpu} at {pc:#x} in user mode");
         return Some(line);
     }
-    let _ = write!(line, "cpu {cpu} at {pc:#x} in the kernel, called from");
+    let _ = write!(line, "cpu {cpu} at {pc:#x} in the kernel");
+    // A module's code is in the heap, where no address says whose it is.
+    if let Some((name, at)) = crate::modules::registry::containing_try(pc as usize) {
+        let _ = write!(line, " (module {name}+{at:#x})");
+    }
+    let _ = write!(line, ", called from");
     for c in &SAMPLE_CALL[cpu] {
         let c = c.load(Ordering::Relaxed);
         if c != 0 {

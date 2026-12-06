@@ -451,6 +451,44 @@ the boot disk itself (the ESP, Limine), nor the tests module. `linux-compat/self
 the same kernel, through Alpine's toolchain under the Linux layer
 (`docs/linux-compat.md`).
 
+### Building the compiler on myos
+
+What the compiler itself is made of is built on myos too, a piece at a
+time (`scripts/self-host-toolchain.sh`; it builds against the mlibc
+`self-host.sh` left in `target/mlibc-<arch>`, or builds it first):
+
+```sh
+get-myos -r /mnt/apps llvm cmake meson python patch
+sh /mnt/myos-master/scripts/self-host-toolchain.sh -r /mnt/apps
+```
+
+- **LLVM's C++ runtimes** (libc++, libc++abi, libunwind:
+  `toolchain/libcxx/build.sh`, the script of the build machine), by
+  LLVM's CMake with the `cmake` app (`packages/cmake`) and samurai, into
+  `target/libcxx-<arch>`: what every C++ program of myos links, clang
+  and lld among them. Twenty minutes under emulation.
+- **LLVM, clang and lld** (`packages/llvm/build.sh`, the script of the
+  build machine: one program, the llvm app's, with clang's headers and
+  the target's development tree beside it), by the llvm app's clang
+  against that mlibc and those runtimes, into `target/llvm-<arch>`. A
+  native build: the table generators it makes run as they are built,
+  where the build machine builds them twice. 3760 compiles and links:
+  three and a half to four and a half hours where the machine runs on the host's CPU (four
+  of them, CI's test machine), days under emulation;
+  a run that stops goes on where it stopped.
+
+The sources are llvm-project's at its pin, only the directories the
+build reads, fetched there (`scripts/fetch-rev.sh` with paths: a fetch
+of the commit's trees without its files, then of those files alone),
+over the network: the myos-src package does not carry them. The
+`self_libcxx` test builds the runtimes and links a C++ program with the
+result; `self_llvm`, in CI's toolchain boot (`docs/testing.md`), builds
+the compiler and compiles a program with it. On x86_64: issue #827 for
+aarch64 and riscv64.
+
+Not yet built on myos: the Rust compiler (`packages/rustc`), which is
+cross-built.
+
 ## C userspace (newlib and libgloss)
 
 C programs link against newlib with myos's libgloss

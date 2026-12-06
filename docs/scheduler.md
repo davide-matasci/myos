@@ -39,6 +39,11 @@ backtrace. `addr2line -e` on the build's kernel names the functions:
 [ WARN ] cpu 3 at 0xffffffff8012a3f0 in the kernel, called from 0xffffffff80131c22 0xffffffff800f0a17
 ```
 
+An address in a loaded module (its image is in the kernel heap) comes
+with the module's name and the offset into it, `(module ext2+0x1fbad)`
+after the address: `llvm-objdump -d target/<name>-<target>` is where to
+look.
+
 aarch64 and riscv64 have no such interrupt here, so their report names
 the task alone.
 
