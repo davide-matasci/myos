@@ -2349,12 +2349,18 @@ myos_rustc_version_hash() (
 
 # Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
 # arches MYOS_RUSTC_ARCHES lists (all by default).
+if myos_self_host; then
+  MYOS_RUSTC_ARCHES="$(uname -m)"
+fi
+MYOS_RUSTC_ARCHES="${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}"
 myos_rustc_is_current() (
-  h="$(myos_rustc_version_hash)"
-  for arch in ${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}; do
+  h="$(myos_self_host || myos_rustc_version_hash)"
+  for arch in $MYOS_RUSTC_ARCHES; do
     stamp="$MYOS_ROOT/target/.myos-rustc-${arch}-version"
-    [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ] || return 1
-    [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] && [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1
+    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
+    [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] || return 1
+    # No cargo from a build on myos yet (packages/rustc/build.sh).
+    myos_self_host || [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1
   done
 )
 

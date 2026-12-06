@@ -30,6 +30,19 @@
 # llvm-config for the build machine. cargo's TLS is the mlibc build of
 # LibreSSL; curl, libgit2, libssh2 and zlib are the copies their crates
 # carry.
+#
+# On myos (scripts/self-host-toolchain.sh): the compiler for the arch it
+# runs on, built by the rustc app, which is this nightly and stands in
+# for the beta (stage 0: the build system sees the same version and
+# builds as a distribution does from its own last release), against the
+# LLVM libraries there (MYOS_LLVM_DEV: the ones packages/llvm/build.sh
+# made there, or the llvm-dev app's):
+#
+#   stage 1   the compiler for myos, from this source, by the rustc app
+#   std       for <arch>-unknown-myos-mlibc and the bare-metal targets,
+#             by stage 1
+#
+# No cargo yet.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -46,15 +59,20 @@ if myos_rustc_is_current; then
 fi
 
 "$HERE/fetch.sh"
-"$ROOT/toolchain/mlibc/build.sh"
-"$ROOT/toolchain/libcxx/build.sh"
-"$ROOT/ports/libressl/build.sh"
-MYOS_LLVM_ARCHES="${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}" "$ROOT/packages/llvm/build.sh"
-myos_ensure_llvm_bin
+if myos_self_host; then
+  # The system's C library and LLVM: the llvm app's.
+  "$ROOT/toolchain/newlib/tool-wrappers.sh"
+else
+  "$ROOT/toolchain/mlibc/build.sh"
+  "$ROOT/toolchain/libcxx/build.sh"
+  "$ROOT/ports/libressl/build.sh"
+  MYOS_LLVM_ARCHES="$MYOS_RUSTC_ARCHES" "$ROOT/packages/llvm/build.sh"
+  myos_ensure_llvm_bin
+fi
 # The binutils: newlib's tool wrappers, <triple>-ar and -strip, over
 # LLVM's (as packages/llvm).
 export PATH="$ROOT/target/newlib-bin:$PATH"
-for tool in python3 patch curl; do
+for tool in patch curl; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "error: $tool not found (README.md)" >&2
     exit 1
@@ -65,14 +83,21 @@ T="$ROOT/target"
 SRC="$T/rustc-src"
 BUILD="$T/rustc-build"
 STD="$ROOT/toolchain/std"
-# The pinned nightly's lld, for the links of myos programs on the build
-# machine (the std port's linker too, targets/*.json).
-RUST_LLD="$(dirname "$(rustc "+$MYOS_NIGHTLY" --print target-libdir)")/bin/rust-lld"
-[ -x "$RUST_LLD" ] || { echo "error: no rust-lld in the $MYOS_NIGHTLY toolchain" >&2; exit 1; }
+if myos_self_host; then
+  # The rustc app's linker: lld with the system's mlibc (files/rust-lld).
+  RUST_LLD="$(rustc --print target-libdir)/../bin/rust-lld"
+  [ -x "$RUST_LLD" ] || { echo "error: no rust-lld beside the rustc app's std" >&2; exit 1; }
+else
+  # The pinned nightly's lld, for the links of myos programs on the build
+  # machine (the std port's linker too, targets/*.json).
+  RUST_LLD="$(dirname "$(rustc "+$MYOS_NIGHTLY" --print target-libdir)")/bin/rust-lld"
+  [ -x "$RUST_LLD" ] || { echo "error: no rust-lld in the $MYOS_NIGHTLY toolchain" >&2; exit 1; }
+fi
 
 # myos in the source, on the pristine tree: once per set of patches, so
 # that a second run does not touch the sources (and rebuild everything).
-prep="$({ cat "$HERE/rust-myos.myos.patch" "$HERE/port-crates.py"; myos_sysroot_version_hash; } | sha256sum | cut -d' ' -f1)"
+# (On myos the std's wiring is the tree's own, with no hash of it.)
+prep="$({ cat "$HERE/rust-myos.myos.patch" "$HERE/port-crates.py"; myos_self_host || myos_sysroot_version_hash; } | sha256sum | cut -d' ' -f1)"
 if [ "$(cat "$SRC/.myos-patched" 2>/dev/null)" != "$prep" ]; then
   if [ -e "$SRC/.myos-patched" ]; then
     rm -f "$SRC/.myos-fetched"
@@ -89,7 +114,8 @@ fi
 
 # write_toolchain ARCH DIR: the cross tools of one arch.
 write_toolchain() (
-  arch="$1" tc="$2"
+  arch="$1" tc="$2" self=
+  ! myos_self_host || self=1
   mkdir -p "$tc"
   myos_write_cross_cc "$arch" "$tc/cc.real"
   myos_write_cross_cxx "$arch" "$tc/c++.real"
@@ -146,7 +172,10 @@ for a in "\$@"; do
   esac
 done
 shift "\$n"
-if [ "\$shared" = 1 ]; then
+if [ -n "$self" ]; then
+  # On myos: the rustc app's own link, which knows all of that.
+  exec "$RUST_LLD" "\$@"
+elif [ "\$shared" = 1 ]; then
   exec "$RUST_LLD" -flavor gnu "\$@" --hash-style=gnu -L"\$mlibc/shared" -L"\$mlibc/lib" -L"\$cxx/lib"
 elif [ "\$dynamic" = 1 ]; then
   exec "$RUST_LLD" -flavor gnu "\$@" "\$mlibc/lib/crt0.o" --dynamic-linker=/lib/ld.so --export-dynamic \\
@@ -173,7 +202,16 @@ bare_targets() {
 
 build_arch() (
   arch="$1" triple="$1-unknown-myos-mlibc" out="$T/rustc-$1" tc="$T/rustc-tc-$1" llvm="$T/llvm-$1/dev"
-  host="$(rustc "+$MYOS_NIGHTLY" -vV | sed -n 's/^host: //p')"
+  if myos_self_host; then
+    # The compiler built is the one of the machine that builds it, by the
+    # rustc app (stage 0), against the LLVM libraries there.
+    host="$triple" stage=1 stage0="rustc = \"$(command -v rustc)\"
+cargo = \"$(command -v cargo)\""
+    [ -d "$llvm" ] || llvm="${MYOS_LLVM_DEV:-/lib/llvm-dev}"
+    [ -f "$llvm/bin/llvm-config" ] || { echo "error: no LLVM libraries in $llvm (the llvm-dev app)" >&2; exit 1; }
+  else
+    host="$(rustc "+$MYOS_NIGHTLY" -vV | sed -n 's/^host: //p')" stage=2 stage0=
+  fi
   write_toolchain "$arch" "$tc"
 
   mkdir -p "$BUILD"
@@ -183,6 +221,7 @@ change-id = "ignore"
 
 [build]
 build = "$host"
+$stage0
 build-dir = "$BUILD"
 # Everything from the tarball's vendor/: no network but for stage 0 and
 # the build machine's LLVM.
@@ -197,8 +236,8 @@ optimized-compiler-builtins = false
 
 [llvm]
 # For the build machine's compiler (stage 1): the LLVM Rust's CI built for
-# this commit.
-download-ci-llvm = true
+# this commit. On myos the only compiler is the target's, with its LLVM.
+download-ci-llvm = $([ "$host" = "$triple" ] && echo false || echo true)
 
 [rust]
 channel = "nightly"
@@ -223,6 +262,8 @@ EOF
   for bare in $(bare_targets "$arch"); do
     printf '\n[target.%s]\ncc = "%s"\n' "$bare" "$(command -v clang)" >>"$BUILD/bootstrap-$arch.toml"
   done
+  # python3 by the name the system has it under.
+  py="$(command -v python3 || command -v python)"
   echo "==> rustc ($triple)"
   # cargo's TLS: the mlibc build of LibreSSL (openssl-sys reads
   # <TRIPLE>_OPENSSL_DIR). Not the std port's own cargo settings.
@@ -231,8 +272,8 @@ EOF
     cd "$SRC"
     env -u RUSTC -u RUSTFLAGS -u MYOS_SYSROOT -u RUSTC_BOOTSTRAP \
       "${var}_OPENSSL_DIR=$T/libressl-mlibc-$arch" "${var}_OPENSSL_STATIC=1" \
-      python3 x.py build --config "$BUILD/bootstrap-$arch.toml" --stage 2 \
-      compiler/rustc src/tools/cargo --host "$triple" --target "$triple"
+      "$py" x.py build --config "$BUILD/bootstrap-$arch.toml" --stage "$stage" \
+      compiler/rustc $(myos_self_host || echo src/tools/cargo) --host "$triple" --target "$triple"
   ) >"$BUILD/build-$arch.log" 2>&1 \
     || { grep -n "^error" -A12 "$BUILD/build-$arch.log" | head -80 >&2 || true; tail -20 "$BUILD/build-$arch.log" >&2; exit 1; }
   # core, alloc and compiler_builtins for the arch's bare-metal targets,
@@ -243,18 +284,19 @@ EOF
   (
     cd "$SRC"
     env -u RUSTC -u RUSTFLAGS -u MYOS_SYSROOT -u RUSTC_BOOTSTRAP \
-      python3 x.py build --config "$BUILD/bootstrap-$arch.toml" --stage 1 library \
+      "$py" x.py build --config "$BUILD/bootstrap-$arch.toml" --stage 1 library \
       --target "$triple$(for bare in $(bare_targets "$arch"); do printf ',%s' "$bare"; done)"
   ) >"$BUILD/build-bare-$arch.log" 2>&1 \
     || { grep -n "^error" -A12 "$BUILD/build-bare-$arch.log" | head -80 >&2 || true; tail -20 "$BUILD/build-bare-$arch.log" >&2; exit 1; }
-  stage2="$BUILD/$triple/stage2"
+  stage2="$BUILD/$triple/stage$stage"
   std="$BUILD/$host/stage1/lib/rustlib/$triple/lib"
   tools="$BUILD/$host/stage2-tools/$triple/release"
   rm -rf "$out"
   mkdir -p "$out/bin" "$out/lib/rustlib/$triple/lib" "$out/lib/rustlib/$triple/bin"
-  cp "$stage2/bin/rustc" "$tools/cargo" "$out/bin/"
+  cp "$stage2/bin/rustc" "$out/bin/"
+  myos_self_host || cp "$tools/cargo" "$out/bin/"
   cp "$stage2"/lib/librustc_driver-*.so "$out/lib/"
-  "${arch}-unknown-myos-strip" -s "$out/bin/rustc" "$out/bin/cargo" "$out"/lib/librustc_driver-*.so
+  "${arch}-unknown-myos-strip" -s "$out"/bin/* "$out"/lib/librustc_driver-*.so
   # The std: each crate's rlib and the metadata beside it (the rlib holds
   # a stub). Not the shared libstd (a program links std's rlibs), nor the
   # metadata of the compiler's own crates, which is in the same directory.
@@ -275,11 +317,11 @@ EOF
 
 # The arches MYOS_RUSTC_ARCHES lists, a stamp each: CI builds one per job
 # (PORT_ARCH_JOBS).
-hash="$(myos_rustc_version_hash)"
-for arch in ${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}; do
+hash="$(myos_self_host || myos_rustc_version_hash)"
+for arch in $MYOS_RUSTC_ARCHES; do
   if MYOS_RUSTC_ARCHES="$arch" myos_rustc_is_current; then
     continue
   fi
   build_arch "$arch"
-  printf '%s\n' "$hash" >"$T/.myos-rustc-$arch-version"
+  myos_self_host || printf '%s\n' "$hash" >"$T/.myos-rustc-$arch-version"
 done
