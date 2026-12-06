@@ -205,8 +205,13 @@ build_arch() (
   if myos_self_host; then
     # The compiler built is the one of the machine that builds it, by the
     # rustc app (stage 0), against the LLVM libraries there.
+    # local-rebuild: stage 0 is this source's own compiler, not the beta
+    # before it. rustfmt: there is none for myos, and only `x fmt` and the
+    # tests run one; a path keeps the build system from fetching it.
     host="$triple" stage=1 stage0="rustc = \"$(command -v rustc)\"
-cargo = \"$(command -v cargo)\""
+cargo = \"$(command -v cargo)\"
+rustfmt = \"$(dirname "$(command -v rustc)")/rustfmt\"
+local-rebuild = true"
     [ -d "$llvm" ] || llvm="${MYOS_LLVM_DEV:-/lib/llvm-dev}"
     [ -f "$llvm/bin/llvm-config" ] || { echo "error: no LLVM libraries in $llvm (the llvm-dev app)" >&2; exit 1; }
   else
