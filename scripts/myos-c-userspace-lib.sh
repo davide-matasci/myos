@@ -435,6 +435,7 @@ MYOS_DMENU_VERSION="$MYOS_ROOT/target/.myos-dmenu-version"
 MYOS_X11_XFT_VERSION="$MYOS_ROOT/target/.myos-x11-xft-version"
 MYOS_X11_APPS_VERSION="$MYOS_ROOT/target/.myos-x11-apps-version"
 MYOS_X11_DEV_VERSION="$MYOS_ROOT/target/.myos-x11-dev-version"
+MYOS_LLVM_DEV_VERSION="$MYOS_ROOT/target/.myos-llvm-dev-version"
 MYOS_X11_FONTS_VERSION="$MYOS_ROOT/target/.myos-x11-fonts-version"
 MYOS_MYOS_SRC_VERSION="$MYOS_ROOT/target/.myos-myos-src-version"
 MYOS_ZLIB_VERSION="$MYOS_ROOT/target/.myos-zlib-version"
@@ -1748,6 +1749,28 @@ myos_x11_dev_is_current() (
     || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/x11-dev-${arch}/lib/x11/lib/libX11.a" ] || return 1
+  done
+)
+
+# The llvm port's development tree as a package: nothing but that port's
+# outputs and the staging script.
+myos_llvm_dev_version_hash() (
+  h="$(
+    {
+      myos_dep_hash llvm
+      find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+    } | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+myos_llvm_dev_is_current() (
+  [ -f "$MYOS_LLVM_DEV_VERSION" ] \
+    && [ "$(cat "$MYOS_LLVM_DEV_VERSION")" = "$(myos_llvm_dev_version_hash)" ] \
+    || return 1
+  for arch in x86_64 aarch64 riscv64; do
+    [ -f "$MYOS_ROOT/target/llvm-dev-${arch}/llvm-config" ] || return 1
   done
 )
 
