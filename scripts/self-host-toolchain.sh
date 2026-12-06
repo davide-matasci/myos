@@ -1,5 +1,5 @@
 #!/bin/sh
-# self-host-toolchain.sh [-r APPS] [libcxx|llvm]
+# self-host-toolchain.sh [-r APPS] [libcxx|llvm|rustc]
 #
 # Build on myos what myos's own compiler is made of, with myos's own
 # compiler, for the arch it runs on (docs/userspace.md "Building the
@@ -21,36 +21,51 @@
 # the machine runs on the host's CPU, days under emulation; a run that
 # stops goes on where it stopped.
 #
-# `libcxx` stops after the C++ runtimes; `llvm`, and no word, goes on to
-# the compiler.
+# Then the Rust compiler (packages/rustc/build.sh: the compiler and the
+# std of <arch>-unknown-myos-mlibc, with core and alloc for the arch's
+# bare-metal targets), from the source of the pinned nightly, by the
+# rustc app, which is that nightly: target/rustc-<arch>. Against the
+# LLVM libraries the step before left (target/llvm-<arch>/dev), or the
+# llvm-dev app's when it did not run. No cargo yet.
+#
+# `libcxx` stops after the C++ runtimes and `llvm` after LLVM, clang and
+# lld; `rustc` builds the runtimes and the Rust compiler, without LLVM
+# (the llvm-dev app in its place); no word builds everything.
 #
 # The sources are fetched here (llvm-project at its pin, the directories
 # the build reads: scripts/fetch-rev.sh), over the network, in a plain
 # checkout and in the myos-src package's tree alike: the package does not
-# carry them.
+# carry them. The Rust compiler's is the nightly's source tarball
+# (packages/rustc/fetch.sh).
 #
-#     get-myos -r /mnt/apps llvm cmake meson python patch
+#     get-myos -r /mnt/apps llvm cmake meson python patch rustc
 #     sh /mnt/myos-master/scripts/self-host-toolchain.sh -r /mnt/apps
 set -euo pipefail
 
 apps=
 if [ "${1-}" = -r ]; then
-	[ $# -ge 2 ] || { echo "usage: self-host-toolchain.sh [-r APPS] [libcxx|llvm]" >&2; exit 2; }
+	[ $# -ge 2 ] || { echo "usage: self-host-toolchain.sh [-r APPS] [libcxx|llvm|rustc]" >&2; exit 2; }
 	apps=$2
 	shift 2
 fi
-upto=${1-llvm}
+upto=${1-all}
 case $upto in
-libcxx | llvm) ;;
-*) echo "usage: self-host-toolchain.sh [-r APPS] [libcxx|llvm]" >&2; exit 2 ;;
+libcxx | llvm | rustc | all) ;;
+*) echo "usage: self-host-toolchain.sh [-r APPS] [libcxx|llvm|rustc]" >&2; exit 2 ;;
 esac
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 
 # The rest runs in the view of the apps (run-myos): clang and lld, cmake
 # and its ninja, meson (mlibc's), python (LLVM's CMake asks for it) and
-# patch.
+# patch; for the Rust compiler, the rustc app and, without an LLVM built
+# here, llvm-dev.
 if [ -z "${MYOS_SELF_HOST-}" ]; then
-	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} llvm,cmake,samurai,meson,python,patch:/bin/sh \
+	view=llvm,cmake,samurai,meson,python,patch
+	case $upto in
+	rustc) view=$view,rustc,llvm-dev ;;
+	all) view=$view,rustc ;;
+	esac
+	MYOS_SELF_HOST=1 exec run-myos ${apps:+-r "$apps"} "$view:/bin/sh" \
 		"$SRC/scripts/self-host-toolchain.sh" "$upto"
 fi
 
@@ -64,7 +79,7 @@ export SSL_CERT_FILE="${SSL_CERT_FILE:-/lib/cacert.pem}"
 t0=$(date +%s)
 (
 	while sleep 60; do
-		echo "self-host-toolchain: $(($(date +%s) - t0)) s, $(find "target/libcxx-build-$arch" -name '*.o' 2> /dev/null | grep -c .) objects of the C++ runtimes, $(find "target/llvm-build-$arch" -name '*.o' 2> /dev/null | grep -c .) of LLVM"
+		echo "self-host-toolchain: $(($(date +%s) - t0)) s, $(find "target/libcxx-build-$arch" -name '*.o' 2> /dev/null | grep -c .) objects of the C++ runtimes, $(find "target/llvm-build-$arch" -name '*.o' 2> /dev/null | grep -c .) of LLVM, $(find target/rustc-build -name '*.rmeta' 2> /dev/null | grep -c .) crates of the Rust compiler"
 	done
 ) &
 beat=$!
@@ -82,10 +97,19 @@ t1=$(date +%s)
 sh toolchain/libcxx/build.sh > target/libcxx-build.log 2>&1 \
 	|| { tail -n 40 target/libcxx-build.log >&2; exit 1; }
 echo "self-host-toolchain: the C++ runtimes built in $(($(date +%s) - t1)) s: $SRC/target/libcxx-$arch"
-[ "$upto" = llvm ] || exit 0
+[ "$upto" != libcxx ] || exit 0
 
-echo "self-host-toolchain: building LLVM, clang and lld for $arch"
+if [ "$upto" != rustc ]; then
+	echo "self-host-toolchain: building LLVM, clang and lld for $arch"
+	t1=$(date +%s)
+	sh packages/llvm/build.sh > target/llvm-build.log 2>&1 \
+		|| { tail -n 40 target/llvm-build.log >&2; exit 1; }
+	echo "self-host-toolchain: the compiler built in $(($(date +%s) - t1)) s: $SRC/target/llvm-$arch/bin/llvm"
+fi
+[ "$upto" != llvm ] || exit 0
+
+echo "self-host-toolchain: building the Rust compiler for $arch"
 t1=$(date +%s)
-sh packages/llvm/build.sh > target/llvm-build.log 2>&1 \
-	|| { tail -n 40 target/llvm-build.log >&2; exit 1; }
-echo "self-host-toolchain: the compiler built in $(($(date +%s) - t1)) s: $SRC/target/llvm-$arch/bin/llvm"
+sh packages/rustc/build.sh > target/rustc-build.log 2>&1 \
+	|| { tail -n 40 target/rustc-build.log >&2; exit 1; }
+echo "self-host-toolchain: the Rust compiler built in $(($(date +%s) - t1)) s: $SRC/target/rustc-$arch/bin/rustc"

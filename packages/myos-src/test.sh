@@ -209,7 +209,7 @@ fi
 self_llvm() {
 	disk_apps myos-src cmake patch || return 1
 	t0=$(date +%s)
-	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS >&3 2>&1 || return 1
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS llvm >&3 2>&1 || return 1
 	echo "self_llvm: built in $(($(date +%s) - t0)) s" >&3
 	sv_out=$SELF_SRC/target/llvm-x86_64
 	for sv_f in bin/llvm lib/clang/22/include/stddef.h lib/mlibc/lib/libc.a lib/mlibc/lib/libc++.a; do
