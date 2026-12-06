@@ -458,9 +458,14 @@ time (`scripts/self-host-toolchain.sh`; it builds against the mlibc
 `self-host.sh` left in `target/mlibc-<arch>`, or builds it first):
 
 ```sh
-get-myos -r /mnt/apps llvm cmake meson python patch
+get-myos -r /mnt/apps llvm cmake meson python patch rustc
 sh /mnt/myos-master/scripts/self-host-toolchain.sh -r /mnt/apps
 ```
+
+A word after the options stops it early or leaves a piece out: `libcxx`
+(the runtimes alone), `llvm` (the runtimes and the compiler) or `rustc`
+(the runtimes and the Rust compiler, against the `llvm-dev` app's LLVM
+libraries in place of an LLVM built there).
 
 - **LLVM's C++ runtimes** (libc++, libc++abi, libunwind:
   `toolchain/libcxx/build.sh`, the script of the build machine), by
@@ -476,18 +481,34 @@ sh /mnt/myos-master/scripts/self-host-toolchain.sh -r /mnt/apps
   three and a half to four and a half hours where the machine runs on the host's CPU (four
   of them, CI's test machine), days under emulation;
   a run that stops goes on where it stopped.
+- **The Rust compiler** (`packages/rustc/build.sh`, the script of the
+  build machine), from the pinned nightly's source, into
+  `target/rustc-<arch>`: the compiler, the std of
+  `<arch>-unknown-myos-mlibc` and core and alloc for the arch's
+  bare-metal targets. The rustc app is that nightly, so it stands in for
+  the beta compiler Rust's build system starts from (its stage 0: a
+  local rebuild, as a distribution builds a release with the one
+  before), and the one build of the compiler it makes is the result,
+  where the build machine builds two (one for itself, which builds the
+  one for myos). It links the LLVM libraries the step before left in
+  `target/llvm-<arch>/dev`, or the ones of the `llvm-dev` package
+  (`packages/llvm-dev`: the same libraries and headers as CI built
+  them, with their `llvm-config`). cargo is not built there yet (issue
+  #829): the result is used with the rustc app's.
 
 The sources are llvm-project's at its pin, only the directories the
 build reads, fetched there (`scripts/fetch-rev.sh` with paths: a fetch
 of the commit's trees without its files, then of those files alone),
-over the network: the myos-src package does not carry them. The
+over the network: the myos-src package does not carry them. The Rust
+compiler's is the nightly's source tarball (`packages/rustc/fetch.sh`:
+the `.tar.gz`, which myos's Python unpacks, without the tests, the
+documentation and the copy of LLVM the build does not read). The
 `self_libcxx` test builds the runtimes and links a C++ program with the
 result; `self_llvm`, in CI's toolchain boot (`docs/testing.md`), builds
-the compiler and compiles a program with it. On x86_64: issue #827 for
+the compiler and compiles a program with it; `self_rustc`, in a boot of
+its own beside it, builds the Rust compiler against the `llvm-dev`
+package and compiles a program with it. On x86_64: issue #827 for
 aarch64 and riscv64.
-
-Not yet built on myos: the Rust compiler (`packages/rustc`), which is
-cross-built.
 
 ## C userspace (newlib and libgloss)
 

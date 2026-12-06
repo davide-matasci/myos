@@ -26,7 +26,7 @@
 # bare-metal targets), from the source of the pinned nightly, by the
 # rustc app, which is that nightly: target/rustc-<arch>. Against the
 # LLVM libraries the step before left (target/llvm-<arch>/dev), or the
-# llvm-dev app's when it did not run. No cargo yet.
+# llvm-dev app's when it did not run. No cargo yet (issue #829).
 #
 # `libcxx` stops after the C++ runtimes and `llvm` after LLVM, clang and
 # lld; `rustc` builds the runtimes and the Rust compiler, without LLVM

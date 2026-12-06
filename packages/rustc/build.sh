@@ -42,7 +42,7 @@
 #   std       for <arch>-unknown-myos-mlibc and the bare-metal targets,
 #             by stage 1
 #
-# No cargo yet.
+# No cargo yet (issue #829).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"

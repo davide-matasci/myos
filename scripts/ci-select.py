@@ -111,17 +111,20 @@ RPI3_ARGS = (
 # packages' and get-myos's tests on it and the `install` tests of the
 # boot disk, which build on the install too; `toolchain` is the compiler
 # built on myos (`self_llvm`, packages/myos-src: LLVM, clang and lld,
-# hours on the runner's CPU), in a run of everything alone, on uefi alone
-# (TOOLCHAIN_MACHINE). A test tagged with two
+# hours on the runner's CPU) and `toolchain-rust` the Rust compiler
+# (`self_rustc`), each in a run of everything alone, on uefi alone
+# (TOOLCHAIN_GROUPS, TOOLCHAIN_MACHINE). A test tagged with two
 # groups' tags is the first group's; what is tagged none of them is the
 # light boot's (a `heavy` test there, the heavy smoke, stays with the
 # rest).
 HEAVY_GROUPS = {
-    "toolchain": ("toolchain",),
+    "toolchain": ("toolchain",), "toolchain-rust": ("toolchain-rust",),
     "ostest": ("ostest",), "alpine": ("alpine",), "rust": ("rust",), "disk": ("disk",),
     "pkg": ("pkg", "install"),
 }
-# The one machine the toolchain boot runs on: x86, on the runner's CPU.
+# The boots that build a compiler, and the one machine they run on: x86,
+# on the runner's CPU.
+TOOLCHAIN_GROUPS = ("toolchain", "toolchain-rust")
 TOOLCHAIN_MACHINE = "uefi"
 # The budget of a boot in minutes, by what it runs; riscv64 (the slowest
 # under TCG) gets half as much again. A budget is a guard against a hang,
@@ -137,9 +140,11 @@ TOOLCHAIN_MACHINE = "uefi"
 # mlibc, the runtimes and the compiler: as long as a job of GitHub's may
 # be, six hours, less what comes before the boot and after it (the build
 # took three hours and 25 minutes on one runner and four and 26 on another).
-BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20, "toolchain": 330}
+# The Rust compiler's boot has the same.
+BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20,
+           "toolchain": 330, "toolchain-rust": 330}
 # A boot job's own limit in minutes (ci-runtime.yml's timeout-minutes):
-# over every budget but the toolchain boot's, which has its own.
+# over every budget but the toolchain boots', which have their own.
 JOB_TIMEOUT = 60
 TOOLCHAIN_JOB_TIMEOUT = 355
 
@@ -364,8 +369,8 @@ def plan(changed, everything, ports, tests):
 def shards(mid, names, tests, tags_arg, everything=False):
     """The boots of one machine: the tests outside the long groups in one
     (by tags, or everything but the groups), each group with a selected
-    test in its own, whole; the toolchain group only in a run of
-    `everything`, on its machine."""
+    test in its own, whole; the toolchain groups only in a run of
+    `everything`, on their machine."""
     machine = next(m for m in MACHINES if m[0] == mid)
     arch_word = machine[1]
     slow = 1.5 if machine[2] == "riscv64" else 1.0
@@ -383,12 +388,12 @@ def shards(mid, names, tests, tags_arg, everything=False):
             # takes): the light list in 400 s instead of 670 to 950 under TCG.
             "accel": "kvm" if machine[2] == "x86_64" else "",
             "alpine": "true" if disk else "false", "required": True,
-            "timeout": TOOLCHAIN_JOB_TIMEOUT if shard == "toolchain" else JOB_TIMEOUT,
+            "timeout": TOOLCHAIN_JOB_TIMEOUT if shard in TOOLCHAIN_GROUPS else JOB_TIMEOUT,
         })
 
     groups = [] if machine[3] in ("amd", "plic") else [g for g in HEAVY_GROUPS if any(group_of(tests[n]) == g for n in names)]
     if not (everything and mid == TOOLCHAIN_MACHINE):
-        groups = [g for g in groups if g != "toolchain"]
+        groups = [g for g in groups if g not in TOOLCHAIN_GROUPS]
     light = {n for n in names if group_of(tests[n]) is None}
     skip = ",".join(t for gtags in HEAVY_GROUPS.values() for t in gtags)
     if light:
