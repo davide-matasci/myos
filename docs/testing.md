@@ -25,6 +25,9 @@ QEMU emulates the guest's CPU (TCG) unless told otherwise. On a host with
 QEMU emulates, under KVM the host's CPU, both with XSAVE and AVX, as
 real machines have them (`arch/x86/fpu.rs`). The light list then takes about 400 s instead of 670 to 950. CI does
 this for its x86 boots. aarch64 and riscv64 stay under TCG on an x86 host.
+The uefi test machine has 4608 MiB, or `MYOS_X86_MEM` (MiB): CI's
+`toolchain-rust` boot has 12288, for the four rustc at a time that build
+the Rust compiler.
 
 ### QEMU versions
 

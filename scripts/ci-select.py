@@ -126,6 +126,12 @@ HEAVY_GROUPS = {
 # on the runner's CPU.
 TOOLCHAIN_GROUPS = ("toolchain", "toolchain-rust")
 TOOLCHAIN_MACHINE = "uefi"
+# The memory of the Rust compiler's boot in MiB (`MYOS_X86_MEM`; the
+# launcher's 4608 for every other): cargo runs four rustc at a time, on
+# crates that take gigabytes each (rustc_middle, rustc_hir_analysis), and
+# with 4608 the kernel ran out twenty minutes in and killed one. Of a
+# runner's 16 GiB.
+TOOLCHAIN_RUST_MEM = "12288"
 # The budget of a boot in minutes, by what it runs; riscv64 (the slowest
 # under TCG) gets half as much again. A budget is a guard against a hang,
 # not a target, and a slow runner takes up to twice a good one's time:
@@ -389,6 +395,7 @@ def shards(mid, names, tests, tags_arg, everything=False):
             "accel": "kvm" if machine[2] == "x86_64" else "",
             "alpine": "true" if disk else "false", "required": True,
             "timeout": TOOLCHAIN_JOB_TIMEOUT if shard in TOOLCHAIN_GROUPS else JOB_TIMEOUT,
+            "mem": TOOLCHAIN_RUST_MEM if shard == "toolchain-rust" else "",
         })
 
     groups = [] if machine[3] in ("amd", "plic") else [g for g in HEAVY_GROUPS if any(group_of(tests[n]) == g for n in names)]
