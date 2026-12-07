@@ -313,7 +313,6 @@ int __myos_kpoll(struct pollfd *fds, unsigned long nfds, int timeout);
 void myos_fd_nonblock_set(int fd, int on);
 int myos_fd_nonblock_get(int fd);
 void myos_fd_nonblock_clear(int fd);
-void myos_fd_nonblock_dup(int from, int to);
 
 /* A cancellation point (pthread.c): the blocking calls take one around
  * their body. A thread cancelled before or while it blocks in one ends

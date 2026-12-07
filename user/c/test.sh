@@ -26,6 +26,10 @@ t -t netfs unix $SMOKES/unix_smoke
 # with their record, a named record listener, and a record socket passed in
 # SCM_RIGHTS or inherited by exec still one (unix_smoke.c).
 t -t netfs,unix unix_seqpacket $SMOKES/unix_smoke seqpacket
+# A duplicate (dup, F_DUPFD_CLOEXEC, dup2) of a non-blocking unix socket,
+# pipe or TCP socket is non-blocking, and FIONBIO sets the flag
+# (unix_smoke.c).
+t -t netfs,unix unix_dup $SMOKES/unix_smoke dup
 # /dev/fb: the geometry in ctl, a MAP_SHARED mapping of data that is the
 # framebuffer itself (shared with read/write and a forked child), a
 # MAP_PRIVATE one that is a copy, and the screen handed to a program and back

@@ -16,12 +16,16 @@
  *
  * `unix_smoke seqpacket`: record sockets (SOCK_SEQPACKET) instead; see
  * seqpacket() below. Prints [ OK ] unix seqpacket.
+ *
+ * `unix_smoke dup`: a duplicate has its fd's O_NONBLOCK; see dupflags()
+ * below. Prints [ OK ] unix dup.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/un.h>
@@ -501,6 +505,101 @@ static const char *seqpacket(const char *self) {
     return NULL;
 }
 
+/* Whether `fd` is non-blocking: F_GETFL says so, and a read with nothing
+ * to read says EAGAIN (under the caller's alarm: a read that waits ends
+ * the test). */
+static int nonblocking(int fd) {
+    char c;
+    int fl = fcntl(fd, F_GETFL);
+    return fl >= 0 && (fl & O_NONBLOCK) && read(fd, &c, 1) < 0 && errno == EAGAIN;
+}
+
+/* The duplicates of a non-blocking `fd` (dup, F_DUPFD_CLOEXEC, dup2 onto a
+ * free number and onto `over`, an open fd of the same kind) are
+ * non-blocking, and one of a blocking fd is not. `over` is closed. */
+static const char *dups_of(int fd, int over) {
+    int a, b, c;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) {
+        return "F_SETFL";
+    }
+    a = dup(fd);
+    b = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    c = dup2(fd, 100);
+    if (a < 0 || b < 0 || c != 100 || dup2(fd, over) != over) {
+        return "dup";
+    }
+    if (!nonblocking(a)) {
+        return "dup() lost O_NONBLOCK";
+    }
+    if (!nonblocking(b)) {
+        return "F_DUPFD_CLOEXEC lost O_NONBLOCK";
+    }
+    if (!nonblocking(c)) {
+        return "dup2() lost O_NONBLOCK";
+    }
+    if (!nonblocking(over)) {
+        return "dup2() onto an open fd lost O_NONBLOCK";
+    }
+    close(a);
+    close(b);
+    close(c);
+    close(over);
+    /* The other way: a blocking fd's duplicate onto a number a
+     * non-blocking one had. */
+    if (fcntl(fd, F_SETFL, 0) < 0 || dup2(fd, 100) != 100) {
+        return "dup2 of a blocking fd";
+    }
+    if (fcntl(100, F_GETFL) & O_NONBLOCK) {
+        return "a blocking fd's duplicate is non-blocking";
+    }
+    close(100);
+    return NULL;
+}
+
+/* O_NONBLOCK belongs to the open file, which a duplicate shares: the libc
+ * keeps it per fd, and hands it on at a dup (toolchain/libmyos/proc.c). A
+ * program that drains a duplicate of its non-blocking socket until EAGAIN
+ * waited forever before (tokio's signal pipe). For a unix socket, a pipe
+ * and a TCP socket; and FIONBIO sets the same flag where the libc has it. */
+static const char *dupflags(void) {
+    int sv[2], sw[2], pv[2], pw[2], t, u;
+    const char *why;
+    alarm(20);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, sw) < 0) {
+        return "socketpair";
+    }
+    if ((why = dups_of(sv[0], sw[0])) != NULL) {
+        return why;
+    }
+    if (pipe(pv) < 0 || pipe(pw) < 0) {
+        return "pipe";
+    }
+    if ((why = dups_of(pv[0], pw[0])) != NULL) {
+        return why;
+    }
+    t = socket(AF_INET, SOCK_STREAM, 0);
+    u = socket(AF_INET, SOCK_STREAM, 0);
+    if (t < 0 || u < 0 || fcntl(t, F_SETFL, O_NONBLOCK) < 0 || dup2(t, u) != u) {
+        return "tcp socket";
+    }
+    if (!(fcntl(u, F_GETFL) & O_NONBLOCK)) {
+        return "a TCP socket's duplicate lost O_NONBLOCK";
+    }
+#ifdef FIONBIO
+    {
+        int on = 1, off = 0;
+        if (ioctl(sv[1], FIONBIO, &on) < 0 || !nonblocking(sv[1])) {
+            return "FIONBIO on";
+        }
+        if (ioctl(sv[1], FIONBIO, &off) < 0 || (fcntl(sv[1], F_GETFL) & O_NONBLOCK)) {
+            return "FIONBIO off";
+        }
+    }
+#endif
+    alarm(0);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     static char bulk[BULK];
     char buf[8];
@@ -511,6 +610,15 @@ int main(int argc, char **argv) {
     }
     if (argc > 2 && strcmp(argv[1], "seqchild") == 0) {
         return seqchild(argv[2]);
+    }
+    if (argc > 1 && strcmp(argv[1], "dup") == 0) {
+        const char *why = dupflags();
+        if (why != NULL) {
+            printf("[ FAIL ] unix dup: %s (errno %d)\n", why, errno);
+            return 1;
+        }
+        printf("[ OK ] unix dup\n");
+        return 0;
     }
     if (argc > 1 && strcmp(argv[1], "seqpacket") == 0) {
         const char *why = seqpacket(argv[0]);

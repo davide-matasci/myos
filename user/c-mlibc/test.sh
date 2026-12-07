@@ -35,6 +35,7 @@ t -t smoke,mlibc,urandom mlibc_urandom $MLIBC/urandom_smoke
 t -t tty,console,mlibc mlibc_tty $MLIBC/tty_smoke
 t -t netfs,mlibc,unix mlibc_unix $MLIBC/unix_smoke
 t -t netfs,mlibc,unix,unix_seqpacket mlibc_unix_seqpacket $MLIBC/unix_smoke seqpacket
+t -t netfs,mlibc,unix,unix_dup mlibc_unix_dup $MLIBC/unix_smoke dup
 t -t console,fb,mlibc mlibc_fb $MLIBC/fb_smoke
 t -t console,fb,mlibc,fb_text mlibc_fb_text $MLIBC/fb_smoke text
 t -t events,mlibc,poll mlibc_poll $MLIBC/poll_smoke
