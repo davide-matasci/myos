@@ -271,9 +271,14 @@ ranlib = "$(command -v "${arch}-unknown-myos-ranlib")"
 linker = "$tc/ld"
 llvm-config = "$llvm/bin/llvm-config"
 EOF
-  # The bare-metal targets of the arch (below): no C in their library.
+  # The bare-metal targets of the arch (below): no C in their library,
+  # but the build wants every tool of a target named before it starts,
+  # and finds none by the names it guesses on myos (c++, ar).
   for bare in $(bare_targets "$arch"); do
-    printf '\n[target.%s]\ncc = "%s"\n' "$bare" "$(command -v clang)" >>"$BUILD/bootstrap-$arch.toml"
+    printf '\n[target.%s]\ncc = "%s"\ncxx = "%s"\nar = "%s"\nranlib = "%s"\n' "$bare" \
+      "$(command -v clang)" "$(command -v clang++)" \
+      "$(command -v "${arch}-unknown-myos-ar")" "$(command -v "${arch}-unknown-myos-ranlib")" \
+      >>"$BUILD/bootstrap-$arch.toml"
   done
   # python3 by the name the system has it under.
   py="$(command -v python3 || command -v python)"
