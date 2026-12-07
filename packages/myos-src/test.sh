@@ -284,5 +284,5 @@ EOT
 	[ "$sr_said" = "rustc built on myos 16" ]
 }
 if [ "$(uname -m)" = x86_64 ]; then
-	t -t net,heavy,toolchain-rust,exec,self -w 19200 self_rustc self_rustc
+	t -t net,heavy,toolchain-rust,exec,self -w 5400 self_rustc self_rustc
 fi

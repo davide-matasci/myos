@@ -150,13 +150,14 @@ TOOLCHAIN_RUST_SCRATCH = "20"
 # mlibc, the runtimes and the compiler: as long as a job of GitHub's may
 # be, six hours, less what comes before the boot and after it (the build
 # took three hours and 25 minutes on one runner and four and 26 on another).
-# The Rust compiler's boot has the same.
+# The Rust compiler's boot builds mlibc, the runtimes and rustc with its
+# standard libraries in 36 minutes (no LLVM: the llvm-dev package's).
 BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20,
-           "toolchain": 330, "toolchain-rust": 330}
+           "toolchain": 330, "toolchain-rust": 100}
 # A boot job's own limit in minutes (ci-runtime.yml's timeout-minutes):
 # over every budget but the toolchain boots', which have their own.
 JOB_TIMEOUT = 60
-TOOLCHAIN_JOB_TIMEOUT = 355
+TOOLCHAIN_JOB_TIMEOUT = {"toolchain": 355, "toolchain-rust": 125}
 
 
 def group_of(tags):
@@ -398,7 +399,7 @@ def shards(mid, names, tests, tags_arg, everything=False):
             # takes): the light list in 400 s instead of 670 to 950 under TCG.
             "accel": "kvm" if machine[2] == "x86_64" else "",
             "alpine": "true" if disk else "false", "required": True,
-            "timeout": TOOLCHAIN_JOB_TIMEOUT if shard in TOOLCHAIN_GROUPS else JOB_TIMEOUT,
+            "timeout": TOOLCHAIN_JOB_TIMEOUT.get(shard, JOB_TIMEOUT),
             "mem": TOOLCHAIN_RUST_MEM if shard == "toolchain-rust" else "",
             "scratch": TOOLCHAIN_RUST_SCRATCH if shard == "toolchain-rust" else "",
         })

@@ -493,8 +493,12 @@ libraries in place of an LLVM built there).
   one for myos). It links the LLVM libraries the step before left in
   `target/llvm-<arch>/dev`, or the ones of the `llvm-dev` package
   (`packages/llvm-dev`: the same libraries and headers as CI built
-  them, with their `llvm-config`). cargo is not built there yet (issue
-  #829): the result is used with the rustc app's.
+  them, with their `llvm-config`). 33 minutes where the machine runs on
+  the host's CPU (four of them), with 12 GiB of memory (four rustc at a
+  time on the compiler's largest crates ran out of 4.6) and more disk
+  than the test machine's 8 GiB (20 there): Rust's build system copies each library where it cannot
+  hard-link it, and myos has no hard links. cargo is not built there yet
+  (issue #829): the result is used with the rustc app's.
 
 The sources are llvm-project's at its pin, only the directories the
 build reads, fetched there (`scripts/fetch-rev.sh` with paths: a fetch
