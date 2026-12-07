@@ -27,7 +27,8 @@ real machines have them (`arch/x86/fpu.rs`). The light list then takes about 400
 this for its x86 boots. aarch64 and riscv64 stay under TCG on an x86 host.
 The uefi test machine has 4608 MiB, or `MYOS_X86_MEM` (MiB): CI's
 `toolchain-rust` boot has 12288, for the four rustc at a time that build
-the Rust compiler.
+the Rust compiler, and a scratch disk of 20 GiB in place of 8
+(`MYOS_SCRATCH_GIB`).
 
 ### QEMU versions
 

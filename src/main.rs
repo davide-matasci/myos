@@ -346,12 +346,21 @@ fn write_nvme_blk_image() {
 /// `packages/myos-src`).
 const SCRATCH_BYTES: u64 = 8 << 30;
 
+/// The scratch disk's size: [`SCRATCH_BYTES`], or `$MYOS_SCRATCH_GIB` for
+/// the boot that builds the Rust compiler on myos (CI's toolchain-rust
+/// boot, scripts/ci-select.py): its build tree alone is larger, every
+/// library in it two or three times, since Rust's build system copies
+/// what it cannot hard-link and myos has no hard links.
+fn scratch_bytes() -> u64 {
+    std::env::var("MYOS_SCRATCH_GIB").ok().and_then(|g| g.parse::<u64>().ok()).map_or(SCRATCH_BYTES, |g| g << 30)
+}
+
 fn scratch_img_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/scratch.img")
 }
 
 fn write_scratch_image() {
-    write_scratch_gpt_image(&scratch_img_path(), SCRATCH_BYTES);
+    write_scratch_gpt_image(&scratch_img_path(), scratch_bytes());
 }
 
 /// The Linux layer tests tagged `alpine-disk` run Alpine's rustc, Python

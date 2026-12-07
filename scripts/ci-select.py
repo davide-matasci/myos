@@ -132,6 +132,10 @@ TOOLCHAIN_MACHINE = "uefi"
 # with 4608 the kernel ran out twenty minutes in and killed one. Of a
 # runner's 16 GiB.
 TOOLCHAIN_RUST_MEM = "12288"
+# And its scratch disk in GiB (`MYOS_SCRATCH_GIB`; 8 for every other): the
+# build filled 8 once the compiler was linked, copying its libraries into
+# the sysroot of the next step (no hard links on myos).
+TOOLCHAIN_RUST_SCRATCH = "20"
 # The budget of a boot in minutes, by what it runs; riscv64 (the slowest
 # under TCG) gets half as much again. A budget is a guard against a hang,
 # not a target, and a slow runner takes up to twice a good one's time:
@@ -396,6 +400,7 @@ def shards(mid, names, tests, tags_arg, everything=False):
             "alpine": "true" if disk else "false", "required": True,
             "timeout": TOOLCHAIN_JOB_TIMEOUT if shard in TOOLCHAIN_GROUPS else JOB_TIMEOUT,
             "mem": TOOLCHAIN_RUST_MEM if shard == "toolchain-rust" else "",
+            "scratch": TOOLCHAIN_RUST_SCRATCH if shard == "toolchain-rust" else "",
         })
 
     groups = [] if machine[3] in ("amd", "plic") else [g for g in HEAVY_GROUPS if any(group_of(tests[n]) == g for n in names)]
