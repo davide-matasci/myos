@@ -384,15 +384,13 @@ everything on every machine, but what myos builds of itself (the
 took twelve of its boot's twenty-one minutes, the longest of a run, and
 the compilers three of the three and a half hours a run of everything
 took with them. Those run once a month (the scheduled run of the 1st),
-on a dispatch of `ci.yml` with `self_host: true`, on a pull request
-labelled `ci:self-host`, and on one that changes what they build:
-`packages/myos-src`, `scripts/self-host.sh` and
-`scripts/self-host-sources.sh` the first, `packages/llvm` the second,
-`packages/rustc` and `packages/llvm-dev` the third,
-`scripts/self-host-toolchain.sh` the last two. A breakage from elsewhere
-(the kernel's build, mlibc, the C++ runtimes) is thus found up to a month
-late: label the pull request `ci:self-host` when a change is likely to
-matter to them. The image carries the Linux layer
+on a dispatch of `ci.yml` with `self_host: true` and on a pull request
+labelled `ci:self-host`; no changed path selects them, not even their
+own scripts and packages. A breakage is thus found up to a month late:
+label the pull request `ci:self-host` when a change is likely to matter
+to them (`packages/myos-src`, `packages/llvm`, `packages/rustc`,
+`scripts/self-host*.sh`, the kernel's build, mlibc, the C++ runtimes).
+The image carries the Linux layer
 (`MYOS_CI_FEATURES=linux_compat`) when a `linux` test runs. Adding the
 `ci:full`, `ci:self-host` or `ci:prerelease` label (`docs/packages.md`,
 "Publishing") starts the run again with it; another label starts nothing.
@@ -424,7 +422,7 @@ install, their tests and get-myos's, and the `install` tests). One light
 boot runs everything else. A full run is thus six boots per machine;
 the monthly one has three more on uefi: `self-host`, the system built on
 myos, `toolchain`, the compiler, and `toolchain-rust`, the Rust compiler,
-which a pull request boots only for a change to what they build or with
+which a pull request boots only with
 the `ci:self-host` label (five and a half hours of budget for the
 second, which builds LLVM, and 100 minutes for the third, in
 jobs with a limit of their own, where every other boot job has an hour).

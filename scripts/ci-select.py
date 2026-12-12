@@ -12,9 +12,8 @@ in. A push to master, the daily run, a dispatch with full_boot and a pull
 request labelled `ci:full` run everything but what myos builds of itself
 (SELF_HOST_GROUPS: the system in the `self-host` boot, a quarter of an
 hour, and the compilers in the `toolchain` and `toolchain-rust` ones,
-hours): those run once a month, on a dispatch with `self_host`, on a pull
-request labelled `ci:self-host` and on one that changes what they build
-(SELF_HOST_PATHS).
+hours): those run once a month, on a dispatch with `self_host` and on a
+pull request labelled `ci:self-host`, whatever the change.
 
 Each arch has a primary machine (uefi, aarch64 with GICv3, riscv64 with
 the AIA) and variants (bios, bios with AMD's IOMMU, aarch64 with GICv2,
@@ -122,7 +121,7 @@ RPI3_ARGS = (
 # built on myos (`self_llvm`, packages/myos-src: LLVM, clang and lld,
 # hours on the runner's CPU) and `toolchain-rust` the Rust compiler
 # (`self_rustc`); those three each in a run that asks for it alone (the
-# monthly one, `--self-host`, or a change under its SELF_HOST_PATHS), on
+# monthly one, `--self-host`: no changed path selects them), on
 # uefi alone (SELF_HOST_GROUPS, SELF_HOST_MACHINE). A test tagged with two
 # groups' tags is the first group's; what is tagged none of them is the
 # light boot's (a `heavy` test there, the heavy smoke, stays with the
@@ -136,14 +135,6 @@ HEAVY_GROUPS = {
 # they run on: x86, on the runner's CPU.
 SELF_HOST_GROUPS = ("toolchain", "toolchain-rust", "self-host")
 SELF_HOST_MACHINE = "uefi"
-# What each of them builds: a pull request that changes it boots it. What
-# is under them (the kernel, mlibc, the C++ runtimes) changes far more
-# often than it breaks a build on myos: the monthly run covers that.
-SELF_HOST_PATHS = {
-    "toolchain": re.compile(r"^(packages/llvm/|scripts/self-host-toolchain\.sh$)"),
-    "toolchain-rust": re.compile(r"^(packages/rustc/|packages/llvm-dev/|scripts/self-host-toolchain\.sh$)"),
-    "self-host": re.compile(r"^(packages/myos-src/|scripts/self-host(-sources)?\.sh$)"),
-}
 # The memory of the Rust compiler's boot in MiB (`MYOS_X86_MEM`; the
 # launcher's 4608 for every other): cargo runs four rustc at a time, on
 # crates that take gigabytes each (rustc_middle, rustc_hir_analysis), and
@@ -332,8 +323,8 @@ def plan(changed, everything, ports, tests, self_host=()):
     """The selection per machine (the tests it boots, and the tags they
     were selected by: `None` when it boots everything), whether the Linux
     layer must be in the image, the tags, and the self-host groups that
-    boot: those of `self_host` (the run asks for them) and those a changed
-    path builds (SELF_HOST_PATHS).
+    boot: those of `self_host` (the run asks for them; no changed path
+    does).
 
     A run of everything, and a change to what differs between an arch's
     machines (MACHINE_SPECIFIC), boot everything on every machine. A
@@ -369,7 +360,6 @@ def plan(changed, everything, ports, tests, self_host=()):
                 every_machine = True
             if GROUP_PATHS.match(path):
                 groups_everywhere = True
-            self_host |= {g for g, paths in SELF_HOST_PATHS.items() if paths.match(path)}
     tags |= self_host
     tags_arg = ",".join(sorted(tags))
     by_tags = {n for n, t in tests.items() if t & tags}

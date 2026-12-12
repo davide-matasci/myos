@@ -33,9 +33,8 @@ jobs:
   # test carries tags, and the changed paths select them. A push to
   # master, the daily run, a dispatch with full_boot and the `ci:full`
   # label run everything but what myos builds of itself (the system and
-  # the compilers, hours: the monthly run, a dispatch with self_host, the
-  # `ci:self-host` label and a change to what they build); documentation
-  # alone boots nothing. The long
+  # the compilers, hours: the monthly run, a dispatch with self_host and
+  # the `ci:self-host` label alone); documentation alone boots nothing. The long
   # tests get boots of their own, so a full run is a dozen boots of ten
   # minutes in parallel, not one of thirty.
   plan:
