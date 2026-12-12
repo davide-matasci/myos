@@ -209,7 +209,7 @@ fi
 self_llvm() {
 	disk_apps myos-src cmake patch || return 1
 	t0=$(date +%s)
-	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS >&3 2>&1 || return 1
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS llvm >&3 2>&1 || return 1
 	echo "self_llvm: built in $(($(date +%s) - t0)) s" >&3
 	sv_out=$SELF_SRC/target/llvm-x86_64
 	for sv_f in bin/llvm lib/clang/22/include/stddef.h lib/mlibc/lib/libc.a lib/mlibc/lib/libc++.a; do
@@ -243,4 +243,46 @@ EOT
 }
 if [ "$(uname -m)" = x86_64 ]; then
 	t -t net,heavy,toolchain,exec,self -w 19200 self_llvm self_llvm
+fi
+
+# The Rust compiler, in another boot of its own (`toolchain-rust`): mlibc
+# and the C++ runtimes again, then the compiler and its standard
+# libraries from the pinned nightly's source, built by the rustc app
+# (that nightly) against the llvm-dev app's LLVM libraries
+# (packages/rustc/build.sh on myos; no cargo, issue #829). The compiler
+# it makes, from its own tree (its std beside it, its linker the llvm
+# app's lld), compiles a program that runs: rustc made by myos.
+self_rustc() {
+	disk_apps myos-src cmake patch rustc llvm-dev || return 1
+	t0=$(date +%s)
+	sh $SELF_SRC/scripts/self-host-toolchain.sh -r $DISK_APPS rustc >&3 2>&1 || return 1
+	echo "self_rustc: built in $(($(date +%s) - t0)) s" >&3
+	sr_out=$SELF_SRC/target/rustc-$(uname -m)
+	sr_lib=$sr_out/lib/rustlib/$(uname -m)-unknown-myos-mlibc
+	for sr_f in bin/rustc "${sr_lib#"$sr_out"/}/bin/rust-lld"; do
+		[ -s $sr_out/$sr_f ] || { echo "no $sr_out/$sr_f"; return 1; }
+	done
+	ls $sr_lib/lib/libstd-*.rlib > /dev/null || return 1
+	ls $sr_out/lib/rustlib/$(self_target)/lib/libcore-*.rlib > /dev/null || return 1
+	cat > /tmp/self-rustc.rs <<'EOT'
+use std::collections::BTreeMap;
+fn main() {
+    let words = ["rustc", "built", "on", "myos"];
+    let lens: BTreeMap<&str, usize> = words.iter().map(|w| (*w, w.len())).collect();
+    let total = std::thread::spawn(move || lens.values().sum::<usize>()).join().unwrap();
+    println!("{} {}", words.join(" "), total);
+}
+EOT
+	# In the llvm app's view: the linker and mlibc (files/rust-lld).
+	run-myos -r $DISK_APPS llvm:/bin/sh -c "$sr_out/bin/rustc --print sysroot && $sr_out/bin/rustc -O -o /tmp/self-rustc /tmp/self-rustc.rs" \
+		> /tmp/self-rustc.log 2>&1 || { cat /tmp/self-rustc.log; return 1; }
+	grep -q "/target/rustc-$(uname -m)\$" /tmp/self-rustc.log \
+		|| { cat /tmp/self-rustc.log; echo "not the compiler of $sr_out"; return 1; }
+	sr_said=$(/tmp/self-rustc)
+	rm -f /tmp/self-rustc /tmp/self-rustc.rs /tmp/self-rustc.log
+	echo "$sr_said"
+	[ "$sr_said" = "rustc built on myos 16" ]
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	t -t net,heavy,toolchain-rust,exec,self -w 5400 self_rustc self_rustc
 fi

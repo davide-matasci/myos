@@ -286,6 +286,11 @@ jobs:
           # CPU through /dev/kvm; TCG when unset, as the other arches).
           MYOS_X86_IOMMU: ${{ matrix.iommu }}
           MYOS_X86_ACCEL: ${{ matrix.accel }}
+          # The uefi machine's memory in MiB (the launcher's own when
+          # unset): the boot that builds the Rust compiler has more.
+          MYOS_X86_MEM: ${{ matrix.mem }}
+          # The scratch disk's size in GiB (the launcher's 8 when unset).
+          MYOS_SCRATCH_GIB: ${{ matrix.scratch }}
           # The riscv64 boots' interrupt controllers (the AIA when unset,
           # `plic` on the riscv64-plic machine).
           MYOS_RISCV_INTC: ${{ matrix.intc }}

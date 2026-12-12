@@ -25,6 +25,10 @@ QEMU emulates the guest's CPU (TCG) unless told otherwise. On a host with
 QEMU emulates, under KVM the host's CPU, both with XSAVE and AVX, as
 real machines have them (`arch/x86/fpu.rs`). The light list then takes about 400 s instead of 670 to 950. CI does
 this for its x86 boots. aarch64 and riscv64 stay under TCG on an x86 host.
+The uefi test machine has 4608 MiB, or `MYOS_X86_MEM` (MiB): CI's
+`toolchain-rust` boot has 12288, for the four rustc at a time that build
+the Rust compiler, and a scratch disk of 20 GiB in place of 8
+(`MYOS_SCRATCH_GIB`).
 
 ### QEMU versions
 
@@ -74,6 +78,7 @@ net,pkg,heavy,install,alpine-disk` and `test`.
 | `alpine-disk` | mount the Alpine roots the host prepares: rustc, Python (with GNU coreutils, bash and diffutils), an X client (`linux-compat/alpine-disks.sh`, built once into `target/alpine-<arch>.img`, attached as `/dev/nvme2n1/data`) |
 | `disk` | install their package themselves, on the scratch disk (the runner's `disk_apps`): the compilers, `llvm` and `rustc`, and the system's source built with them, `myos-src` (and its sources fetched again on myos, `self_sources`, which needs GitHub, crates.io, static.rust-lang.org and the other upstreams); and LLVM's C++ runtimes built on myos with the `cmake` package, `self_libcxx`, from llvm-project fetched there). `/tmp/apps` is a tmpfs, so what is installed there is in the kernel heap: 1 GiB at most for every package of the boot together, and 128 MiB a file. The runner's `packages` test leaves them out |
 | `toolchain` | build the compiler on myos (`self_llvm`: mlibc, the C++ runtimes, then LLVM, clang and lld, `scripts/self-host-toolchain.sh`): hours on the runner's CPU, so on x86_64 alone, in a boot of its own that only a run of every test has |
+| `toolchain-rust` | build the Rust compiler on myos (`self_rustc`: mlibc, the C++ runtimes, then rustc and its standard libraries against the `llvm-dev` package, 36 minutes on the runner's CPU): the same, in another boot of its own, with 12 GiB of memory and a 20 GiB scratch disk |
 | `install` | change the boot disk: `get-myos --upgrade` and `--install` on the scratch disk (`docs/install.md`) |
 | `smoke` | are the quick basics: the shell, exec, the basic programs, the filesystems on the scratch disk, `heap mini`; about two minutes |
 | a module's name (`netfs`, `console`, `linux`, `ext2`, `fat`, `usb`, `blk`, `virtio_net`, ...) or an area's (`sec`, `tty`, `events`, `timers`, `mm`, `sched`, `proc`, `fs`, `exec`, `x11`, `pci`) | cover it: what a change there must run |
@@ -403,9 +408,11 @@ apk installs), `rust` (the rust package's tests), `disk` (the llvm and
 rustc packages': the compilers, installed on the scratch disk) and `pkg` (the packages'
 install, their tests and get-myos's, and the `install` tests). One light
 boot runs everything else. A full run is thus six boots per machine,
-and one more on uefi: `toolchain`, the compiler built on myos, which no
-selection by changed paths boots (five and a half hours of budget, in a
-job with a limit of its own, where every other boot job has an hour).
+and two more on uefi: `toolchain`, the compiler built on myos, and
+`toolchain-rust`, the Rust compiler, which no
+selection by changed paths boots (five and a half hours of budget for the
+first, which builds LLVM, and 100 minutes for the second, in
+jobs with a limit of their own, where every other boot job has an hour).
 
 The x86 boots run under KVM, on the runner's CPU; the aarch64 and riscv64
 ones under TCG, every instruction emulated. That, not the kernel, is most

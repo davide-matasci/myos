@@ -28,6 +28,11 @@ CPU goes on:
 [ WARN ] cpu 3 went on after 14 s
 ```
 
+A task that entered a system call on that CPU and has not left it has
+the call's number after it (`..., in system call 12`): on aarch64 and
+riscv64, which cannot sample the CPU, the one thing the report knows of
+where it is.
+
 On x86_64 a line before it says where the CPU is. CPU 0 sends it an NMI,
 which interrupts it even with its interrupts off. The NMI handler, on a
 stack of its own, notes the address the CPU was at and, in the kernel,

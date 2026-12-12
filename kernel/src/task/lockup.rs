@@ -13,7 +13,10 @@
 //! [ WARN ] cpu 3 stuck for 10 s in the kernel: pid 41 wifi (slot 43)
 //! ```
 //!
-//! and how long the stall lasted if the CPU comes back. A CPU stuck in a
+//! and how long the stall lasted if the CPU comes back. A task stuck in a
+//! system call it made on that CPU has the call's number after it
+//! (`, in system call 12`: `kernel/src/user/syscall.rs`, or the Linux
+//! layer's own numbers for one of its programs). A CPU stuck in a
 //! TLB shootdown's wait says what it waits for (`smp::tlb_waiting`): the
 //! CPU that has not answered, and its task, are where to look:
 //!
@@ -100,6 +103,35 @@ static SEEN: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; c
 static SINCE: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 /// Per CPU: the stall was reported (said again when it ends).
 static REPORTED: [AtomicBool; crate::smp::MAX_CPUS] = [const { AtomicBool::new(false) }; crate::smp::MAX_CPUS];
+
+/// Per CPU: the system call its task is in, as `slot << 32 | number + 1`
+/// (0: none). The slot says whose: a task that sleeps in a call leaves the
+/// record behind, and it is not the next task's.
+static SYSCALL: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
+/// A system call starts on this CPU (`Some(number)`) or ended (`None`):
+/// what the report of a stuck CPU names, the one thing known of where it
+/// is on an arch that cannot sample it (no NMI).
+pub fn in_syscall(nr: Option<usize>) {
+    let cpu = crate::smp::cpu_id();
+    if cpu >= crate::smp::MAX_CPUS {
+        return;
+    }
+    let v = match nr {
+        Some(nr) => (CURRENT[cpu].load(Ordering::Relaxed) as u64) << 32 | (nr as u64 & 0xffff_ffff) + 1,
+        None => 0,
+    };
+    SYSCALL[cpu].store(v, Ordering::Relaxed);
+}
+
+/// `, in system call N` when the task in `slot` entered one on `cpu` and
+/// has not left it.
+fn syscall(line: &mut Line, cpu: usize, slot: usize) {
+    let v = SYSCALL[cpu].load(Ordering::Relaxed);
+    if v != 0 && (v >> 32) as usize == slot {
+        let _ = write!(line, ", in system call {}", (v & 0xffff_ffff) - 1);
+    }
+}
 
 /// How many code addresses a sample keeps from the stack.
 pub const SAMPLE_CALLS: usize = 8;
@@ -205,6 +237,7 @@ pub fn lockup_check(now: u64) {
         let mut line = Line::new();
         let _ = write!(line, "cpu {cpu} stuck for {} s in the kernel: ", stuck / 1_000_000_000);
         describe(&mut line, CURRENT[cpu].load(Ordering::Relaxed));
+        syscall(&mut line, cpu, CURRENT[cpu].load(Ordering::Relaxed));
         waiting(&mut line, cpu);
         if crate::console::status_warn_now(line.as_str()) {
             REPORTED[cpu].store(true, Ordering::Relaxed);

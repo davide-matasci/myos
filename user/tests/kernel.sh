@@ -20,7 +20,8 @@ t -t exec,smoke exec_limits exec_limits
 # #! scripts: exec runs the interpreter with the script's path in front of
 # its arguments, and the line's one argument before that; a missing
 # interpreter fails the exec. sbase env execs them itself (the shell would
-# fall back to running them on its own).
+# fall back to running them on its own). /usr/bin/env is a program, so a
+# script can name its interpreter through it.
 exec_script() {
 	printf '#!/bin/sh\necho "$0 $*"\n' > /tmp/script1
 	printf '#!/bin/sh -e\nfalse\necho not reached\n' > /tmp/script2
@@ -31,7 +32,11 @@ exec_script() {
 	out=$(/bin/sbase/env /tmp/script2)
 	echo "script2: $out"
 	[ -z "$out" ] || return 1
-	! /bin/sbase/env /tmp/script3 > /dev/null 2>&1
+	! /bin/sbase/env /tmp/script3 > /dev/null 2>&1 || return 1
+	printf '#!/usr/bin/env sh\necho "env $1"\n' > /tmp/script4
+	out=$(/bin/sbase/env /tmp/script4 a)
+	echo "script4: $out"
+	[ "$out" = "env a" ]
 }
 t -t exec,smoke exec_script exec_script
 

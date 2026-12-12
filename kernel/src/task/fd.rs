@@ -458,15 +458,23 @@ pub fn fd_open_fifo(id: usize, flags: u32) -> Result<usize, FifoOpenErr> {
     }
     let write = acc == FIFO_O_WRONLY;
     let nonblock = flags & O_NONBLOCK_K != 0;
-    let Some((readers, _, r_opens, w_opens)) = pipe::fifo_ends(id) else {
+    let Some((readers, ..)) = pipe::fifo_ends(id) else {
         return Err(FifoOpenErr::Failed);
     };
     if write && nonblock && readers == 0 {
         return Err(FifoOpenErr::NoReader);
     }
-    if !pipe::fifo_attach(id, !write, write) {
+    // The FIFO as this open found it, in one look with the attach. A peer
+    // there at that moment is the rendezvous, even if it is gone by the
+    // time this task looks again: a writer that waited for this reader
+    // wrote, closed and exited before the reader ran on, and the reader,
+    // comparing against counts taken before its attach (the writer's open
+    // already in them), waited for a second writer for ever (os-test's
+    // fifo-reuse, once in CI).
+    let Some((r0, w0, r_opens, w_opens)) = pipe::fifo_attach(id, !write, write) else {
         return Err(FifoOpenErr::Failed);
-    }
+    };
+    let peer_there = if write { r0 > 0 } else { w0 > 0 };
     let entry = if write { FdEntry::PipeWrite(id) } else { FdEntry::PipeRead(id) };
     let fd = with_process_mut(|t| {
         let i = (0..MAX_FDS).find(|&i| t.fds[i] == FdEntry::Empty)?;
@@ -477,11 +485,11 @@ pub fn fd_open_fifo(id: usize, flags: u32) -> Result<usize, FifoOpenErr> {
         fd_drop(entry);
         return Err(FifoOpenErr::Failed);
     };
-    if nonblock {
+    if nonblock || peer_there {
         return Ok(fd);
     }
     // Wait for the peer: either one is attached now, or one attached (and
-    // perhaps already left) since we looked.
+    // perhaps already left) since this open attached.
     loop {
         let seq = wait_seq();
         let Some((r, w, ro, wo)) = pipe::fifo_ends(id) else {

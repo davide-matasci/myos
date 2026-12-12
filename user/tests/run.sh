@@ -400,7 +400,7 @@ echo "tests: tags=${TAGS:--} skip=${SKIP:--}"
 # its name; a test of the kernel or of another port names what it runs,
 # alpine_jq get-alpine, get_myos_list st). A `pkg` test that names none
 # uses the mirror itself (get-myos's into roots of their own), and so does
-# a `disk` or `toolchain` one: its package is too large for /tmp/apps
+# a `disk`, `toolchain` or `toolchain-rust` one: its package is too large for /tmp/apps
 # (disk_apps) and the test installs it on the scratch disk. In the order
 # of NAMES; what they need get-myos installs with them.
 wanted_packages() {
@@ -409,6 +409,7 @@ wanted_packages() {
 		has "$w_tags" pkg || continue
 		has "$w_tags" disk && continue
 		has "$w_tags" toolchain && continue
+		has "$w_tags" toolchain-rust && continue
 		for p in $1; do
 			has "$w_tags" "$p" && w_want="$w_want,$p"
 		done
