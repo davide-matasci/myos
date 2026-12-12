@@ -330,7 +330,7 @@ fn validate_free_frame(phys: u64) {
 
 /// All usable RAM in frames, read once from the memmap and cached (the
 /// memmap walk is not free, and `try_alloc_frame_user` consults it often).
-fn usable_total() -> u64 {
+pub fn usable_total() -> u64 {
     static CACHE: AtomicU64 = AtomicU64::new(0);
     let c = CACHE.load(Ordering::Relaxed);
     if c != 0 {
@@ -378,6 +378,16 @@ pub fn alloc_frame() -> u64 {
     raw_alloc().unwrap_or_else(|| out_of_memory())
 }
 
+/// The user requests [`try_alloc_frame_user`] refused for want of memory.
+static USER_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// How many user requests for a frame were refused since boot: a fault
+/// report says when memory ran out under the task it kills
+/// (`exception::user_fault_kill`).
+pub fn user_refused() -> u64 {
+    USER_REFUSED.load(Ordering::Relaxed)
+}
+
 /// Allocate a frame for a user-driven request (demand fault, heap growth, a
 /// fork's address-space copy). Returns `None` — for the caller to turn into
 /// a fault/ENOMEM against the offending process — once satisfying it would
@@ -390,10 +400,14 @@ pub fn try_alloc_frame_user(site: usize) -> Option<u64> {
         // Reclaim what the caches hold, then re-check against the line.
         let _ = crate::blk::release_cache() + crate::fs::pagecache::release_unmapped();
         if live_frames().saturating_add(reserve) >= usable_total() {
+            USER_REFUSED.fetch_add(1, Ordering::Relaxed);
             return None;
         }
     }
-    let phys = raw_alloc()?;
+    let Some(phys) = raw_alloc() else {
+        USER_REFUSED.fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
     if site < FRAME_SITE_COUNTS.len() {
         FRAME_SITE_COUNTS[site].fetch_add(1, Ordering::Relaxed);
     }

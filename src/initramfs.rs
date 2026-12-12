@@ -208,6 +208,18 @@ fn add_hardlink_group(entries: &mut Vec<Entry>, names: &[String], data: Option<V
     }
 }
 
+/// One more name (`alias`) for the file packed as `name`, sharing its inode.
+fn add_alias(entries: &mut Vec<Entry>, name: &str, alias: &str) {
+    let Some(ino) = entries.iter().find(|e| e.name == name).map(|e| e.ino) else {
+        panic!("initramfs: {alias}: {name} is not in the image");
+    };
+    let mut nlink = 0;
+    for e in entries.iter_mut().filter(|e| e.ino == ino) {
+        e.nlink += 1;
+        nlink = e.nlink;
+    }
+    entries.push(Entry { name: alias.to_string(), data: Vec::new(), ino, nlink, mode: 0o100755 });
+}
 
 /// Pack what one port of the image ships (`PORT_FILES`, see docs/ports.md).
 pub(crate) fn install_port(entries: &mut Vec<Entry>, port: &crate::ports::Port, manifest_dir: &Path, arch: &str) {
@@ -380,14 +392,12 @@ pub fn build_boot_archives(
         }
     }
 
-    // /usr skeleton for the os-test paths suite (/usr, /usr/bin, /usr/bin/env,
-    // /usr/lib): access(F_OK) only, so a placeholder is enough; the directory
-    // prefix logic of the filesystems exposes the parents as directories.
-    add(
-        &mut entries,
-        "usr/bin/env",
-        Some(b"#!/bin/sh\nexec \"$@\"\n".to_vec()),
-    );
+    // /usr skeleton (/usr, /usr/bin, /usr/bin/env, /usr/lib; the directory
+    // prefix logic of the filesystems exposes the parents as directories).
+    // /usr/bin/env is sbase's env, one more name of its multicall program:
+    // a script that starts `#!/usr/bin/env python3` runs, which a script in
+    // its place would not allow (a `#!` interpreter has to be a program).
+    add_alias(&mut entries, "bin/sbase/env", "usr/bin/env");
     add(&mut entries, "usr/lib/.keep", Some(b"\n".to_vec()));
     // Mount points (mount(2) wants an existing directory, and the root is
     // read-only): /mnt, which `mount -a` binds /tmp/mnt over so a mount

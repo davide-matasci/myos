@@ -336,12 +336,15 @@ pub extern "C" fn syscall_dispatch(
     task::save_user_context(user_rip, user_rsp);
     SYSCALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let mut regs = SyscallRegs(regs);
+    // For the report of a CPU stuck in the call (`task::lockup`).
+    task::in_syscall(Some(nr));
     // A task exec'd with a foreign personality (the Linux module) makes that
     // personality's syscalls (own numbers, errno returns); see `personality`.
-    if let Some(ret) = crate::personality::dispatch(nr, a0, a1, a2, &mut regs) {
-        return crate::signal::on_syscall_exit(&mut regs, nr, a0, ret);
-    }
-    let ret = native_dispatch(nr, a0, a1, a2, &mut regs);
+    let ret = match crate::personality::dispatch(nr, a0, a1, a2, &mut regs) {
+        Some(ret) => ret,
+        None => native_dispatch(nr, a0, a1, a2, &mut regs),
+    };
+    task::in_syscall(None);
     // Terminate, run a handler, or turn an interrupted wait into EINTR.
     crate::signal::on_syscall_exit(&mut regs, nr, a0, ret)
 }

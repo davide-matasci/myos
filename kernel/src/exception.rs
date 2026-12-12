@@ -40,9 +40,23 @@ pub fn user_fault_warn(kind: &str, detail: &str) {
 pub fn user_fault_kill(sig: u32, kind: &str, pc: u64, detail: &str) -> ! {
     // Avoid the substring `exception:` so the boot test host, which ends the run on it,
     // treat any `exception:` as a hard fail stay quiet when a *child* faults.
-    console::status_warn(&format!("user fault: {kind}{} {detail}", location(pc)));
+    console::status_warn(&format!("user fault: {kind}{} {detail}{}", location(pc), out_of_memory()));
     console::flush();
     crate::signal::terminate(sig);
+}
+
+/// ` (out of memory: ...)` when the kernel refused a user request for a
+/// frame since the last fault reported: a fault at a valid address of a
+/// program that did nothing wrong is the machine's memory running out
+/// (`mm::try_alloc_frame_user`), which the line would not say otherwise.
+fn out_of_memory() -> String {
+    static REPORTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let refused = crate::mm::user_refused();
+    if REPORTED.swap(refused, core::sync::atomic::Ordering::Relaxed) == refused {
+        return String::new();
+    }
+    let (used, total) = (crate::mm::live_frames(), crate::mm::usable_total());
+    format!(" (out of memory: {} of {} MiB in use, {refused} requests refused)", used >> 8, total >> 8)
 }
 
 /// ` in FILE+0xADDR` for an address in a file mapping of the current

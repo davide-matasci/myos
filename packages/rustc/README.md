@@ -75,6 +75,12 @@ too.
   the LLVM Rust's CI built for this commit, for stage 1. Neither is in
   the package.
 
+On myos itself the same script builds the compiler with the rustc app
+as its stage 0 (`scripts/self-host-toolchain.sh`, `docs/userspace.md`
+"Building the compiler on myos"): one build of the compiler, for the arch
+it runs on, against the LLVM libraries built there or the `llvm-dev`
+package's; no cargo yet (issue #829).
+
 `files/rust-lld` is the link on myos, and `build.sh` writes the same for
 the build machine: a static PIE by default (`--no-dynamic-linker`, as
 clang's driver on myos), the shared mlibc and `/lib/ld.so` for a shared

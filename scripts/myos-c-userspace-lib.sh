@@ -435,6 +435,7 @@ MYOS_DMENU_VERSION="$MYOS_ROOT/target/.myos-dmenu-version"
 MYOS_X11_XFT_VERSION="$MYOS_ROOT/target/.myos-x11-xft-version"
 MYOS_X11_APPS_VERSION="$MYOS_ROOT/target/.myos-x11-apps-version"
 MYOS_X11_DEV_VERSION="$MYOS_ROOT/target/.myos-x11-dev-version"
+MYOS_LLVM_DEV_VERSION="$MYOS_ROOT/target/.myos-llvm-dev-version"
 MYOS_X11_FONTS_VERSION="$MYOS_ROOT/target/.myos-x11-fonts-version"
 MYOS_MYOS_SRC_VERSION="$MYOS_ROOT/target/.myos-myos-src-version"
 MYOS_ZLIB_VERSION="$MYOS_ROOT/target/.myos-zlib-version"
@@ -1751,6 +1752,28 @@ myos_x11_dev_is_current() (
   done
 )
 
+# The llvm port's development tree as a package: nothing but that port's
+# outputs and the staging script.
+myos_llvm_dev_version_hash() (
+  h="$(
+    {
+      myos_dep_hash llvm
+      find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+    } | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+myos_llvm_dev_is_current() (
+  [ -f "$MYOS_LLVM_DEV_VERSION" ] \
+    && [ "$(cat "$MYOS_LLVM_DEV_VERSION")" = "$(myos_llvm_dev_version_hash)" ] \
+    || return 1
+  for arch in x86_64 aarch64 riscv64; do
+    [ -f "$MYOS_ROOT/target/llvm-dev-${arch}/llvm-config" ] || return 1
+  done
+)
+
 myos_zlib_version_hash() (
   h="$(
     {
@@ -2349,12 +2372,18 @@ myos_rustc_version_hash() (
 
 # Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
 # arches MYOS_RUSTC_ARCHES lists (all by default).
+if myos_self_host; then
+  MYOS_RUSTC_ARCHES="$(uname -m)"
+fi
+MYOS_RUSTC_ARCHES="${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}"
 myos_rustc_is_current() (
-  h="$(myos_rustc_version_hash)"
-  for arch in ${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}; do
+  h="$(myos_self_host || myos_rustc_version_hash)"
+  for arch in $MYOS_RUSTC_ARCHES; do
     stamp="$MYOS_ROOT/target/.myos-rustc-${arch}-version"
-    [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ] || return 1
-    [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] && [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1
+    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
+    [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] || return 1
+    # No cargo from a build on myos yet (packages/rustc/build.sh).
+    myos_self_host || [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1
   done
 )
 

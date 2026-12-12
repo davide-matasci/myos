@@ -201,13 +201,15 @@ pub fn fifo_ends(id: usize) -> Option<(u8, u8, u32, u32)> {
 }
 
 /// Attach one open of a named FIFO. Readers see EOF only once every writer
-/// is gone, so (re)opening a writer clears the "closed" state.
-pub fn fifo_attach(id: usize, read: bool, write: bool) -> bool {
+/// is gone, so (re)opening a writer clears the "closed" state. Returns the
+/// FIFO's state with this open in it, as [`fifo_ends`] gives it, taken
+/// under the same lock: whether the peer is there at that moment is what
+/// the open goes by (`task::fd_open_fifo`).
+pub fn fifo_attach(id: usize, read: bool, write: bool) -> Option<(u8, u8, u32, u32)> {
+    let ends;
     {
         let mut pipes = PIPES.lock();
-        let Some(p) = pipes.get_mut(id).and_then(|s| s.as_mut()) else {
-            return false;
-        };
+        let p = pipes.get_mut(id).and_then(|s| s.as_mut())?;
         if read {
             p.readers = p.readers.saturating_add(1);
             p.read_opens = p.read_opens.wrapping_add(1);
@@ -217,10 +219,11 @@ pub fn fifo_attach(id: usize, read: bool, write: bool) -> bool {
             p.write_opens = p.write_opens.wrapping_add(1);
         }
         p.write_closed = p.writers == 0;
+        ends = (p.readers, p.writers, p.read_opens, p.write_opens);
     }
     // A blocked FIFO open on the other side waits for this count to move.
     notify(id);
-    true
+    Some(ends)
 }
 
 /// Read what the pipe holds into `out`: the bytes read, 0 at the end (empty,
