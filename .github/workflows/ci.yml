@@ -5,16 +5,26 @@ on:
     branches: [master, main]
   pull_request:
     branches: [master, main]
-    # `labeled`: adding `ci:full` or `ci:prerelease` runs CI again with the
-    # label in force; other labels start a run whose jobs are all skipped.
+    # `labeled`: adding `ci:full`, `ci:toolchain` or `ci:prerelease` runs CI
+    # again with the label in force; other labels start a run whose jobs are
+    # all skipped.
     types: [opened, synchronize, reopened, labeled]
   schedule:
-    # Daily: every boot test (a pull request runs what its change needs).
-    - cron: '0 0 * * *'
+    # Daily: every boot test (a pull request runs what its change needs)
+    # but the compilers built on myos, hours on a runner.
+    - cron: '0 0 2-31 * *'
+    # Monthly, in the daily run's place on the 1st: those too (the
+    # `toolchain` and `toolchain-rust` boots, docs/testing.md). The runtime
+    # job below knows the run by this line: change both together.
+    - cron: '0 0 1 * *'
   workflow_dispatch:
     inputs:
       full_boot:
         description: Run every boot test
+        type: boolean
+        default: false
+      toolchain:
+        description: Build the compilers on myos too (hours)
         type: boolean
         default: false
 
@@ -24,7 +34,7 @@ on:
 # A label that changes nothing gets a group of its own (its run id), so it
 # does not cancel the pull request's run in progress.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:prerelease') && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:toolchain' || github.event.label.name == 'ci:prerelease') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -42,7 +52,7 @@ defaults:
 jobs:
   # The ports workflow also checks wire-myos.py against the pinned nightly.
   ports:
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:prerelease'
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:toolchain' || github.event.label.name == 'ci:prerelease'
     uses: ./.github/workflows/ci-ports.yml
     secrets: inherit
 
@@ -58,4 +68,5 @@ jobs:
     uses: ./.github/workflows/ci-runtime.yml
     with:
       full_boot: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_boot) }}
+      toolchain: ${{ github.event.schedule == '0 0 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.toolchain) || contains(github.event.pull_request.labels.*.name, 'ci:toolchain') }}
     secrets: inherit

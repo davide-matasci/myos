@@ -208,6 +208,11 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   tests name in their tags are installed from the build's own mirror
   before them, four at a time. Label a pull request
   `ci:full` when the planner's rules would miss what it touches.
+  Everything but the compilers built on myos (the `toolchain` and
+  `toolchain-rust` boots, hours on a runner): those run once a month, on a
+  dispatch with `toolchain: true`, on a pull request labelled
+  `ci:toolchain` and on one that changes what they build
+  (`docs/testing.md`, "In CI").
 - On master (a push or the daily run) the **iso** job builds the x86_64
   hybrid ISO with the Linux layer in it and the **publish** job uploads it
   and the packages to the rolling GitHub release `rolling`, get-myos's
