@@ -2524,6 +2524,14 @@ ssize_t myos_socket_dgram_write(int fd, const void *buf, size_t cnt) {
 /* sock_adopt for a /net/unix conversation, `rest` its "N/data": a stream
  * or a record socket as its ctl says, connected or a listener as its
  * status says. Its names are not known (getsockname: unnamed). */
+/* An adopted fd's O_NONBLOCK: a duplicate made in this process has the
+ * flag of the fd it was made from in fdio.c's mask (dup_nonblock, proc.c),
+ * and from here on in the table, where fcntl changes it. */
+static void sock_take_nonblock(struct myos_sock *s, int fd) {
+    s->nonblock = myos_fd_nonblock_get(fd);
+    myos_fd_nonblock_clear(fd);
+}
+
 static struct myos_sock *un_adopt(int fd, const char *rest) {
     char path[64];
     char buf[32];
@@ -2540,6 +2548,7 @@ static struct myos_sock *un_adopt(int fd, const char *rest) {
     s->conv = id;
     s->data_fd = fd;
     s->family = AF_UNIX;
+    sock_take_nonblock(s, fd);
     s->type = SOCK_STREAM;
     if (conv_path(path, sizeof path, s->proto_path, id, "ctl") >= 0 && (ctl = open(path, O_RDONLY)) >= 0) {
         n = read(ctl, buf, sizeof buf);
@@ -2565,7 +2574,8 @@ static struct myos_sock *un_adopt(int fd, const char *rest) {
  * /net/udp/N/data or /net/unix/N/data. Its state is the conversation's: a
  * TCP or unix status of "connected" or a listener's; a UDP socket's local
  * address and peer, asked of netd. What the process it came from kept to
- * itself (O_NONBLOCK, a TCP peer's address) is lost. NULL (errno
+ * itself (O_NONBLOCK, a TCP peer's address) is lost; a duplicate made in
+ * this process keeps its O_NONBLOCK (sock_take_nonblock). NULL (errno
  * untouched) when the fd is no such socket. */
 static struct myos_sock *sock_adopt(int fd) {
     char link[32] = "/proc/self/fd/";
@@ -2611,6 +2621,7 @@ static struct myos_sock *sock_adopt(int fd) {
     s->conv = id;
     s->data_fd = fd;
     s->type = type;
+    sock_take_nonblock(s, fd);
     /* A TCP one's family is not known (taken for AF_INET); a UDP one's is
      * its address's. */
     s->family = AF_INET;

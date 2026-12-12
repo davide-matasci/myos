@@ -146,10 +146,6 @@ void myos_fd_nonblock_clear(int fd) {
     myos_fd_nonblock_set(fd, 0);
 }
 
-void myos_fd_nonblock_dup(int from, int to) {
-    myos_fd_nonblock_set(to, myos_fd_nonblock_get(from));
-}
-
 /* A directory listing kept per fd (mlibc's sysdeps) goes with the fd. */
 void __myos_dir_closed(int fd) __attribute__((weak));
 void __myos_dir_closed(int fd) { (void)fd; }

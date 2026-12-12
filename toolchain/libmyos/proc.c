@@ -31,11 +31,29 @@ static int myos_nosys(void) {
 
 /* ---- the fd table ---------------------------------------------------- */
 
+/* O_NONBLOCK is the libc's, kept per fd (fdio.c; a socket's in socket.c),
+ * while POSIX has it on the open file a duplicate shares: a new fd takes
+ * the flag of the one it was made from. Without that a program that makes
+ * a socket non-blocking and reads a duplicate of it until EAGAIN waits
+ * forever (tokio's signal pipe). A change after the dup still reaches one
+ * fd only. A duplicate of a socket is not in the table yet: its flag waits
+ * in fdio.c's mask, where a plain read finds it, and goes into the table
+ * with the fd (sock_adopt). */
+static void dup_nonblock(int from, int to) {
+    int fl = myos_socket_fcntl(from, F_GETFL, 0);
+    myos_fd_nonblock_set(to, fl >= 0 ? (fl & O_NONBLOCK) != 0 : myos_fd_nonblock_get(from));
+}
+
 int __myos_dup2(int oldfd, int newfd) {
     long ret = myos_syscall3(MYOS_SYS_DUPFD, oldfd, newfd, MYOS_DUP_EXACT);
     if (ret == (long)MYOS_SYSERR) {
         errno = EBADF;
         return -1;
+    }
+    if (oldfd != newfd) {
+        /* What newfd was is closed: a socket of the table goes with it. */
+        myos_socket_on_close(newfd);
+        dup_nonblock(oldfd, newfd);
     }
     return newfd;
 }
@@ -132,7 +150,7 @@ int __myos_fcntl(int fd, int cmd, long wide) {
             errno = EBADF;
             return -1;
         }
-        myos_fd_nonblock_dup(fd, (int)ret);
+        dup_nonblock(fd, (int)ret);
         return (int)ret;
     }
 

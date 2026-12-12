@@ -122,6 +122,15 @@ The library finds it by the fd's name (`/proc/self/fd/N` →
 `/net/udp/N/data`) and takes it on from the conversation's state; flags
 such as `O_NONBLOCK` are not passed on.
 
+`O_NONBLOCK` is the library's own, kept per fd (the kernel's reads wait),
+for sockets as for pipes. A duplicate (`dup`, `dup2`, `fcntl`'s
+`F_DUPFD`) takes the flag of the fd it is made from, so a program may make
+a socket non-blocking and read a duplicate of it until `EAGAIN` (tokio's
+signal pipe). A change after that reaches the one fd it is made on, where
+POSIX has it reach every duplicate. `ioctl(FIONBIO)` sets the same flag
+with mlibc (newlib has no such request). The test is `unix_dup`
+(`user/c/unix_smoke.c`).
+
 ### Name lookups
 
 libgloss's `getaddrinfo` (`netdb.c`) resolves `localhost` to `127.0.0.1`
