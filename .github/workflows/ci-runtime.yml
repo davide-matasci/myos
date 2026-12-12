@@ -8,8 +8,8 @@ on:
         type: boolean
         required: false
         default: false
-      # The compilers built on myos too (the `toolchain` boots).
-      toolchain:
+      # What myos builds of itself too (the `self-host` and `toolchain` boots).
+      self_host:
         type: boolean
         required: false
         default: false
@@ -32,9 +32,10 @@ jobs:
   # Which boot tests the change needs (docs/testing.md, "In CI"): every
   # test carries tags, and the changed paths select them. A push to
   # master, the daily run, a dispatch with full_boot and the `ci:full`
-  # label run everything but the compilers built on myos (hours: the
-  # monthly run, a dispatch with toolchain, the `ci:toolchain` label and a
-  # change to what they build); documentation alone boots nothing. The long
+  # label run everything but what myos builds of itself (the system and
+  # the compilers, hours: the monthly run, a dispatch with self_host, the
+  # `ci:self-host` label and a change to what they build); documentation
+  # alone boots nothing. The long
   # tests get boots of their own, so a full run is a dozen boots of ten
   # minutes in parallel, not one of thirty.
   plan:
@@ -58,7 +59,7 @@ jobs:
         run: |
           set -- --event "${{ github.event_name }}"
           if [ "${{ inputs.full_boot }}" = true ]; then set -- "$@" --all; fi
-          if [ "${{ inputs.toolchain }}" = true ]; then set -- "$@" --toolchain; fi
+          if [ "${{ inputs.self_host }}" = true ]; then set -- "$@" --self-host; fi
           if [ "${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}" = true ]; then set -- "$@" --full-label; fi
           if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
             set -- "$@" --base "${{ github.event.pull_request.base.sha }}" --head HEAD

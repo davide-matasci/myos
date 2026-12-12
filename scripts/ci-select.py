@@ -9,10 +9,12 @@ ports built on it, a module's name, `linux` for the Linux layer; the
 kernel, the toolchain, the launcher, the scripts and the workflows select
 everything, documentation nothing. `smoke` (the quick basics) is always
 in. A push to master, the daily run, a dispatch with full_boot and a pull
-request labelled `ci:full` run everything but the compilers built on myos
-(the `toolchain` and `toolchain-rust` boots, hours on a runner): those run
-once a month, on a dispatch with `toolchain`, on a pull request labelled
-`ci:toolchain` and on one that changes what they build (TOOLCHAIN_PATHS).
+request labelled `ci:full` run everything but what myos builds of itself
+(SELF_HOST_GROUPS: the system in the `self-host` boot, a quarter of an
+hour, and the compilers in the `toolchain` and `toolchain-rust` ones,
+hours): those run once a month, on a dispatch with `self_host`, on a pull
+request labelled `ci:self-host` and on one that changes what they build
+(SELF_HOST_PATHS).
 
 Each arch has a primary machine (uefi, aarch64 with GICv3, riscv64 with
 the AIA) and variants (bios, bios with AMD's IOMMU, aarch64 with GICv2,
@@ -44,7 +46,7 @@ Writes GitHub outputs ($GITHUB_OUTPUT, stdout without it):
                    carries the layer), else empty
 and a summary to $GITHUB_STEP_SUMMARY when set.
 
-Usage: ci-select.py [--all] [--toolchain] [--event NAME] [--full-label]
+Usage: ci-select.py [--all] [--self-host] [--event NAME] [--full-label]
                     [--base SHA [--head REF]] [--changed PATH...]
 """
 import json
@@ -109,33 +111,38 @@ RPI3_ARGS = (
 # minutes of rustc under emulation, too long for the pkg boot, which would
 # install every package first); `disk` is the packages too large for the
 # pkg boot's /tmp/apps, whose tests install them on the scratch disk
-# themselves (the compilers: llvm, rustc); `pkg` is the packages' install from
+# themselves (the compilers: llvm, rustc); `self-host` is the system
+# built on myos with them (`self_kernel`, packages/myos-src: newlib,
+# LibreSSL, std, the kernel and the initramfs, twelve minutes on the
+# runner's CPU, with its sources fetched there and LLVM's C++ runtimes,
+# `self_sources` and `self_libcxx`); `pkg` is the packages' install from
 # the mirror (the runner's `packages` test, six minutes on riscv64), the
 # packages' and get-myos's tests on it and the `install` tests of the
 # boot disk, which build on the install too; `toolchain` is the compiler
 # built on myos (`self_llvm`, packages/myos-src: LLVM, clang and lld,
 # hours on the runner's CPU) and `toolchain-rust` the Rust compiler
-# (`self_rustc`), each in a run that asks for it alone (the monthly one,
-# `--toolchain`, or a change under its TOOLCHAIN_PATHS), on uefi alone
-# (TOOLCHAIN_GROUPS, TOOLCHAIN_MACHINE). A test tagged with two
+# (`self_rustc`); those three each in a run that asks for it alone (the
+# monthly one, `--self-host`, or a change under its SELF_HOST_PATHS), on
+# uefi alone (SELF_HOST_GROUPS, SELF_HOST_MACHINE). A test tagged with two
 # groups' tags is the first group's; what is tagged none of them is the
 # light boot's (a `heavy` test there, the heavy smoke, stays with the
 # rest).
 HEAVY_GROUPS = {
-    "toolchain": ("toolchain",), "toolchain-rust": ("toolchain-rust",),
+    "toolchain": ("toolchain",), "toolchain-rust": ("toolchain-rust",), "self-host": ("self-host",),
     "ostest": ("ostest",), "alpine": ("alpine",), "rust": ("rust",), "disk": ("disk",),
     "pkg": ("pkg", "install"),
 }
-# The boots that build a compiler, and the one machine they run on: x86,
-# on the runner's CPU.
-TOOLCHAIN_GROUPS = ("toolchain", "toolchain-rust")
-TOOLCHAIN_MACHINE = "uefi"
-# What each of them builds: a pull request that changes it boots it. The
-# libraries under them (mlibc, the C++ runtimes) change far more often
-# than they break a compiler's build: the monthly run covers those.
-TOOLCHAIN_PATHS = {
+# The boots that build myos or a compiler on myos, and the one machine
+# they run on: x86, on the runner's CPU.
+SELF_HOST_GROUPS = ("toolchain", "toolchain-rust", "self-host")
+SELF_HOST_MACHINE = "uefi"
+# What each of them builds: a pull request that changes it boots it. What
+# is under them (the kernel, mlibc, the C++ runtimes) changes far more
+# often than it breaks a build on myos: the monthly run covers that.
+SELF_HOST_PATHS = {
     "toolchain": re.compile(r"^(packages/llvm/|scripts/self-host-toolchain\.sh$)"),
     "toolchain-rust": re.compile(r"^(packages/rustc/|packages/llvm-dev/|scripts/self-host-toolchain\.sh$)"),
+    "self-host": re.compile(r"^(packages/myos-src/|scripts/self-host(-sources)?\.sh$)"),
 }
 # The memory of the Rust compiler's boot in MiB (`MYOS_X86_MEM`; the
 # launcher's 4608 for every other): cargo runs four rustc at a time, on
@@ -153,18 +160,19 @@ TOOLCHAIN_RUST_SCRATCH = "20"
 # the aarch64 Alpine boot takes 9 to 10 minutes, the aarch64 os-test and
 # pkg boots (every package's install first, python's library among them)
 # 8 on a good runner and 14 on a slow one; on riscv64 the light boot takes
-# 6, the os-test and pkg boots 11 and 12. The disk boot builds newlib,
+# 6, the os-test and pkg boots 11 and 12. The self-host boot builds newlib,
 # LibreSSL, std and the kernel on myos on x86_64 (`self_kernel`,
 # packages/myos-src: two and a half hours under TCG, minutes on the
 # runner's CPU), then LLVM's C++ runtimes (`self_libcxx`): 22 to 27
-# minutes before those, on the runner's CPU. The toolchain boot builds
+# minutes with the disk boot's tests, which ran before them in one boot
+# (the disk boot keeps its budget: 15 minutes on riscv64). The toolchain boot builds
 # mlibc, the runtimes and the compiler: as long as a job of GitHub's may
 # be, six hours, less what comes before the boot and after it (the build
 # took three hours and 25 minutes on one runner and four and 26 on another).
 # The Rust compiler's boot builds mlibc, the runtimes and rustc with its
 # standard libraries in 36 minutes (no LLVM: the llvm-dev package's).
 BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20,
-           "toolchain": 330, "toolchain-rust": 100}
+           "toolchain": 330, "toolchain-rust": 100, "self-host": 45}
 # A boot job's own limit in minutes (ci-runtime.yml's timeout-minutes):
 # over every budget but the toolchain boots', which have their own.
 JOB_TIMEOUT = 60
@@ -320,12 +328,12 @@ def classify(path, ports):
     return Everything, None
 
 
-def plan(changed, everything, ports, tests, toolchain=()):
+def plan(changed, everything, ports, tests, self_host=()):
     """The selection per machine (the tests it boots, and the tags they
     were selected by: `None` when it boots everything), whether the Linux
-    layer must be in the image, the tags, and the toolchain groups that
-    boot: those of `toolchain` (the run asks for them) and those a changed
-    path builds (TOOLCHAIN_PATHS).
+    layer must be in the image, the tags, and the self-host groups that
+    boot: those of `self_host` (the run asks for them) and those a changed
+    path builds (SELF_HOST_PATHS).
 
     A run of everything, and a change to what differs between an arch's
     machines (MACHINE_SPECIFIC), boot everything on every machine. A
@@ -338,14 +346,14 @@ def plan(changed, everything, ports, tests, toolchain=()):
     pull request's other changes boot the light tests there (`light`:
     True in the selection), the groups on x86."""
     tags = {"smoke"}
-    toolchain = set(toolchain)
+    self_host = set(self_host)
     all_on = set()  # the arches that run everything, variants too
     whole = False  # the change selects everything, not for one arch
     every_machine = everything
     groups_everywhere = everything
     if not everything:
         kinds = [classify(path, ports) for path in changed]
-        if all(what is None for what, _ in kinds) and not toolchain:
+        if all(what is None for what, _ in kinds) and not self_host:
             return {}, False, None, set()
         for path, (what, arch) in zip(changed, kinds):
             if what is None:
@@ -361,8 +369,8 @@ def plan(changed, everything, ports, tests, toolchain=()):
                 every_machine = True
             if GROUP_PATHS.match(path):
                 groups_everywhere = True
-            toolchain |= {g for g, paths in TOOLCHAIN_PATHS.items() if paths.match(path)}
-    tags |= toolchain
+            self_host |= {g for g, paths in SELF_HOST_PATHS.items() if paths.match(path)}
+    tags |= self_host
     tags_arg = ",".join(sorted(tags))
     by_tags = {n for n, t in tests.items() if t & tags}
     smoke = {n for n, t in tests.items() if "smoke" in t}
@@ -388,14 +396,14 @@ def plan(changed, everything, ports, tests, toolchain=()):
             names = {n for n in names if group_of(tests[n]) is None}
         selection[mid] = (names, mode, light)
         linux |= any("linux" in tests[n] for n in names)
-    return selection, linux, tags_arg, toolchain
+    return selection, linux, tags_arg, self_host
 
 
-def shards(mid, names, tests, tags_arg, toolchain=()):
+def shards(mid, names, tests, tags_arg, self_host=()):
     """The boots of one machine: the tests outside the long groups in one
     (by tags, or everything but the groups), each group with a selected
-    test in its own, whole; of the toolchain groups only those in
-    `toolchain`, on their machine."""
+    test in its own, whole; of the self-host groups only those in
+    `self_host`, on their machine."""
     machine = next(m for m in MACHINES if m[0] == mid)
     arch_word = machine[1]
     slow = 1.5 if machine[2] == "riscv64" else 1.0
@@ -419,7 +427,7 @@ def shards(mid, names, tests, tags_arg, toolchain=()):
         })
 
     groups = [] if machine[3] in ("amd", "plic") else [g for g in HEAVY_GROUPS if any(group_of(tests[n]) == g for n in names)]
-    groups = [g for g in groups if g not in TOOLCHAIN_GROUPS or (g in toolchain and mid == TOOLCHAIN_MACHINE)]
+    groups = [g for g in groups if g not in SELF_HOST_GROUPS or (g in self_host and mid == SELF_HOST_MACHINE)]
     light = {n for n in names if group_of(tests[n]) is None}
     skip = ",".join(t for gtags in HEAVY_GROUPS.values() for t in gtags)
     if light:
@@ -445,7 +453,7 @@ def shards(mid, names, tests, tags_arg, toolchain=()):
 
 def main(argv):
     everything = False
-    toolchain = False
+    self_host = False
     event = ""
     full_label = False
     base = head = None
@@ -454,8 +462,8 @@ def main(argv):
     for arg in it:
         if arg == "--all":
             everything = True
-        elif arg == "--toolchain":
-            toolchain = True
+        elif arg == "--self-host":
+            self_host = True
         elif arg == "--event":
             event = next(it)
         elif arg == "--full-label":
@@ -483,12 +491,12 @@ def main(argv):
 
     ports = load_ports()
     tests = load_tests(ports)
-    selection, linux, tags_arg, toolchain = plan(changed, everything, ports, tests, TOOLCHAIN_GROUPS if toolchain else ())
+    selection, linux, tags_arg, self_host = plan(changed, everything, ports, tests, SELF_HOST_GROUPS if self_host else ())
     boots = []
     for mid, *_ in MACHINES:
         if mid in selection:
             names, mode, _ = selection[mid]
-            boots += shards(mid, names, tests, mode, toolchain)
+            boots += shards(mid, names, tests, mode, self_host)
     if any(b["arch"] == "aarch64" for b in boots):
         boots.append({
             "id": "rpi3-smoke", "machine": "rpi3", "arch": "aarch64", "args": RPI3_ARGS, "gic": "", "iommu": "", "intc": "", "accel": "",
@@ -498,17 +506,16 @@ def main(argv):
     lines = []
     if everything:
         lines.append("Every test runs (a push to master, the daily run, a dispatch with full_boot or the `ci:full` label)"
-                     + (", the compilers built on myos too." if toolchain else
-                        " but the compilers built on myos (monthly, a dispatch with toolchain, the `ci:toolchain` label).")
-                     )
+                     + (", what myos builds of itself too." if self_host else
+                        " but what myos builds of itself (monthly, a dispatch with self_host, the `ci:self-host` label)."))
     else:
         lines.append(f"{len(changed)} changed path(s): {' '.join(changed[:20])}{' ...' if len(changed) > 20 else ''}")
         if not boots:
             lines.append("No boot test: documentation only.")
         else:
             lines.append(f"Tags: {tags_arg}")
-        if toolchain:
-            lines.append(f"The compilers built on myos: {', '.join(sorted(toolchain))}.")
+        if self_host:
+            lines.append(f"Built on myos: {', '.join(sorted(self_host))}.")
     for mid, *_ in MACHINES:
         if mid in selection:
             names, mode, light = selection[mid]
