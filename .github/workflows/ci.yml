@@ -57,6 +57,25 @@ jobs:
     uses: ./.github/workflows/ci-ports.yml
     secrets: inherit
 
+  # No bash, ksh or other shell's extension in a script (AGENTS.md, "Shell
+  # scripts are POSIX sh"). Beside the ports, not in their workflow: the
+  # check takes three minutes, and the build and the boots wait for
+  # nothing it says.
+  posix-sh:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease'
+    runs-on: ubuntu-latest
+    # In the container for its sh and the shells the check asks (yash).
+    container:
+      image: ghcr.io/davide-matasci/myos-ci:latest
+      options: -e HOME=/root
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: The scripts are POSIX sh
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/check-posix-sh.sh
+
   runtime:
     needs: ports
     # contents: write for the publish job (the rolling release on pushes to

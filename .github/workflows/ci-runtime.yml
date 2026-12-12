@@ -189,23 +189,6 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-      # The packages of the three arches (docs/packages.md): what the
-      # publish job puts on the rolling release after the boots pass, with
-      # each arch's boot files (get-myos --upgrade, docs/install.md) from
-      # the kernels this job already has.
-      - name: Build packages
-        env:
-          MYOS_SKIP_KERNEL_REBUILD: "1"
-        run: ./target/debug/myos packages
-
-      - name: Upload packages
-        uses: actions/upload-artifact@v7
-        with:
-          name: myos-packages
-          path: target/packages
-          if-no-files-found: error
-          retention-days: 7
-
       # The registry pushes the build step left running in the background.
       - name: Finish registry pushes
         if: always()
@@ -317,6 +300,52 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The packages of the three arches (docs/packages.md): what the publish
+  # job puts on the release after the boots pass, with each arch's boot
+  # files (get-myos --upgrade, docs/install.md), packed from the build's
+  # files as a boot packs its own arch's. For a run that publishes alone,
+  # and beside the boots: in the build job, every boot waited four minutes
+  # for packages none of them reads.
+  packages:
+    name: packages
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/davide-matasci/myos-ci:latest
+      options: -e HOME=/root
+    timeout-minutes: 30
+    needs: [plan, build]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      needs.plan.outputs.release != ''
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download CI build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-build
+
+      - name: Extract and assert CI artifacts
+        run: |
+          chmod +x scripts/*.sh
+          tar --zstd -xf ci-build.tar.zst
+          ./scripts/ci-assert-boot-artifacts.sh
+
+      - name: Build packages
+        env:
+          MYOS_SKIP_KERNEL_REBUILD: "1"
+        run: ./target/debug/myos packages
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: myos-packages
+          path: target/packages
+          if-no-files-found: error
+          retention-days: 7
+
   iso:
     # x86_64 hybrid ISO from the build outputs, for a run that publishes (the
     # plan's release): the image with everything in it (the Linux layer
@@ -378,13 +407,14 @@ jobs:
       run:
         shell: sh
     timeout-minutes: 15
-    needs: [plan, build, boot, iso]
+    needs: [plan, build, boot, packages, iso]
     if: >-
       always() &&
       !cancelled() &&
       needs.plan.outputs.release != '' &&
       needs.build.result == 'success' &&
       needs.boot.result == 'success' &&
+      needs.packages.result == 'success' &&
       needs.iso.result == 'success'
     permissions:
       contents: write
