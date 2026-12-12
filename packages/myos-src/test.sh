@@ -1,6 +1,9 @@
 # myos-src, installed on the scratch disk with the compiler it needs
 # (`disk`, the runner's disk_apps): myos builds what it is made of, with
 # its own rustc and no network.
+# A module in the `disk` boot, on every arch; the system itself, its
+# sources and the C++ runtimes in a boot of their own (`self-host`), which
+# CI runs once a month (docs/testing.md, "In CI"): a quarter of an hour.
 SELF_SRC=$DISK_APPS/myos-src/src/myos
 # The kernel's bare-metal target on this arch (scripts/self-host.sh).
 self_target() {
@@ -91,7 +94,7 @@ PY
 	rm -rf $ss
 }
 if [ "$(uname -m)" = x86_64 ]; then
-	t -t net,heavy,disk,exec,self -w 1200 self_sources self_sources
+	t -t net,heavy,self-host,exec,self -w 1200 self_sources self_sources
 fi
 # The kernel itself, with every module and no_std program (http among
 # them, over the LibreSSL and the newlib the script builds first), the C
@@ -155,7 +158,7 @@ self_kernel() {
 		&& [ "$(sha256sum /boot/boot/$sk_slot/initramfs | cut -d' ' -f1)" = "$(sha256sum $sk_fs | cut -d' ' -f1)" ]
 }
 if [ "$(uname -m)" = x86_64 ]; then
-	t -t net,heavy,disk,exec,self -w 1800 self_kernel self_kernel
+	t -t net,heavy,self-host,exec,self -w 1800 self_kernel self_kernel
 fi
 
 # After it, what the compiler is made of (scripts/self-host-toolchain.sh):
@@ -196,7 +199,7 @@ EOT
 	[ "$sl_said" = "built on myos 2" ]
 }
 if [ "$(uname -m)" = x86_64 ]; then
-	t -t net,heavy,disk,exec,self -w 3600 self_libcxx self_libcxx
+	t -t net,heavy,self-host,exec,self -w 3600 self_libcxx self_libcxx
 fi
 
 # And the compiler itself, in a boot of its own (`toolchain`: hours, on

@@ -802,7 +802,11 @@ MYOS_STD_MLIBC_VERSION="$MYOS_ROOT/target/.myos-std-mlibc-version"
 myos_std_mlibc_version_hash() (
   h="$(
     {
-      myos_dep_hash sysroot
+      # The sysroot by its sources, as every port over it: it has no output
+      # hash (scripts/ci-registry.sh, has_outputs_key), and a key that
+      # asked for one was undefined in every run, which built this port
+      # again each time, in a second stage of its own.
+      myos_sysroot_version_hash
       myos_dep_hash mlibc
       myos_dep_hash libcxx
       find "$MYOS_ROOT/user/std-mlibc" \( -name target -o -name Cargo.lock \) -prune -o -type f -print0 \

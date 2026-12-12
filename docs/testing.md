@@ -76,8 +76,9 @@ net,pkg,heavy,install,alpine-disk` and `test`.
 | `pkg` | need the packages of this build, installed as apps or from the mirror itself. Every package's own test has `pkg` and its package's name |
 | `heavy` | take minutes under TCG: the curated os-test list, the Alpine apk installs, the heavy smoke with the apps |
 | `alpine-disk` | mount the Alpine roots the host prepares: rustc, Python (with GNU coreutils, bash and diffutils), an X client (`linux-compat/alpine-disks.sh`, built once into `target/alpine-<arch>.img`, attached as `/dev/nvme2n1/data`) |
-| `disk` | install their package themselves, on the scratch disk (the runner's `disk_apps`): the compilers, `llvm` and `rustc`, and the system's source built with them, `myos-src` (and its sources fetched again on myos, `self_sources`, which needs GitHub, crates.io, static.rust-lang.org and the other upstreams); and LLVM's C++ runtimes built on myos with the `cmake` package, `self_libcxx`, from llvm-project fetched there). `/tmp/apps` is a tmpfs, so what is installed there is in the kernel heap: 1 GiB at most for every package of the boot together, and 128 MiB a file. The runner's `packages` test leaves them out |
-| `toolchain` | build the compiler on myos (`self_llvm`: mlibc, the C++ runtimes, then LLVM, clang and lld, `scripts/self-host-toolchain.sh`): hours on the runner's CPU, so on x86_64 alone, in a boot of its own that only a run of every test has |
+| `disk` | install their package themselves, on the scratch disk (the runner's `disk_apps`): the compilers, `llvm` and `rustc`, and a kernel module built with them from the system's source, `myos-src` (`self_module`). `/tmp/apps` is a tmpfs, so what is installed there is in the kernel heap: 1 GiB at most for every package of the boot together, and 128 MiB a file. The runner's `packages` test leaves them out |
+| `self-host` | build the system on myos, from the `myos-src` package on the scratch disk (`self_kernel`: newlib, LibreSSL, std, the kernel and the initramfs, which the launcher then boots; its sources fetched again on myos, `self_sources`, which needs GitHub, crates.io, static.rust-lang.org and the other upstreams; and LLVM's C++ runtimes built with the `cmake` package, `self_libcxx`, from llvm-project fetched there): a quarter of an hour on the runner's CPU, on x86_64 alone, in a boot of its own that CI runs once a month ("In CI") |
+| `toolchain` | build the compiler on myos (`self_llvm`: mlibc, the C++ runtimes, then LLVM, clang and lld, `scripts/self-host-toolchain.sh`): hours on the runner's CPU, so on x86_64 alone, in a boot of its own that CI runs once a month ("In CI") |
 | `toolchain-rust` | build the Rust compiler on myos (`self_rustc`: mlibc, the C++ runtimes, then rustc and its standard libraries against the `llvm-dev` package, 36 minutes on the runner's CPU): the same, in another boot of its own, with 12 GiB of memory and a 20 GiB scratch disk |
 | `install` | change the boot disk: `get-myos --upgrade` and `--install` on the scratch disk (`docs/install.md`) |
 | `smoke` | are the quick basics: the shell, exec, the basic programs, the filesystems on the scratch disk, `heap mini`; about two minutes |
@@ -378,10 +379,21 @@ change touches, and writes the boot job's matrix. `scripts/ci-select.py
 
 `smoke` is always in. A push to master, the daily run, a dispatch of
 `ci.yml` with `full_boot: true` and a pull request labelled `ci:full` run
-everything on every machine. The image carries the Linux layer
+everything on every machine, but what myos builds of itself (the
+`self-host`, `toolchain` and `toolchain-rust` boots, below): the system
+took twelve of its boot's twenty-one minutes, the longest of a run, and
+the compilers three of the three and a half hours a run of everything
+took with them. Those run once a month (the scheduled run of the 1st),
+on a dispatch of `ci.yml` with `self_host: true` and on a pull request
+labelled `ci:self-host`; no changed path selects them, not even their
+own scripts and packages. A breakage is thus found up to a month late:
+label the pull request `ci:self-host` when a change is likely to matter
+to them (`packages/myos-src`, `packages/llvm`, `packages/rustc`,
+`scripts/self-host*.sh`, the kernel's build, mlibc, the C++ runtimes).
+The image carries the Linux layer
 (`MYOS_CI_FEATURES=linux_compat`) when a `linux` test runs. Adding the
-`ci:full` or `ci:prerelease` label (`docs/packages.md`, "Publishing")
-starts the run again with it; another label starts nothing.
+`ci:full`, `ci:self-host` or `ci:prerelease` label (`docs/packages.md`,
+"Publishing") starts the run again with it; another label starts nothing.
 
 ### Machines
 
@@ -407,11 +419,12 @@ in a boot of its own: `ostest` (the curated os-test list), `alpine` (the
 apk installs), `rust` (the rust package's tests), `disk` (the llvm and
 rustc packages': the compilers, installed on the scratch disk) and `pkg` (the packages'
 install, their tests and get-myos's, and the `install` tests). One light
-boot runs everything else. A full run is thus six boots per machine,
-and two more on uefi: `toolchain`, the compiler built on myos, and
-`toolchain-rust`, the Rust compiler, which no
-selection by changed paths boots (five and a half hours of budget for the
-first, which builds LLVM, and 100 minutes for the second, in
+boot runs everything else. A full run is thus six boots per machine;
+the monthly one has three more on uefi: `self-host`, the system built on
+myos, `toolchain`, the compiler, and `toolchain-rust`, the Rust compiler,
+which a pull request boots only with
+the `ci:self-host` label (five and a half hours of budget for the
+second, which builds LLVM, and 100 minutes for the third, in
 jobs with a limit of their own, where every other boot job has an hour).
 
 The x86 boots run under KVM, on the runner's CPU; the aarch64 and riscv64
