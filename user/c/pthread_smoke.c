@@ -44,6 +44,30 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The boot runner keeps fd 3 on the console while it captures stdout
+ * and stderr. Time on the main thread, outside the contended loops. */
+static const char *test_name;
+static long last_ms;
+
+static void elapsed(const char *phase) {
+    if (!test_name) {
+        return;
+    }
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) {
+        return;
+    }
+    long ms = t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+    if (phase) {
+        char line[128];
+        int n = snprintf(line, sizeof line, "TIME %s %s %ld ms\n", test_name, phase, ms - last_ms);
+        if (n > 0 && (size_t)n < sizeof line) {
+            write(3, line, n);
+        }
+    }
+    last_ms = ms;
+}
+
 static int fail(const char *what, int rc) {
     printf("[ FAIL ] pthread %s (rc %d)\n", what, rc);
     return 1;
@@ -199,6 +223,7 @@ static int alone(void) {
     }
     pthread_key_delete(key);
 
+    elapsed("single-thread");
     /* Nobody signals: the wait ends at its deadline, the mutex held again.
      * The wait is measured from the reading the deadline is built on: the
      * wait ends once the clock reads the deadline, so a yardstick taken
@@ -246,6 +271,7 @@ static int alone(void) {
             return 1;
         }
     }
+    elapsed("timed-waits");
     /* The same while wakes for other addresses keep coming: none of them
      * ends this wait (issue #520: one returned 0 on a busy machine). */
     pthread_t noisy;
@@ -440,6 +466,7 @@ static int with_threads(void) {
         return 1;
     }
 
+    elapsed("mutex");
     pthread_create(&t[0], NULL, produce, NULL);
     pthread_create(&t[1], NULL, consume, NULL);
     pthread_create(&t[2], NULL, consume, NULL);
@@ -451,6 +478,7 @@ static int with_threads(void) {
         return 1;
     }
 
+    elapsed("queue");
     shared_file = tmpfile();
     if (!shared_file || (rc = pthread_key_create(&key, destructor)) != 0) {
         return fail("tmpfile or key", rc);
@@ -485,6 +513,7 @@ static int with_threads(void) {
         return 1;
     }
 
+    elapsed("thread-state-stdio");
     /* readdir_r: the root's entries into the caller's buffer. */
     DIR *root = opendir("/");
     struct dirent entry, *e;
@@ -516,6 +545,7 @@ static int with_threads(void) {
         return fail("pthread_exit", cleaned);
     }
 
+    elapsed("readdir-once-exit");
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -542,6 +572,7 @@ static int with_threads(void) {
     }
     pthread_attr_destroy(&attr);
 
+    elapsed("detach");
     for (long i = 0; i < 150; i++) {
         pthread_t one;
         if ((rc = pthread_create(&one, NULL, identity, (void *)i)) != 0) {
@@ -669,6 +700,7 @@ static int locks(void) {
         return 1;
     }
 
+    elapsed("rwlock");
     if ((rc = pthread_barrier_init(&barrier, NULL, WORKERS)) != 0) {
         return fail("barrier_init", rc);
     }
@@ -684,6 +716,7 @@ static int locks(void) {
         return 1;
     }
 
+    elapsed("barrier");
     pthread_spin_init(&spin, 0);
     for (int i = 0; i < WORKERS; i++) {
         pthread_create(&t[i], NULL, spinner, NULL);
@@ -697,6 +730,7 @@ static int locks(void) {
         return 1;
     }
 
+    elapsed("spinlock");
     /* A condition variable on CLOCK_MONOTONIC: its deadline is on that clock,
      * which counts from boot, far behind the time of day. */
     pthread_condattr_t ca;
@@ -1043,12 +1077,34 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "exec-ok") == 0) {
         return 0;
     }
-    if (alone() || with_threads() || locks() || cancellation() || exec_threads(argv[0])) {
+    if (argc == 3 && strcmp(argv[1], "--timing") == 0) {
+        test_name = argv[2];
+        elapsed(NULL);
+    }
+    if (alone()) {
         return 1;
     }
+    elapsed("noisy-waits");
+    if (with_threads()) {
+        return 1;
+    }
+    elapsed("create-join");
+    if (locks()) {
+        return 1;
+    }
+    elapsed("monotonic-wait");
+    if (cancellation()) {
+        return 1;
+    }
+    elapsed("cancel");
+    if (exec_threads(argv[0])) {
+        return 1;
+    }
+    elapsed("exec");
     if (fork_busy(argv[0], NULL, BUSY_THREADS, 100)) {
         return 1;
     }
+    elapsed("fork-malloc");
 #ifndef __MLIBC_POSIX_OPTION
     /* Not on mlibc (its headers define the __MLIBC_* options): its fork
      * holds the allocator's locks and not stdio's, so a child forked while
@@ -1056,10 +1112,12 @@ int main(int argc, char **argv) {
     if (fork_busy_stdio(argv[0])) {
         return 1;
     }
+    elapsed("fork-stdio");
 #endif
     if (many_threads()) {
         return 1;
     }
+    elapsed("100-threads");
     printf("[ OK ] pthread\n");
     return 0;
 }

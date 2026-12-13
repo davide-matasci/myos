@@ -163,7 +163,7 @@ t -t fs uio $SMOKES/uio_smoke
 # flockfile, readdir_r, 150 threads started and joined, read-write locks,
 # barriers, spin locks, a CLOCK_MONOTONIC condition wait, cancellation, and
 # forks while other threads keep malloc and stdio busy (pthread_smoke.c).
-t -t sched pthread $SMOKES/pthread_smoke
+t -t sched pthread $SMOKES/pthread_smoke --timing pthread
 # netfs conversations: a connect to 127.0.0.1 nobody listens on is refused
 # at once, and 200 sockets closed right after socket() leak none
 # (netconv_smoke.c).

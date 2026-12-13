@@ -212,6 +212,12 @@ runs only, and restore it afterwards.
 
 ## Measuring
 
+`cargo run -- riscv64 test --tags pthread` runs both C libraries' thread
+tests. The runner asks each program for phase times on fd 3, for example
+`TIME pthread spinlock 123 ms`. These are elapsed milliseconds on the
+guest's monotonic clock, including time waiting for other threads. The
+ordinary `TEST` lines still give the result of each whole test.
+
 `/bin/etc/bench` (`user/c/bench.c`, in the tests module) times the kernel's
 common paths: a bare syscall, small and 16 KiB reads and writes of a tmpfs
 file, `stat`, `open`, pipes, `fork`, `mmap`, a path loop in one process and
