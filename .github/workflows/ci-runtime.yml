@@ -330,6 +330,9 @@ jobs:
           MYOS_X86_MEM: ${{ matrix.mem }}
           # The scratch disk's size in GiB (the launcher's 8 when unset).
           MYOS_SCRATCH_GIB: ${{ matrix.scratch }}
+          # Let EDK2 use the emulated PCI USB controllers before myos
+          # sets up the RISC-V IOMMU (docs/iommu.md).
+          MYOS_RISCV_IOMMU_BARE: "1"
           # The riscv64 boots' interrupt controllers (the AIA when unset,
           # `plic` on the riscv64-plic machine).
           MYOS_RISCV_INTC: ${{ matrix.intc }}

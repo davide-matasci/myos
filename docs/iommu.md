@@ -91,6 +91,13 @@ MSI only.
   unit and says so once.
 - **The RISC-V IOMMU needs QEMU 9.2 or later** (Ubuntu 24.04 has 8.2).
   Without it the launcher says so once and boots without.
+  For test boots CI sets `MYOS_RISCV_IOMMU_BARE=1` to start the emulated
+  unit in Bare mode (`riscv-iommu-pci,off=off`). This permits untranslated
+  DMA from the virtual devices during firmware startup. In QEMU's default
+  Off mode the USB controllers cannot read EDK2's transfer descriptors,
+  leading to repeated EHCI resets and long waits. The kernel sets the
+  unit to Off while installing its own tables in either case. Normal
+  boots and local tests without the variable keep QEMU's default.
 - **The `pc` machine has no IOMMU** (`MYOS_X86_MACHINE=pc`,
   `docs/platform.md`).
 - **The UEFI boots run OVMF from edk2-stable202505** (the launcher's

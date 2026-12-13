@@ -1540,7 +1540,12 @@ fn qemu_riscv64(image: &Path, ci: bool) -> Command {
     // kernel's `iommu/riscv.rs` on every boot that has it (`/dev/pci`'s
     // devices confined).
     if riscv64_iommu() {
-        cmd.arg("-device").arg("riscv-iommu-pci");
+        // QEMU starts with DMA blocked. EDK2 tries to use the PCI USB
+        // controllers before it has set up the IOMMU and waits for each
+        // transfer to time out. For CI's emulated devices, start in Bare
+        // mode until the kernel programs the same unit as usual.
+        let bare = ci && std::env::var("MYOS_RISCV_IOMMU_BARE").as_deref() == Ok("1");
+        cmd.arg("-device").arg(if bare { "riscv-iommu-pci,off=off" } else { "riscv-iommu-pci" });
     }
     cmd.arg("-cpu")
         .arg("rv64")
