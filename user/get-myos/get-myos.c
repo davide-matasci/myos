@@ -296,6 +296,12 @@ typedef struct {
     int err;
     char where[PATH_MAX_GV];
     char root_path[PATH_MAX_GV];
+    /* The directory the last entry went into, open (-1: none yet), and its
+     * path below the root: the archive lists a directory's files together,
+     * and each of them would otherwise make and open every directory of
+     * its path again. */
+    int dir;
+    char dir_path[PATH_MAX_GV];
 } unpack;
 
 /* The first write that failed: its path and errno. */
@@ -389,7 +395,9 @@ static int link_stays_in_app(const char *name, const char *target) {
 
 /* Open the parent of `path`, making each missing directory. Every lookup is
  * relative to a directory already opened without following symlinks. The
- * returned descriptor is `u->root` when the entry is directly below it. */
+ * descriptor is the unpacker's (`u->root`, or `u->dir`, which stays open
+ * for the entries that follow in the same directory): not the caller's to
+ * close. */
 static int unpack_parent(unpack *u, char *path, char **base) {
     char *slash = strrchr(path, '/');
     if (slash == NULL) {
@@ -398,6 +406,11 @@ static int unpack_parent(unpack *u, char *path, char **base) {
     }
     *slash = '\0';
     *base = slash + 1;
+    if (u->dir >= 0 && strcmp(u->dir_path, path) == 0) {
+        return u->dir;
+    }
+    char dir_path[PATH_MAX_GV];
+    strcpy(dir_path, path);
     int fd = u->root;
     char *part = path;
     for (;;) {
@@ -424,6 +437,11 @@ static int unpack_parent(unpack *u, char *path, char **base) {
         }
         fd = child;
         if (next == NULL) {
+            if (u->dir >= 0) {
+                close(u->dir);
+            }
+            u->dir = fd;
+            strcpy(u->dir_path, dir_path);
             return fd;
         }
         part = next + 1;
@@ -477,9 +495,6 @@ static int unpack_entry(tar *t, char type, const char *name, const char *link, u
                 close(dir);
             }
         }
-        if (parent != u->root) {
-            close(parent);
-        }
         if (err != 0) {
             unpack_failed(u, where, err);
         }
@@ -489,9 +504,6 @@ static int unpack_entry(tar *t, char type, const char *name, const char *link, u
     (void)unlinkat(parent, base, 0);
     if (type == '2') {
         err = symlinkat(target, parent, base) == 0 ? 0 : errno;
-        if (parent != u->root) {
-            close(parent);
-        }
         if (err != 0) {
             unpack_failed(u, where, err);
         }
@@ -499,9 +511,6 @@ static int unpack_entry(tar *t, char type, const char *name, const char *link, u
     }
     u->fd = openat(parent, base, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0755);
     err = errno;
-    if (parent != u->root) {
-        close(parent);
-    }
     if (u->fd < 0) {
         unpack_failed(u, where, err);
         return 0;
@@ -618,6 +627,7 @@ static int fetch_unpack(const char *url, const char *dir, char *hex, long long s
     s.t.ctx = &s.u;
     s.u.fd = -1;
     s.u.root = -1;
+    s.u.dir = -1;
     if (under_root(s.u.root_path, dir) != 0) {
         unpack_failed(&s.u, dir, ENAMETOOLONG);
         return unpack_error(&s.u, size);
@@ -640,6 +650,9 @@ static int fetch_unpack(const char *url, const char *dir, char *hex, long long s
     int members = gunzip_fd(fd, stream_in, stream_out, &s);
     unpack_end(&s.t);
     free(s.t.meta);
+    if (s.u.dir >= 0) {
+        close(s.u.dir);
+    }
     close(s.u.root);
     int rc = download_close(fd, pid);
     sha256_hex(&s.sha, hex);
