@@ -247,6 +247,7 @@ fn ensure_built(manifest_dir: &Path, port: &ports::Port, arch: &str) {
     else {
         return;
     };
+    assert!(std::env::var_os("MYOS_CI_MIRRORS").is_none(), "missing prebuilt package input {ready}");
     eprintln!("==> packages: {ready} missing; running {script}");
     let status = Command::new("sh")
         .arg(manifest_dir.join(script))
@@ -258,6 +259,17 @@ fn ensure_built(manifest_dir: &Path, port: &ports::Port, arch: &str) {
 
 /// Build the packages of every architecture (`cargo run -- packages`).
 pub fn build_all(manifest_dir: &Path) -> PathBuf {
+    // CI has built every port. Each architecture writes disjoint files
+    // and can run its gzip processes beside the others. A local build
+    // may still run a port's build script for all arches, so stays serial.
+    if let Ok(arches) = std::env::var("MYOS_CI_MIRRORS") {
+        std::thread::scope(|scope| {
+            for arch in arches.split_whitespace() {
+                scope.spawn(move || build(manifest_dir, arch));
+            }
+        });
+        return manifest_dir.join("target/packages");
+    }
     let mut out = PathBuf::new();
     for arch in ["x86_64", "aarch64", "riscv64"] {
         out = build(manifest_dir, arch);

@@ -37,14 +37,13 @@ for arch_hello in \
   require "target/${arch_hello}" || missing=1
 done
 
-# Every file the ports ship, from their descriptors (scripts/ports.sh
-# --all-files all): the ELFs, manifests, data files and trees the initramfs
-# (image ports) and the packages (a full boot serves them) are packed from.
+# The image ports supply the initramfs. The launcher checks the
+# architecture's mirror separately when the boot needs one.
 while read -r f; do
   [ -n "$f" ] || continue
   require "$f" || missing=1
 done <<EOF
-$(./scripts/ports.sh --all-files all)
+$(./scripts/ports.sh --all-files image)
 EOF
 
 # The Raspberry Pi 3's boot files (the rpi3 boot; boot/rpi3/build.sh).
@@ -55,7 +54,7 @@ done
 if [ "$missing" -ne 0 ]; then
   echo "::error::ci-build.tar.zst is incomplete for boot/boot-mini."
   echo "::error::The build job must pack these via scripts/ci-pack-build-artifacts.sh"
-  echo "::error::(kernels --print-members + ports.sh --all-files all). Boot jobs do not rebuild."
+  echo "::error::(kernels --print-members + ports.sh --all-files image). Boot jobs do not rebuild."
   echo "target/ listing:"
   ls -la target/ 2>&1 | head -200 || true
   exit 1

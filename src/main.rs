@@ -630,7 +630,18 @@ fn start_package_mirror(arch: &str, mode: &Mode) {
     if !sel.needs_network() {
         return;
     }
-    let dir = packages::build(&root, arch);
+    let dir = if std::env::var_os("MYOS_CI_MIRROR").is_some() {
+        // A boot job has the build's packages, without the trees that
+        // made them. Never try to rebuild a missing artifact here.
+        let dir = root.join("target/packages");
+        for file in ["index.txt", "packages.txt", "boot.txt"] {
+            let path = dir.join(format!("{arch}-{file}"));
+            assert!(path.is_file(), "missing CI package file {}", path.display());
+        }
+        dir
+    } else {
+        packages::build(&root, arch)
+    };
     if packages::serve_mirror(dir, arch) {
         eprintln!("package mirror: serving target/packages on 127.0.0.1:{}", packages::MIRROR_PORT);
     } else {

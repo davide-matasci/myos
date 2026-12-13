@@ -47,6 +47,7 @@ jobs:
     outputs:
       boots: ${{ steps.plan.outputs.boots }}
       features: ${{ steps.plan.outputs.features }}
+      mirrors: ${{ steps.plan.outputs.mirrors }}
       release: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
@@ -133,8 +134,16 @@ jobs:
           chmod +x scripts/*.sh
           ./scripts/ci-build-pull-and-kernels.sh
 
-      - name: Host unit tests (the module ABI's status lines; PS/2 decode; ext2 against e2fsprogs; FAT against dosfstools; the Intel and MediaTek Wi-Fi drivers against their models; netd's patched smoltcp)
+      - name: Pack mirrors and run host unit tests (the module ABI's status lines; PS/2 decode; ext2 against e2fsprogs; FAT against dosfstools; the Intel and MediaTek Wi-Fi drivers against their models; netd's patched smoltcp)
+        env:
+          MYOS_SKIP_KERNEL_REBUILD: "1"
+          MYOS_CI_MIRRORS: ${{ needs.plan.outputs.release != '' && 'x86_64 aarch64 riscv64' || needs.plan.outputs.mirrors }}
         run: |
+          # Overlap the three independent packers with the host tests.
+          if [ -n "$MYOS_CI_MIRRORS" ]; then
+            ./target/debug/myos packages &
+            mirrors=$!
+          fi
           # dosfstools and mtools are in the Dockerfile; an image built
           # before them (it is rebuilt from master) installs them here.
           command -v fsck.fat > /dev/null && command -v mtype > /dev/null \
@@ -147,6 +156,7 @@ jobs:
           cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib
           # The packer a build on myos ends with (scripts/self-host.sh).
           cargo test --manifest-path user/mkinitramfs/Cargo.toml
+          if [ -n "$MYOS_CI_MIRRORS" ]; then wait "$mirrors"; fi
 
       # The Raspberry Pi 3's boot files (boot/rpi3/build.sh, the rpi3 boot):
       # U-Boot, built with the GNU aarch64 cross compiler, cached by what
@@ -187,6 +197,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+      - name: Upload x86_64 mirror
+        if: needs.plan.outputs.release != '' || contains(needs.plan.outputs.mirrors, 'x86_64')
+        uses: actions/upload-artifact@v7
+        with:
+          name: myos-packages-x86_64
+          path: target/packages/x86_64-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release == '' && 1 || 7 }}
+
+      - name: Upload aarch64 mirror
+        if: needs.plan.outputs.release != '' || contains(needs.plan.outputs.mirrors, 'aarch64')
+        uses: actions/upload-artifact@v7
+        with:
+          name: myos-packages-aarch64
+          path: target/packages/aarch64-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release == '' && 1 || 7 }}
+
+      - name: Upload riscv64 mirror
+        if: needs.plan.outputs.release != '' || contains(needs.plan.outputs.mirrors, 'riscv64')
+        uses: actions/upload-artifact@v7
+        with:
+          name: myos-packages-riscv64
+          path: target/packages/riscv64-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release == '' && 1 || 7 }}
 
       # The registry pushes the build step left running in the background.
       - name: Finish registry pushes
@@ -235,6 +275,13 @@ jobs:
           # Fail hard if incomplete; never rebuild here.
           ./scripts/ci-assert-boot-artifacts.sh
 
+      - name: Download package mirror
+        if: matrix.mirror
+        uses: actions/download-artifact@v7
+        with:
+          name: myos-packages-${{ matrix.arch }}
+          path: target/packages
+
       # The Alpine disk the `alpine-disk` tests mount (rustc, Python, an X
       # client: linux-compat/alpine-disks.sh), made once per key (the
       # scripts that make it) and cached; a miss makes it here, and the
@@ -265,6 +312,7 @@ jobs:
         continue-on-error: ${{ !matrix.required }}
         env:
           MYOS_SKIP_KERNEL_REBUILD: "1"
+          MYOS_CI_MIRROR: "1"
           # The boot's network traffic (QEMU's filter-dump), kept below
           # when the boot fails: a packet lost or late in an exchange with
           # the host shows there (issue #656's mute connection).
@@ -297,52 +345,6 @@ jobs:
           name: net0-pcap-${{ matrix.id }}
           path: target/net0-${{ matrix.id }}.pcap*
           if-no-files-found: ignore
-          retention-days: 7
-
-  # The packages of the three arches (docs/packages.md): what the publish
-  # job puts on the release after the boots pass, with each arch's boot
-  # files (get-myos --upgrade, docs/install.md), packed from the build's
-  # files as a boot packs its own arch's. For a run that publishes alone,
-  # and beside the boots: in the build job, every boot waited four minutes
-  # for packages none of them reads.
-  packages:
-    name: packages
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
-      options: -e HOME=/root
-    timeout-minutes: 30
-    needs: [plan, build]
-    if: >-
-      always() &&
-      !cancelled() &&
-      needs.build.result == 'success' &&
-      needs.plan.outputs.release != ''
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Download CI build artifacts
-        uses: actions/download-artifact@v7
-        with:
-          name: ci-build
-
-      - name: Extract and assert CI artifacts
-        run: |
-          chmod +x scripts/*.sh
-          tar --zstd -xf ci-build.tar.zst
-          ./scripts/ci-assert-boot-artifacts.sh
-
-      - name: Build packages
-        env:
-          MYOS_SKIP_KERNEL_REBUILD: "1"
-        run: ./target/debug/myos packages
-
-      - name: Upload packages
-        uses: actions/upload-artifact@v7
-        with:
-          name: myos-packages
-          path: target/packages
-          if-no-files-found: error
           retention-days: 7
 
   iso:
@@ -406,14 +408,13 @@ jobs:
       run:
         shell: sh
     timeout-minutes: 15
-    needs: [plan, build, boot, packages, iso]
+    needs: [plan, build, boot, iso]
     if: >-
       always() &&
       !cancelled() &&
       needs.plan.outputs.release != '' &&
       needs.build.result == 'success' &&
       needs.boot.result == 'success' &&
-      needs.packages.result == 'success' &&
       needs.iso.result == 'success'
     permissions:
       contents: write
@@ -423,8 +424,17 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@v7
         with:
-          name: myos-packages
+          pattern: myos-packages-*
+          merge-multiple: true
           path: target/packages
+
+      - name: Check release mirrors
+        run: |
+          for arch in x86_64 aarch64 riscv64; do
+            test -s "target/packages/$arch-index.txt"
+            test -s "target/packages/$arch-boot.txt"
+            test -s "target/packages/$arch-packages.txt"
+          done
 
       - name: Download ISO
         uses: actions/download-artifact@v7

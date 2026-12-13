@@ -3,17 +3,15 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-# The kernels, the images and the host harness (what the kernels registry
-# package holds), the kernel modules, and every file the ports ship
-# (scripts/ports.sh --all-files all: a boot job re-packs the aarch64 and
-# riscv64 initramfs from the image ports' files and packs the packages from
-# all of them; a manifest's ELFs included). Never a `-src` / `-build` tree.
-kernel_members="$(./scripts/ci-build-kernels.sh --print-members)" || true
-image_files="$(./scripts/ports.sh --all-files all)" || true
+# The shared archive carries the images, the host launcher and the
+# image ports. Each architecture's ready-to-serve packages travel in
+# a separate artifact, without their source trees and build outputs.
+kernel_members="$(./scripts/ci-build-kernels.sh --print-members)"
+image_files="$(./scripts/ports.sh --all-files image)"
 # The ports' stamps and outputs too: the ISO job runs `cargo build` on the
 # extracted tar, and build.rs would otherwise rebuild a port whose ready
 # file (a library's prefix) is not an image file.
-port_outputs="$(./scripts/ports.sh --all-outputs all)" || true
+port_outputs="$(./scripts/ports.sh --all-outputs image)"
 # The Raspberry Pi 3's boot files (boot/rpi3/build.sh, the build job's
 # step): the rpi3 boot needs no cross compiler then.
 rpi3_files="
@@ -81,13 +79,15 @@ uniq="$(
     printf '%s\n' "$f"
   done | awk '!seen[$0]++'
 )"
+# Check every package input here, even for a run with no network boots.
+all_files="$(./scripts/ports.sh --all-files all)"
 required="
   target/debug/myos
   target/bios.img
   target/uefi.img
   target/aarch64-unknown-none-softfloat/debug/kernel
   target/riscv64imac-unknown-none-elf/debug/kernel
-  $image_files
+  $all_files
   $rpi3_files
 "
 for m in console hello pci_enum acpi rpi_firmware virtio_blk virtio_scsi nvme sdmmc usb xhci ehci uhci ohci dwc2 usb_hub usb_storage usb_hid usb_audio sound virtio_sound usbdev pcidev pl061 virtio_net tap netfs fat ext2 linux; do
