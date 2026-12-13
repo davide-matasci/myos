@@ -368,6 +368,10 @@ dynamic linker and the shared mlibc built there.
 
 ### What a run boots
 
+Pull-request jobs can read the existing GHCR port caches but cannot change
+them. Cache and CI-image publication runs only from protected-branch pushes
+and schedules, or workflow dispatches of a protected branch.
+
 `ci-runtime.yml` boots nothing fixed. Its `plan` job runs
 `scripts/ci-select.py`, which reads every test's tags and the paths the
 change touches, and writes the boot job's matrix. `scripts/ci-select.py

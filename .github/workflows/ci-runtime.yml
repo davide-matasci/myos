@@ -13,12 +13,13 @@ on:
         type: boolean
         required: false
         default: false
+      registry_push:
+        type: boolean
+        required: false
+        default: false
 
-permissions:
-  contents: write
-  packages: write
-  # The publish job checks that a pull request still wants its release.
-  pull-requests: read
+# ci.yml grants package reads and disables registry_push for unreviewed code.
+# A called workflow cannot elevate the caller's token.
 
 env:
   CARGO_TERM_COLOR: always
@@ -129,7 +130,7 @@ jobs:
           # The image carries the optional Linux layer when a boot runs its
           # tests (the plan says); the default build is what boots otherwise.
           MYOS_CI_FEATURES: ${{ needs.plan.outputs.features }}
-          MYOS_CI_REGISTRY_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: |
           chmod +x scripts/*.sh
           ./scripts/ci-build-pull-and-kernels.sh

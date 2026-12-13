@@ -183,6 +183,9 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   second stage, once its outputs are known; a port too long for one job, WebKitGTK,
   is built and cached an arch at a time, `PORT_ARCH_JOBS` in
   `docs/ports.md`) and `ci-runtime.yml` (build job → boot jobs).
+  Pull-request jobs can read those registry caches but only protected-branch
+  pushes and schedules, or dispatches of a protected branch, may publish
+  caches or the CI image.
 - Pull requests boot **what the change needs**: the `plan` job
   (`scripts/ci-select.py`, `docs/testing.md` "In CI") selects the tests by
   tag from the changed paths (a port's directory its tests and its

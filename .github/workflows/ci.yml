@@ -41,7 +41,7 @@ concurrency:
 permissions:
   contents: read
   pull-requests: read
-  packages: write
+  packages: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -51,10 +51,37 @@ defaults:
     shell: sh
 
 jobs:
-  # The ports workflow also checks wire-myos.py against the pinned nightly.
+  # Pull-request code may read existing registry caches but never receives a
+  # token that can change them. Protected events publish through the separate
+  # ports-publish job below.
   ports:
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease'
+    if: >-
+      (github.event_name == 'pull_request' &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease')) ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main')
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
     uses: ./.github/workflows/ci-ports.yml
+    with:
+      registry_push: false
+    secrets: inherit
+
+  # The ports workflow also checks wire-myos.py against the pinned nightly.
+  ports-publish:
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' ||
+       github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/ci-ports.yml
+    with:
+      registry_push: true
     secrets: inherit
 
   # No bash, ksh or other shell's extension in a script (AGENTS.md, "Shell
@@ -78,9 +105,30 @@ jobs:
 
   runtime:
     needs: ports
+    if: >-
+      needs.ports.result == 'success' &&
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     # contents: write for the publish job (the rolling release on pushes to
     # master, a pull request's own with `ci:prerelease`); a called workflow
     # cannot have more than its caller.
+    permissions:
+      contents: write
+      packages: read
+      pull-requests: read
+    uses: ./.github/workflows/ci-runtime.yml
+    with:
+      full_boot: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_boot) }}
+      self_host: ${{ github.event.schedule == '0 0 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.self_host) || contains(github.event.pull_request.labels.*.name, 'ci:self-host') }}
+      registry_push: false
+    secrets: inherit
+
+  runtime-publish:
+    needs: ports-publish
+    if: >-
+      needs.ports-publish.result == 'success' &&
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' ||
+       github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
     permissions:
       contents: write
       packages: write
@@ -88,5 +136,6 @@ jobs:
     uses: ./.github/workflows/ci-runtime.yml
     with:
       full_boot: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_boot) }}
-      self_host: ${{ github.event.schedule == '0 0 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.self_host) || contains(github.event.pull_request.labels.*.name, 'ci:self-host') }}
+      self_host: ${{ github.event.schedule == '0 0 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.self_host) }}
+      registry_push: true
     secrets: inherit

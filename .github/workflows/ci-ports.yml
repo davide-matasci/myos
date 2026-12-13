@@ -14,10 +14,14 @@ name: CI ports
 # at all.
 on:
   workflow_call:
+    inputs:
+      registry_push:
+        type: boolean
+        required: false
+        default: false
 
-permissions:
-  contents: read
-  packages: write
+# ci.yml grants package reads and disables registry_push for unreviewed code.
+# A called workflow cannot elevate the caller's token.
 
 env:
   CARGO_TERM_COLOR: always
@@ -106,7 +110,7 @@ jobs:
           MYOS_SYSROOT_SLIM: "1"
           MYOS_ZSTD_LEVEL: "3"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MYOS_CI_REGISTRY_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-sysroot-job.sh
 
       - name: Upload sysroot tarball
@@ -145,7 +149,7 @@ jobs:
       - name: Build and push newlib sysroot
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MYOS_CI_REGISTRY_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-newlib-job.sh
 
   ports:
@@ -199,7 +203,7 @@ jobs:
       - name: Build port (${{ matrix.port }})
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MYOS_CI_REGISTRY_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-build-port.sh "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
 
   # The second stage's plan: the ports that had no key while the registry
@@ -284,5 +288,5 @@ jobs:
       - name: Build port (${{ matrix.port }})
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MYOS_CI_REGISTRY_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-build-port.sh "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
