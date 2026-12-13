@@ -206,7 +206,7 @@ jobs:
           path: target/packages/x86_64-*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release == '' && 1 || 7 }}
 
       - name: Upload aarch64 mirror
         if: needs.plan.outputs.release != '' || contains(needs.plan.outputs.mirrors, 'aarch64')
@@ -216,7 +216,7 @@ jobs:
           path: target/packages/aarch64-*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release == '' && 1 || 7 }}
 
       - name: Upload riscv64 mirror
         if: needs.plan.outputs.release != '' || contains(needs.plan.outputs.mirrors, 'riscv64')
@@ -226,7 +226,7 @@ jobs:
           path: target/packages/riscv64-*
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && needs.plan.outputs.release == '' && 1 || 7 }}
 
       # The registry pushes the build step left running in the background.
       - name: Finish registry pushes

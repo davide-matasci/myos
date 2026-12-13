@@ -204,7 +204,9 @@ host tests. A boot that needs the network downloads its architecture's
 `myos-packages-<arch>` artifact and serves it directly. The shared
 `ci-build` archive carries the image ports and their outputs for the
 ISO. A publishing run builds all three mirrors and merges their files
-after the tests pass.
+after the tests pass. Ordinary pull requests keep the mirrors for one
+day, as long as the boot archive. Prereleases and other runs keep them
+for seven days.
 
 A local test run that does not skip `net` (`docs/testing.md`) packs this
 build's packages for its arch and serves `target/packages/` on the host's
