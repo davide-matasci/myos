@@ -134,6 +134,12 @@ neither is in what is built, and a rebuild is one to two hours an arch.
 
 ## Cache keys
 
+The shell selects and sorts output paths in byte order. One Python 3
+process per flavour (`scripts/outputs-hash.py`) hashes the files and
+their paths in the registry's existing format. This saves starting a
+checksum program and checking the ELF type in separate processes for
+each of the thousands of files in a source package.
+
 A port's **input hash** is its cache key: its stamp (`PORT_STAMP`, what
 its build script writes when done and `myos_<name>_is_current` compares),
 the tag of its artifact on GHCR (`scripts/ci-registry.sh`) and its package
