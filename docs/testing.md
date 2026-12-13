@@ -203,6 +203,9 @@ and `10.0.2.2:8767` (HTTPS, with a certificate of the test CA in
 `user/tests/tls`, made by its `make.sh` and committed, signed through an
 intermediate CA the server sends along, as a site's is). The tests trust
 that CA alone (`/lib/myos-tests/test-ca.pem`), never the image's bundle.
+Under `/hostile/` it is also a package mirror of three archives that try
+to write outside the directory `get-myos` unpacks them in
+(`get_myos_hostile`, `user/get-myos/test.sh`).
 
 What needs the real internet uses GitHub: `dns` and the Linux layer's
 lookups resolve `github.com`, and the kernel's HTTPS client (`https`)

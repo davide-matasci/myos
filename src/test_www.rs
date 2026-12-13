@@ -6,12 +6,15 @@
 //! by an intermediate CA it sends along, as a site does, under the test CA
 //! the guest's tests trust alone (`/lib/myos-tests/test-ca.pem`).
 //!
-//! Both serve `/hello.txt`, [`HELLO`], and `/hello.html`, [`HELLO_HTML`].
+//! Both serve `/hello.txt`, [`HELLO`], and `/hello.html`, [`HELLO_HTML`],
+//! and under `/hostile/` a package mirror whose archives try to leave the
+//! directory `get-myos` unpacks them in ([`hostile`]).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::Arc;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -97,6 +100,10 @@ fn serve_one<S: Read + Write>(stream: &mut S) {
     let response = match (words.next(), words.next()) {
         (Some("GET"), Some("/hello.txt")) => reply("200 OK", "text/plain", HELLO.as_bytes()),
         (Some("GET"), Some("/hello.html")) => reply("200 OK", "text/html", HELLO_HTML.as_bytes()),
+        (Some("GET"), Some(path)) if path.starts_with("/hostile/") => match hostile(&path["/hostile/".len()..]) {
+            Some(body) => reply("200 OK", "application/octet-stream", body),
+            None => reply("404 Not Found", "text/plain", b""),
+        },
         _ => reply("404 Not Found", "text/plain", b""),
     };
     let _ = stream.write_all(&response);
@@ -111,4 +118,112 @@ fn reply(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
     .into_bytes();
     r.extend_from_slice(body);
     r
+}
+
+/// Where the hostile packages aim: a directory of the guest's that the
+/// test makes and finds empty afterwards (user/get-myos/test.sh).
+const HOSTILE_OUT: &str = "tmp/hostile-out";
+
+/// A file of the hostile mirror (`get-myos -m http://10.0.2.2:8766/hostile`):
+/// `<arch>-index.txt`, the same for every arch, or a package named there.
+/// Each archive is well formed and has the size and SHA-256 its index line
+/// says, so that what refuses it is the unpacker alone; what it holds would
+/// put a file named `pwned` in `/tmp/hostile-out`:
+///
+/// - `link-abs`: a symlink to that directory, then a file through it;
+/// - `link-up`: the same with a symlink that climbs there with `..`;
+/// - `dotdot`: a file whose own name climbs there.
+fn hostile(file: &str) -> Option<&'static [u8]> {
+    static FILES: OnceLock<Vec<(String, Vec<u8>)>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let up = format!("{}{HOSTILE_OUT}", "../".repeat(12));
+        let file = |name: &str| (name.to_string(), None);
+        let link = |name: &str, target: &str| (name.to_string(), Some(target.to_string()));
+        let packages = [
+            ("link-abs", vec![link("out", &format!("/{HOSTILE_OUT}")), file("out/pwned")]),
+            ("link-up", vec![link("out", &up), file("out/pwned")]),
+            ("dotdot", vec![file("bin/fine"), file(&format!("{up}/pwned"))]),
+        ];
+        let mut files = Vec::new();
+        let mut index = String::new();
+        for (name, entries) in packages {
+            let archive = gzip_stored(&ustar(&entries));
+            let file = format!("{name}.tar.gz");
+            index.push_str(&format!("{name} 000000000001 {} {} {file} -\n", archive.len(), sha256(&archive)));
+            files.push((file, archive));
+        }
+        files.push((String::from("index.txt"), index.into_bytes()));
+        files
+    });
+    // `<arch>-index.txt`: the arch is the guest's to know.
+    let file = if file.ends_with("-index.txt") { "index.txt" } else { file };
+    files.iter().find(|(name, _)| name == file).map(|(_, body)| body.as_slice())
+}
+
+/// A ustar archive of `entries`, each a name and a symlink's target or,
+/// for a regular file, none (its content is the name).
+fn ustar(entries: &[(String, Option<String>)]) -> Vec<u8> {
+    fn put(field: &mut [u8], bytes: &[u8]) {
+        field[..bytes.len()].copy_from_slice(bytes);
+    }
+    let mut out = Vec::new();
+    for (name, link) in entries {
+        let data = if link.is_some() { &b""[..] } else { name.as_bytes() };
+        let mut h = [0u8; 512];
+        put(&mut h[0..100], name.as_bytes());
+        put(&mut h[100..108], b"0000755");
+        put(&mut h[108..116], b"0000000");
+        put(&mut h[116..124], b"0000000");
+        put(&mut h[124..136], format!("{:011o}", data.len()).as_bytes());
+        put(&mut h[136..148], b"00000000000");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = if link.is_some() { b'2' } else { b'0' };
+        put(&mut h[157..257], link.as_deref().unwrap_or("").as_bytes());
+        put(&mut h[257..263], b"ustar\0");
+        put(&mut h[263..265], b"00");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        put(&mut h[148..156], format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(512), 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+/// `data` as a gzip member of stored (uncompressed) deflate blocks.
+fn gzip_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let mut blocks = data.chunks(0xffff).peekable();
+    while let Some(block) = blocks.next() {
+        let len = block.len() as u16;
+        out.push(u8::from(blocks.peek().is_none()));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    let mut crc = !0u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    out.extend_from_slice(&(!crc).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+
+/// The SHA-256 of `data` in hex (sha256sum's, as the packages' own:
+/// src/packages.rs).
+fn sha256(data: &[u8]) -> String {
+    let mut child = Command::new("sha256sum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run sha256sum");
+    child.stdin.take().expect("sha256sum's input").write_all(data).expect("write to sha256sum");
+    let output = child.wait_with_output().expect("wait for sha256sum");
+    assert!(output.status.success(), "sha256sum failed");
+    String::from_utf8_lossy(&output.stdout).split_whitespace().next().expect("sha256sum output").to_string()
 }

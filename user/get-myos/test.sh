@@ -327,6 +327,33 @@ apps_global() {
 	rm -rf $R
 }
 
+# An archive cannot write outside the directory it is unpacked in, which
+# happens as it downloads, before its checksum can be compared: the test
+# web server's packages (src/test_www.rs, `hostile`: a file through a
+# symlink to /tmp/hostile-out, absolute or climbing with `..`, and a file
+# whose own name climbs there) are each refused by name, leave that
+# directory empty and nothing of the package in the root.
+get_myos_hostile() {
+	R=/tmp/apps-hostile O=/tmp/hostile-out
+	rm -rf $R $O
+	mkdir -p $O || return 1
+	for p in link-abs link-up dotdot; do
+		if get-myos -r $R -m http://10.0.2.2:8766/hostile $p > /tmp/hostile.out 2>&1; then
+			echo "$p: installed"
+			return 1
+		fi
+		grep -q '^get-myos: cannot write ' /tmp/hostile.out && [ "$(ls $O)" = "" ] \
+			&& [ ! -e $R/$p ] && [ ! -e $R/.get-myos/pkgs/$p ] && ! ls -d $R/.$p-* > /dev/null 2>&1 || {
+			echo "$p:"
+			cat /tmp/hostile.out
+			ls -lR $O $R
+			return 1
+		}
+	done
+	rm -rf $R $O /tmp/hostile.out
+}
+
+t -t net get_myos_hostile get_myos_hostile
 t -t net,pkg,st get_myos_list get_myos_list
 t -t net,pkg apps_data apps_data
 t -t net,pkg apps_full apps_full
