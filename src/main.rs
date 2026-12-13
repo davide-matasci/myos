@@ -55,6 +55,10 @@ const RISCV_SMP: &str = "4";
 /// splash-time` (ms); x86's OVMF has none. An interactive boot keeps it.
 const EDK2_NO_PROMPT: [&str; 2] = ["-boot", "menu=on,splash-time=0"];
 
+fn aarch64_gicv3() -> bool {
+    std::env::var("MYOS_AARCH64_GIC").as_deref() == Ok("3")
+}
+
 /// QEMU `virt` machine options for aarch64 (boot and the DTB dump alike).
 /// QEMU `virt` for the aarch64 boots. `gic-version` is `$MYOS_AARCH64_GIC`
 /// (2, the default: the memory-mapped GICv2 CPU interface; 3: redistributors
@@ -62,10 +66,7 @@ const EDK2_NO_PROMPT: [&str; 2] = ["-boot", "menu=on,splash-time=0"];
 /// the PCIe ECAM and MMIO windows below 4 GiB, where the 32-bit BARs the
 /// kernel assigns reach them, and virtio-mmio transports default to legacy (version 1): the driver is v2.
 fn aarch64_machine() -> String {
-    let gic = match std::env::var("MYOS_AARCH64_GIC").as_deref() {
-        Ok("3") => "3",
-        _ => "2",
-    };
+    let gic = if aarch64_gicv3() { "3" } else { "2" };
     // `iommu=smmuv3`: the SMMUv3 in front of the PCIe host, the kernel's
     // `iommu/smmuv3.rs` on every boot (`/dev/pci`'s devices confined). QEMU's
     // unit does stage 1 only unless told (`arm-smmuv3.stage`, with
@@ -637,6 +638,13 @@ fn start_package_mirror(arch: &str, mode: &Mode) {
         for file in ["index.txt", "packages.txt", "boot.txt"] {
             let path = dir.join(format!("{arch}-{file}"));
             assert!(path.is_file(), "missing CI package file {}", path.display());
+        }
+        // The shared mirror targets GICv2 and AIA. On another board an
+        // upgrade would replace the boot disk's device tree with theirs.
+        // Repack just this job's boot files, including the copy of the
+        // ESP in the initramfs used by offline installs.
+        if (arch == "aarch64" && aarch64_gicv3()) || (arch == "riscv64" && riscv64_plic()) {
+            packages::write_boot(&root, &dir, arch);
         }
         dir
     } else {
@@ -1624,22 +1632,23 @@ fn build_riscv64_image() -> PathBuf {
     image
 }
 
-/// riscv64's device tree, dumped by QEMU. Always regenerated with the same
-/// `-smp` as qemu_riscv64: a cached single-hart dump (no -smp) only lists
-/// cpu@0; when OpenSBI boots on hart 1 Limine panics "missing struct
-/// riscv_hart for BSP" before the kernel runs (CI #34824642315).
+fn riscv64_plic() -> bool {
+    std::env::var("MYOS_RISCV_INTC").as_deref() == Ok("plic")
+}
+
 /// QEMU `virt` for the riscv64 boots (boot and the DTB dump alike). Its
 /// interrupt controllers are `$MYOS_RISCV_INTC`'s: `aia` (the default:
 /// the AIA's APLIC for the wired interrupts and an IMSIC per hart, which
 /// takes the PCI devices' MSIs) or `plic` (the SiFive PLIC alone, INTx
 /// only); CI boots both.
 fn riscv64_machine() -> &'static str {
-    match std::env::var("MYOS_RISCV_INTC").as_deref() {
-        Ok("plic") => "virt",
-        _ => "virt,aia=aplic-imsic",
-    }
+    if riscv64_plic() { "virt" } else { "virt,aia=aplic-imsic" }
 }
 
+/// riscv64's device tree, dumped by QEMU. Always regenerated with the same
+/// `-smp` as qemu_riscv64: a cached single-hart dump (no -smp) only lists
+/// cpu@0; when OpenSBI boots on hart 1 Limine panics "missing struct
+/// riscv_hart for BSP" before the kernel runs (CI #34824642315).
 fn riscv64_dtb() -> Vec<u8> {
     let dtb_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/virt.dtb");
     let machine = format!("{},dumpdtb=target/virt.dtb", riscv64_machine());

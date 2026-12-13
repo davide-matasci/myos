@@ -201,7 +201,11 @@ reuses cached images stamps its packages like them.
 
 In CI the build job packs each needed architecture once, alongside the
 host tests. A boot that needs the network downloads its architecture's
-`myos-packages-<arch>` artifact and serves it directly. The shared
+`myos-packages-<arch>` artifact. The mirror's boot files describe the
+default boards (GICv2 and AIA). GICv3 and PLIC jobs repack the boot
+files in their own copy before serving it, so upgrades and installs
+get the same device tree as the first boot. The package tarballs and
+the published mirror stay unchanged. The shared
 `ci-build` archive carries the image ports and their outputs for the
 ISO. A publishing run builds all three mirrors and merges their files
 after the tests pass. Ordinary pull requests keep the mirrors for one
