@@ -165,7 +165,7 @@ myos_piece_is_current() (
 # mlibc world (CI #2371 rebuilt WebKitGTK for the resolver fix of #680).
 # Every piece has a **compile flavour** too, its interface: what a port over
 # it compiles against. It takes a static library or an object by the names
-# and kinds of the symbols it defines (myos_elf_interface), not its bytes,
+# and kinds of the symbols it defines (scripts/outputs-hash.py), not its bytes,
 # leaves out the programs among the outputs (an ELF executable, but a build
 # host's tools under a `<name>-host/` tree, which the dependents' builds
 # run) and what PORT_LINK_OUTPUTS names (libsoup's TLS backend: what its
@@ -191,25 +191,6 @@ myos_outputs_flavour_filter() {
   esac
 }
 
-# Whether FILE is an ELF executable (ET_EXEC, or ET_DYN: myos's programs
-# are static PIEs) or a shared object, ET_DYN too (mlibc's ld.so and
-# libc.so, docs/mlibc.md "Shared objects"): no port compiles against one,
-# and a program that links one keys on its bytes.
-myos_elf_program() {
-  _ep_magic="$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
-  [ "$_ep_magic" = 7f454c46 ] || return 1
-  _ep_type="$(od -An -tu2 -j16 -N2 "$1" 2>/dev/null | tr -d ' ')"
-  [ "$_ep_type" = 2 ] || [ "$_ep_type" = 3 ]
-}
-
-# The interface of a static library or an object FILE, what a program over
-# it can be linked with: the name and kind of every symbol it defines (GNU
-# nm, which reads every arch's ELF; the archive's members' names left
-# out), one per line, sorted.
-myos_elf_interface() {
-  nm -g --defined-only -P "$1" 2>/dev/null | awk 'NF >= 3 { print $1, $2 }' | LC_ALL=C sort -u
-}
-
 # The output hash of a piece: its PORT_OUTPUTS files by path and content, the
 # stamps left out; of FLAVOUR's files alone (`newlib`, `mlibc`) when given,
 # or of its interface (`compile`, above).
@@ -233,24 +214,7 @@ myos_outputs_hash_files() {
       | grep -v '^target/newlib-[^/]*/[^/]*/lib/libtcc1\.a$' \
       | myos_outputs_flavour_filter "$_ohf_flavour" "$_ohf_name" "$_ohf_arch" \
       | LC_ALL=C sort \
-      | while IFS= read -r f; do
-          if [ -L "$f" ]; then
-            printf '%s  %s\n' "$(readlink "$f" | sha256sum | awk '{print $1}')" "$f"
-            continue
-          fi
-          case "$_ohf_flavour:$f" in
-            *-manifest-*.txt)
-              printf '%s  %s\n' "$(sed "s|$MYOS_ROOT/||g" "$f" | sha256sum | awk '{print $1}')" "$f" ;;
-            compile:*.[ao])
-              printf '%s  %s\n' "$(myos_elf_interface "$f" | sha256sum | awk '{print $1}')" "$f" ;;
-            compile:target/*-host/*) sha256sum "$f" ;;
-            compile:*)
-              # a program is not part of the interface
-              myos_elf_program "$f" || sha256sum "$f" ;;
-            *) sha256sum "$f" ;;
-          esac
-        done \
-      | sha256sum | awk '{print $1}'
+      | python3 scripts/outputs-hash.py "$_ohf_flavour"
   )
 }
 
