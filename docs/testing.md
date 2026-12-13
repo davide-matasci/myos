@@ -405,7 +405,7 @@ The image carries the Linux layer
 | aarch64 | GICv2 |
 | aarch64-gicv3 | GICv3; the aarch64 primary |
 | riscv64 | QEMU's AIA (the APLIC and the IMSICs, MSIs); the riscv64 primary |
-| `riscv64-plic` | the PLIC (`MYOS_RISCV_INTC=plic`), INTx only; its light boot only |
+| `riscv64-plic` | the PLIC (`MYOS_RISCV_INTC=plic`), INTx only; its light tests only |
 
 A pull request's selection boots on each arch's primary machine. The
 variants boot the smoke set for a change that selects everything, and
@@ -418,9 +418,15 @@ A machine's selection runs in parallel boots. Each long group runs whole,
 in a boot of its own: `ostest` (the curated os-test list), `alpine` (the
 apk installs), `rust` (the rust package's tests), `disk` (the llvm and
 rustc packages': the compilers, installed on the scratch disk) and `pkg` (the packages'
-install, their tests and get-myos's, and the `install` tests). One light
-boot runs everything else. A full run is thus six boots per machine;
-the monthly one has three more on uefi: `self-host`, the system built on
+install, their tests and get-myos's, and the `install` tests). The light
+boot runs the remaining tests. When the whole light list runs on either
+RISC-V machine, `pthread` and `mlibc_pthread` run together in a separate
+boot on that same machine. They can take over four minutes under TCG.
+Tag selections, including smoke runs, stay together.
+
+A full run uses seven boots on riscv64, two on riscv64-plic, one on
+bios-amd and six on each other machine in the table. The monthly run
+has three more on uefi: `self-host`, the system built on
 myos, `toolchain`, the compiler, and `toolchain-rust`, the Rust compiler,
 which a pull request boots only with
 the `ci:self-host` label (five and a half hours of budget for the

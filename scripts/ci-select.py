@@ -27,7 +27,8 @@ tags on them alone when it selects tags; a change under
 kernel/src/arch/<arch> boots everything on that arch's machines, variants
 too. A machine's selection runs in parallel boots: the long tests'
 groups (`ostest`, `alpine`, `pkg`: each a boot of its own, whole, as its
-tests build on each other) and one light boot with the rest. On aarch64
+tests build on each other) and a light boot with the rest (on riscv64, pthread
+in parallel when the whole light list runs). On aarch64
 and riscv64, which run under TCG, the groups take two to three times what
 the light boot does: a pull request boots the light tests there alone,
 and the groups on x86 (under KVM), unless the change is one the groups
@@ -426,7 +427,14 @@ def shards(mid, names, tests, tags_arg, self_host=()):
         # it is neither fetched nor attached (`alpine-disk` skipped).
         quick = not any("net" in tests[n] for n in light)
         disk = any("alpine-disk" in tests[n] for n in light)
-        if tags_arg is None:
+        if tags_arg is None and machine[2] == "riscv64":
+            # Both the AIA and PLIC boots have spent four minutes on
+            # pthread under TCG. Its name also tags mlibc_pthread.
+            # Keep the long stall timeout: a lock test can be quiet for
+            # more than three minutes. Neither test needs the mirror.
+            boot("light", f"--skip {skip},pthread", "light", disk)
+            boot("pthread", f"--tags pthread --skip {skip},net,alpine-disk", "light", False)
+        elif tags_arg is None:
             boot("light", f"--skip {skip}", "light", disk)
         else:
             skips = skip + (",net" if quick else "") + ("" if disk else ",alpine-disk")
