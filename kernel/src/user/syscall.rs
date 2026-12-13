@@ -1061,14 +1061,14 @@ const SHEBANG_MAX: usize = 256;
 /// script's path in front of the script's arguments (`argv[0]` dropped), as
 /// other Unix kernels do. The interpreter has to be a program, not another
 /// script.
-/// A script's own `exec` rule wins over its interpreter's (`script_ctx`).
+/// A script's own `exec` rule wins over its interpreter's (`script_path`).
 fn exec_script(
     script: &str,
     line: &[u8],
     arg_refs: &[&[u8]],
     env_refs: &[&[u8]],
     depth: u8,
-    script_ctx: Option<crate::sec::Ctx>,
+    script_path: Option<alloc::string::String>,
 ) -> Option<ExecResume> {
     if depth > 0 {
         return None;
@@ -1092,7 +1092,7 @@ fn exec_script(
     }
     args.push(script.as_bytes());
     args.extend(arg_refs.iter().skip(1));
-    exec_path_depth(interp, &args, env_refs, depth + 1, script_ctx)
+    exec_path_depth(interp, &args, env_refs, depth + 1, script_path)
 }
 
 fn exec_path_depth(
@@ -1100,7 +1100,7 @@ fn exec_path_depth(
     arg_refs: &[&[u8]],
     env_refs: &[&[u8]],
     depth: u8,
-    script_ctx: Option<crate::sec::Ctx>,
+    script_path: Option<alloc::string::String>,
 ) -> Option<ExecResume> {
     // The program's name in the caller's view: what a script's interpreter
     // is handed (the real path may be one the caller's namespace lacks).
@@ -1119,7 +1119,6 @@ fn exec_path_depth(
     if !may(&path, Rights::EXEC) {
         return None;
     }
-    let new_ctx = script_ctx.or_else(|| crate::sec::exec_ctx(&path));
     // The name it was run under, as the caller named it (a symlink's, not
     // its target's, like Linux's AT_EXECFN): a multicall program run with
     // no argv picks its tool by it (uutils' names in a package are
@@ -1182,7 +1181,14 @@ fn exec_path_depth(
         // exec does not return here either.
         let line = line[..line.len().min(SHEBANG_MAX)].to_vec();
         drop(owned);
-        return exec_script(virt, &line, arg_refs, env_refs, depth, new_ctx);
+        return exec_script(
+            virt,
+            &line,
+            arg_refs,
+            env_refs,
+            depth,
+            script_path.or_else(|| Some(path.clone())),
+        );
     }
     // Not a loadable ELF, or one that does not fit the user window: fail
     // before anything of the current image goes, or the caller is left with
@@ -1212,9 +1218,7 @@ fn exec_path_depth(
     if !task::exec_alone() {
         return None;
     }
-    if let Some(ctx) = new_ctx {
-        task::set_sec_ctx(ctx);
-    }
+    crate::sec::apply_exec_ctx(script_path.as_deref(), &path);
     // Past the point of no return: marked before the close-on-exec fds go,
     // as a parent waiting for one of them to close (the EOF that tells it
     // the child has exec'd) may run on another CPU at once, and must find

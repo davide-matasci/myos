@@ -237,7 +237,10 @@ pub fn kill(pid: isize, sig: u32) -> bool {
 /// its domain has `signal` on. A task that is no process's is nobody's to
 /// signal.
 fn may_signal(target: &task::SignalTarget) -> bool {
-    target.tgid == task::current_pid() || crate::sec::may_signal(target.ctx)
+    // The policy is asked about the process by its number, so that it reads
+    // the process's user under its own lock (a reload renumbers them); the
+    // send then finds out whether that process is still the one resolved.
+    target.tgid == task::current_pid() || crate::sec::may_signal(target.tgid)
 }
 
 /// Deliver `sig` to every live user task in process group `pgid`.
