@@ -323,8 +323,9 @@ then watches:
 - the `TEST`, `HOST` and `TESTS DONE` lines;
 - the kernel's crash reports (`exception:`, `user panic`, a user fault,
   a CPU stuck in the kernel, `docs/scheduler.md`), which end the run at
-  once; a stuck CPU's ends it 3 s later, for the other CPUs' report
-  lines, with every CPU's registers from the QEMU monitor;
+  once. On a stuck CPU report the launcher asks QEMU for registers
+  immediately and keeps reading serial output for at least 3 s so
+  other CPUs can report too;
 - the stall watchdog and the budget (above);
 - the kernel's **boot markers** (`[ OK ] heap`, `[ OK ] scheduler`, the
   drivers, the VFS checks of `/bin/custom/ok`), required whatever the
