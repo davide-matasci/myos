@@ -1193,6 +1193,15 @@ fn exec_path_depth(
     if mapped.as_ref().is_some_and(|m| !m.fits(base)) {
         return None;
     }
+    // An image too large to load from `bytes` that is not mapped either (not
+    // position-independent, or with a segment a file cannot be mapped for,
+    // `native_mapped`) has no loader: say so while the caller still has its
+    // own image. The loaders below refuse it only after the old mappings
+    // are gone, and a caller that was itself mapped from its file would
+    // return to code that is no longer there.
+    if mapped.is_none() && elf::image_span(bytes).is_ok_and(|s| s.span.div_ceil(PAGE) > MAX_ELF_PAGES) {
+        return None;
+    }
     // A dynamically linked image also needs its interpreter (the dynamic
     // linker: mlibc's `/lib/ld.so` for a native program, musl's for a
     // Linux one). Read it before the current image is replaced, so a
