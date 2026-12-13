@@ -414,6 +414,12 @@ others under TCG.
 
 ### Boots per machine
 
+The matrix lists the self-hosting jobs and the slowest emulated boots
+first to reduce the wait for runners. Actions decides when each starts.
+Each boot's job summary gives the launcher's elapsed seconds (including
+mirror preparation) and exit status. Compare with the job's start and
+end times to separate queueing and setup from the test run.
+
 A machine's selection runs in parallel boots. Each long group runs whole,
 in a boot of its own: `ostest` (the curated os-test list), `alpine` (the
 apk installs), `rust` (the rust package's tests), `disk` (the llvm and
