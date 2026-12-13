@@ -1144,9 +1144,15 @@ unsafe extern "C" fn api_vfs_unlink(path: StrRef) -> i32 {
 }
 
 unsafe extern "C" fn api_vfs_rename(old: StrRef, new: StrRef) -> i32 {
-    match (str_ref(old), str_ref(new)) {
-        (Some(o), Some(n)) if crate::sec::may_rename(o, None, n, None, crate::fs::stat(n).is_some()) && crate::fs::rename(o, n) => 0,
-        _ => -1,
+    let (Some(old), Some(new)) = (str_ref(old), str_ref(new)) else {
+        return -1;
+    };
+    let _tree = crate::fs::vfs::hold_write();
+    let replaced = crate::fs::stat(new).is_some();
+    if crate::sec::may_rename(old, None, new, None, replaced) && crate::fs::rename(old, new) {
+        0
+    } else {
+        -1
     }
 }
 
