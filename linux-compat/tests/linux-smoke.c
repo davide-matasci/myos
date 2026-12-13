@@ -1672,9 +1672,11 @@ static void check_misc_calls(void) {
               errno == ENOMEM,
           "mremap: shrink in place, no growth");
     if (m != MAP_FAILED) {
-        check(mremap(m, SIZE_MAX, 4096, 0) == MAP_FAILED && errno == EINVAL &&
-                  mremap(m, 4096, SIZE_MAX, 0) == MAP_FAILED && errno == EINVAL,
-              "mremap: overflowing sizes are EINVAL");
+        /* The raw call: musl's mremap answers a new size this large itself
+         * (ENOMEM), and the kernel is the one being asked. */
+        check(syscall(SYS_mremap, m, SIZE_MAX, (size_t)4096, 0) == -1 && errno == EINVAL &&
+                  syscall(SYS_mremap, m, (size_t)4096, SIZE_MAX, 0) == -1 && errno == EINVAL,
+              "mremap: sizes that overflow when rounded to a page are EINVAL");
         munmap(m, 4096);
         check(mremap(m, 4096, 8192, 0) == MAP_FAILED && errno == EFAULT, "mremap of a hole: EFAULT");
     }
