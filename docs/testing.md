@@ -414,6 +414,11 @@ others under TCG.
 
 ### Boots per machine
 
+Each boot's job summary gives the launcher's elapsed seconds and exit
+status. The timer starts after runner assignment and artifact setup.
+Compare the build's finish time with the boot job's start to measure
+the wait for a runner.
+
 A machine's selection runs in parallel boots. Each long group runs whole,
 in a boot of its own: `ostest` (the curated os-test list), `alpine` (the
 apk installs), `rust` (the rust package's tests), `disk` (the llvm and

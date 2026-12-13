@@ -333,7 +333,12 @@ jobs:
           # The riscv64 boots' interrupt controllers (the AIA when unset,
           # `plic` on the riscv64-plic machine).
           MYOS_RISCV_INTC: ${{ matrix.intc }}
-        run: ./target/debug/myos ${{ matrix.args }}
+        run: |
+          start=$(date +%s)
+          status=0
+          ./target/debug/myos ${{ matrix.args }} || status=$?
+          echo "Boot and test (${{ matrix.id }}): $(($(date +%s) - start)) s, exit $status" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       # `always()`: without a status function the condition gets `success()`
       # too, and a required boot's failure had failed the job already, so
