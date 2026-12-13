@@ -493,14 +493,6 @@ def main(argv):
             "alpine": "false", "required": True, "timeout": JOB_TIMEOUT,
         })
 
-    # Give long boots the first chance at a runner. In CI #2779 the last
-    # two riscv64 boots waited five and six minutes for a free slot.
-    # Preserve machine order within each tier. Actions may reorder jobs.
-    first = ("uefi-toolchain", "uefi-toolchain-rust", "uefi-self-host",
-             "riscv64-pkg", "riscv64-light", "riscv64-plic-light",
-             "aarch64-light", "aarch64-gicv3-light")
-    boots.sort(key=lambda b: first.index(b["id"]) if b["id"] in first else len(first))
-
     lines = []
     if everything:
         lines.append("Every test runs (a push to master, the daily run, a dispatch with full_boot or the `ci:full` label)"
