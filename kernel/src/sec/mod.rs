@@ -186,6 +186,7 @@ pub fn may_rename(old: &str, old_ns: Option<Rights>, new: &str, new_ns: Option<R
     // the tree's depth.
     let mut todo: alloc::vec::Vec<String> = alloc::vec![String::new()];
     let mut names = alloc::vec![0u8; RENAME_LIST_MAX];
+    let mut checked = 0usize;
     while let Some(rel) = todo.pop() {
         let dir = format!("{old}{rel}");
         let n = crate::fs::listdir(&dir, &mut names);
@@ -206,6 +207,16 @@ pub fn may_rename(old: &str, old_ns: Option<Rights>, new: &str, new_ns: Option<R
             }
             if crate::fs::stat(&from).is_some_and(|st| st.mode & crate::fs::S_IFMT == S_IFDIR) {
                 todo.push(sub);
+            }
+            // A syscall masks interrupts. Walking myos-src on ext2 can
+            // take over ten seconds (CI 2798). Let ticks in between
+            // entries, after stat has dropped the filesystem locks.
+            // The caller keeps its tree guard across the whole walk.
+            checked += 1;
+            if checked.is_multiple_of(64) {
+                let flags = crate::arch::irq_save();
+                crate::arch::irq_window();
+                crate::arch::irq_restore(flags);
             }
         }
     }

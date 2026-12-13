@@ -255,5 +255,7 @@ the cwd (`fchdir` fails) nor hold a program to exec.
 - A process another user starts in a session (`sec as`) reaches its
   terminal only through inherited fds and `/dev/tty`.
 - A directory rename checks every name beneath it, as the labels may
-  differ: a large tree takes a moment, and one whose listing exceeds
-  256 KiB is refused.
+  differ. The walk lets pending interrupts through every 64 names so
+  large installs keep taking timer ticks. The rename syscall holds the
+  tree for writing throughout. A directory listing that fills the
+  256 KiB buffer is refused.
