@@ -995,7 +995,18 @@ void __retarget_lock_close_recursive(_LOCK_T lock) {
     free(lock);
 }
 
+/* A busy malloc/free loop can take the mutex back before a waking fork
+ * gets to run. Let the existing waiters drain while fork waits. The
+ * holder must still be able to lock recursively to finish its work. */
+static uint32_t fork_waiting;
+
 void __retarget_lock_acquire(_LOCK_T lock) {
+    if (lock == &__lock___malloc_recursive_mutex) {
+        while (__atomic_load_n(&fork_waiting, __ATOMIC_ACQUIRE)
+            && __atomic_load_n(&lock->m.__owner, __ATOMIC_RELAXED) != me()->tid) {
+            futex_wait(&fork_waiting, 1, 0);
+        }
+    }
     if (lock) {
         pthread_mutex_lock(&lock->m);
     }
@@ -1060,7 +1071,7 @@ static struct __lock *const fork_locks_outer[] = {
 };
 static struct __lock *const fork_locks_inner[] = {
     &__lock___env_recursive_mutex, &__lock___tz_mutex, &__lock___dd_hash_mutex,
-    &__lock___arc4random_mutex, &__lock___malloc_recursive_mutex,
+    &__lock___arc4random_mutex,
 };
 #define COUNT(a) (sizeof a / sizeof a[0])
 
@@ -1082,9 +1093,19 @@ void __myos_fork_prepare(void) {
     for (size_t i = 0; i < COUNT(fork_locks_inner); i++) {
         pthread_mutex_lock(&fork_locks_inner[i]->m);
     }
+    /* Take malloc last. The outer locks serialize forks, so only one
+     * thread sets fork_waiting. Clear it before copying the address space. */
+    pthread_mutex_t *m = &__lock___malloc_recursive_mutex.m;
+    if (pthread_mutex_trylock(m) == EBUSY) {
+        __atomic_store_n(&fork_waiting, 1, __ATOMIC_RELEASE);
+        pthread_mutex_lock(m);
+        __atomic_store_n(&fork_waiting, 0, __ATOMIC_RELEASE);
+        futex_wake(&fork_waiting, INT_MAX);
+    }
 }
 
 void __myos_fork_done(int child) {
+    pthread_mutex_unlock(&__lock___malloc_recursive_mutex.m);
     for (size_t i = COUNT(fork_locks_inner); i-- > 0;) {
         pthread_mutex_unlock(&fork_locks_inner[i]->m);
     }
