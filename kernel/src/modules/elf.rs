@@ -205,8 +205,21 @@ pub fn pf_to_prot(flags: u32) -> usize {
 }
 
 pub fn image_span(bytes: &[u8]) -> Result<ImageSpan, LoadError> {
+    image_span_in_file(bytes, bytes.len())
+}
+
+/// The span described by `bytes`, validated against the whole file's size.
+/// `bytes` need only hold its ELF and program headers.
+pub fn image_span_in_file(bytes: &[u8], file_size: usize) -> Result<ImageSpan, LoadError> {
     let hdr = parse_ehdr(bytes)?;
-    span_from(&hdr, bytes)
+    span_from(&hdr, bytes, file_size as u64, false)
+}
+
+/// The span of an image whose PT_LOADs will be mapped from a file of
+/// `file_size` bytes. `bytes` need only hold its ELF and program headers.
+pub fn mapped_image_span(bytes: &[u8], file_size: usize) -> Result<ImageSpan, LoadError> {
+    let hdr = parse_ehdr(bytes)?;
+    span_from(&hdr, bytes, file_size as u64, true)
 }
 
 /// The highest virtual address a loadable image may reach. Real images (PIE
@@ -216,7 +229,12 @@ pub fn image_span(bytes: &[u8]) -> Result<ImageSpan, LoadError> {
 /// and `load_addr - min_vaddr` arithmetic cannot overflow or underflow.
 const IMAGE_VADDR_MAX: u64 = 1 << 46;
 
-fn span_from(hdr: &Ehdr, bytes: &[u8]) -> Result<ImageSpan, LoadError> {
+fn span_from(
+    hdr: &Ehdr,
+    bytes: &[u8],
+    file_size: u64,
+    mapped: bool,
+) -> Result<ImageSpan, LoadError> {
     let mut min_v = u64::MAX;
     let mut max_v = 0u64;
     let mut nload = 0usize;
@@ -228,14 +246,24 @@ fn span_from(hdr: &Ehdr, bytes: &[u8]) -> Result<ImageSpan, LoadError> {
         if u32_at(bytes, p)? != PT_LOAD {
             continue;
         }
+        let offset = u64_at(bytes, p + 8)?;
         let vaddr = u64_at(bytes, p + 16)?;
         let filesz = u64_at(bytes, p + 32)?;
         let memsz = u64_at(bytes, p + 40)?;
-        // A malformed segment — one whose file size exceeds its memory size
-        // (realize would copy past the image buffer), whose end wraps, or
-        // whose end sits beyond the address space a real image uses — is
-        // rejected here, the one place every loader passes through.
+        let page_offset = vaddr & (PAGE as u64 - 1);
+        // A mapped segment starts its file mapping before `p_vaddr`, at
+        // `p_offset - page_offset`: both fields must describe the same place
+        // in a page. Reject it here before the mapped loader does that
+        // subtraction. Every loader also needs the segment's file range to
+        // be representable and present in the file.
+        if mapped && (offset & (PAGE as u64 - 1) != page_offset || offset < page_offset) {
+            return Err(LoadError::Unsupported);
+        }
         if filesz > memsz {
+            return Err(LoadError::Unsupported);
+        }
+        let file_end = offset.checked_add(filesz).ok_or(LoadError::Unsupported)?;
+        if file_end > file_size {
             return Err(LoadError::Unsupported);
         }
         let end = vaddr.checked_add(memsz).ok_or(LoadError::Unsupported)?;
@@ -268,7 +296,7 @@ fn span_from(hdr: &Ehdr, bytes: &[u8]) -> Result<ImageSpan, LoadError> {
 /// starts), against symbols the kernel cannot resolve.
 pub fn realize_as(bytes: &[u8], dest: *mut u8, load_bias: u64, relocate: bool) -> Result<u64, LoadError> {
     let hdr = parse_ehdr(bytes)?;
-    let info = span_from(&hdr, bytes)?;
+    let info = span_from(&hdr, bytes, bytes.len() as u64, false)?;
     realize_into(bytes, &hdr, &info, dest, load_bias, relocate)?;
     Ok(info.entry.wrapping_add(load_bias))
 }
@@ -390,7 +418,7 @@ fn realize_into(
 
 pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
     let hdr = parse_ehdr(bytes)?;
-    let info = span_from(&hdr, bytes)?;
+    let info = span_from(&hdr, bytes, bytes.len() as u64, false)?;
     let layout = Layout::from_size_align(info.span.max(1), PAGE).map_err(|_| LoadError::Alloc)?;
     let base = unsafe { alloc_zeroed(layout) };
     if base.is_null() {
@@ -421,10 +449,15 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, LoadError> {
 /// from the whole file in memory or read from a file piecewise (a program
 /// `exec` maps instead of reading it whole).
 pub trait FileSrc {
+    fn len(&self) -> Result<usize, LoadError>;
     fn at(&self, off: usize, len: usize) -> Result<Cow<'_, [u8]>, LoadError>;
 }
 
 impl FileSrc for &[u8] {
+    fn len(&self) -> Result<usize, LoadError> {
+        Ok((*self).len())
+    }
+
     fn at(&self, off: usize, len: usize) -> Result<Cow<'_, [u8]>, LoadError> {
         let end = off.checked_add(len).ok_or(LoadError::Truncated)?;
         self.get(off..end).map(Cow::Borrowed).ok_or(LoadError::Truncated)
@@ -448,7 +481,7 @@ pub fn relocate(
     };
     let info = {
         let phdrs = src.at(0, hdr.e_phoff.saturating_add(hdr.e_phnum.saturating_mul(hdr.e_phentsize)))?;
-        span_from(&hdr, &phdrs)?
+        span_from(&hdr, &phdrs, src.len()? as u64, false)?
     };
     apply_relocs(src, hdr.e_shoff, hdr.e_shentsize, hdr.e_shnum, info.span, info.min_vaddr, load_bias, store)
 }

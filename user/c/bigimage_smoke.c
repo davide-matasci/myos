@@ -15,6 +15,7 @@
  * ends with status 127, the kernel saying why on the console, rather than
  * execv failing or the copy running unrelocated.
  */
+#include <elf.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -99,9 +100,77 @@ static int cut(const char *self, const char *copy) {
     return 0;
 }
 
+/* Make one PT_LOAD unsafe to page-map, then require exec to reject it. */
+static int malformed(const char *copy, int past_end) {
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph;
+    int fd = open(copy, O_RDWR);
+    if (fd < 0) {
+        return fail("malformed: open copy");
+    }
+    off_t size = lseek(fd, 0, SEEK_END);
+    if (size < 0 || pread(fd, &eh, sizeof eh, 0) != sizeof eh) {
+        close(fd);
+        return fail("malformed: read ELF header");
+    }
+    int found = 0;
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        off_t at = (off_t)eh.e_phoff + (off_t)i * eh.e_phentsize;
+        if (pread(fd, &ph, sizeof ph, at) != sizeof ph) {
+            close(fd);
+            return fail("malformed: read program header");
+        }
+        if (ph.p_type != PT_LOAD || ph.p_filesz == 0) {
+            continue;
+        }
+        if (past_end) {
+            /* Keep offset/address page congruence but put the bytes past EOF. */
+            uint64_t offset = (uint64_t)size & ~UINT64_C(4095);
+            offset += ph.p_vaddr & UINT64_C(4095);
+            if (offset < (uint64_t)size) {
+                offset += 4096;
+            }
+            ph.p_offset = offset;
+        } else {
+            /* p_offset is smaller than p_vaddr's intra-page offset. */
+            ph.p_offset = 0;
+            ph.p_vaddr = (ph.p_vaddr & ~UINT64_C(4095)) + 1;
+        }
+        if (pwrite(fd, &ph, sizeof ph, at) != sizeof ph) {
+            close(fd);
+            return fail("malformed: write program header");
+        }
+        found = 1;
+        break;
+    }
+    close(fd);
+    if (!found) {
+        return fail("malformed: no file-backed PT_LOAD");
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl(copy, copy, "malformed-ran", (char *)NULL);
+        _exit(0); /* rejection is the expected path */
+    }
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        return fail(past_end ? "past-EOF PT_LOAD was not rejected" : "incongruent PT_LOAD was not rejected");
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 2 && strcmp(argv[1], "cut") == 0) {
         return cut(argv[0], argv[2]);
+    }
+    if (argc > 2 && strcmp(argv[1], "malformed-offset") == 0) {
+        return malformed(argv[2], 0);
+    }
+    if (argc > 2 && strcmp(argv[1], "malformed-end") == 0) {
+        return malformed(argv[2], 1);
+    }
+    if (argc > 1 && strcmp(argv[1], "malformed-ran") == 0) {
+        return 99;
     }
     if (check()) {
         return 1;

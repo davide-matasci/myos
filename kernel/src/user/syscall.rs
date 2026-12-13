@@ -1325,13 +1325,19 @@ fn exec_path_depth(
     let (aux, entry) = match &mapped {
         Some(m) => match m.entry_at(program_at) {
             Some(program_entry) if m.interp.is_some() => {
-                (exec_auxv(&m.head, m.lowest_at(program_at), program_entry, Some(base as usize)), entry)
+                (
+                    exec_auxv(&m.head, m.size, m.lowest_at(program_at), program_entry, Some(base as usize)),
+                    entry,
+                )
             }
-            Some(program_entry) => (exec_auxv(&m.head, m.lowest_at(program_at), program_entry, None), program_entry),
+            Some(program_entry) => (
+                exec_auxv(&m.head, m.size, m.lowest_at(program_at), program_entry, None),
+                program_entry,
+            ),
             None => return None,
         },
         None => (
-            exec_auxv(bytes, base, entry, interp_map.as_ref().map(|m| m.0)),
+            exec_auxv(bytes, bytes.len(), base, entry, interp_map.as_ref().map(|m| m.0)),
             interp_map.as_ref().map_or(entry, |m| m.1),
         ),
     };
@@ -2403,6 +2409,8 @@ struct MappedProgram {
     node: fs::Vnode,
     /// The start of the file: the ELF and program headers.
     head: Vec<u8>,
+    /// The whole file's size; `head` can be only its first 64 KiB.
+    size: usize,
     /// A dynamic program's dynamic linker; `None` for a static one.
     interp: Option<alloc::borrow::Cow<'static, [u8]>>,
     /// A non-PIE (`ET_EXEC`) Linux program: mapped at its link addresses,
@@ -2452,11 +2460,11 @@ fn mapped_program(path: &str) -> Option<MappedProgram> {
     if fixed && (!linux || elf::interp_range(&head).is_none()) {
         return None;
     }
-    elf::image_span(&head).ok()?;
+    elf::mapped_image_span(&head, size).ok()?;
     // A static native program: the kernel relocates it. A dynamic one
     // (native or Linux) is its dynamic linker's.
     let Some((off, len)) = elf::interp_range(&head) else {
-        return (!linux).then_some(MappedProgram { node, head, interp: None, fixed });
+        return (!linux).then_some(MappedProgram { node, head, size, interp: None, fixed });
     };
     let mut name = alloc::vec![0u8; len.min(MAX_PATH)];
     if fs::read(&node, off, &mut name) != name.len() {
@@ -2472,7 +2480,7 @@ fn mapped_program(path: &str) -> Option<MappedProgram> {
         Some(b) => alloc::borrow::Cow::Borrowed(b),
         None => alloc::borrow::Cow::Owned(fs::read_all(&interp_path, 16 << 20)?),
     };
-    Some(MappedProgram { node, head, interp: Some(interp), fixed })
+    Some(MappedProgram { node, head, size, interp: Some(interp), fixed })
 }
 
 /// The native program at `path`, whose file is `bytes`, as a
@@ -2481,20 +2489,25 @@ fn mapped_program(path: &str) -> Option<MappedProgram> {
 /// file system) and it is position-independent and static; `None` for one
 /// `exec` loads from `bytes` as before.
 fn native_mapped(path: &str, bytes: &[u8]) -> Option<MappedProgram> {
-    let large = bytes.len() > EXEC_FILE_MAX
-        || elf::image_span(bytes).is_ok_and(|s| s.span.div_ceil(PAGE) > MAX_ELF_PAGES);
+    let span = elf::image_span(bytes).ok()?;
+    let large = bytes.len() > EXEC_FILE_MAX || span.span.div_ceil(PAGE) > MAX_ELF_PAGES;
     if !large || !elf::is_pie(bytes) || elf::interp_range(bytes).is_some() {
         return None;
     }
     let node = fs::open(path, 0)?;
     let head = bytes[..bytes.len().min(PROGRAM_HEAD_MAX)].to_vec();
-    Some(MappedProgram { node, head, interp: None, fixed: false })
+    elf::mapped_image_span(&head, bytes.len()).ok()?;
+    Some(MappedProgram { node, head, size: bytes.len(), interp: None, fixed: false })
 }
 
 impl MappedProgram {
     /// What `exec` loads as the image: the dynamic linker, or an empty one.
     fn image(&self) -> &[u8] {
         self.interp.as_deref().unwrap_or(&elf::EMPTY_IMAGE)
+    }
+
+    fn span(&self) -> Result<elf::ImageSpan, elf::LoadError> {
+        elf::mapped_image_span(&self.head, self.size)
     }
 
     /// Relocate a native program mapped with its lowest page at `at`
@@ -2506,7 +2519,7 @@ impl MappedProgram {
         if self.interp.is_some() {
             return Ok(());
         }
-        let span = elf::image_span(&self.head)?;
+        let span = self.span()?;
         // The image's offsets are from its lowest page, at `at`.
         let bias = at.checked_sub(span.min_vaddr).ok_or(elf::LoadError::Unsupported)?;
         let done = elf::relocate(&NodeSrc(&self.node), bias, &mut |off, f| {
@@ -2526,7 +2539,7 @@ impl MappedProgram {
         if !self.fixed {
             return Some(window);
         }
-        Some(elf::image_span(&self.head).ok()?.min_vaddr & !(PAGE as u64 - 1))
+        Some(self.span().ok()?.min_vaddr & !(PAGE as u64 - 1))
     }
 
     /// Whether it fits where it goes with the image at `base`: a non-PIE
@@ -2536,7 +2549,7 @@ impl MappedProgram {
         if !self.fixed {
             return true;
         }
-        let Ok(span) = elf::image_span(&self.head) else {
+        let Ok(span) = self.span() else {
             return false;
         };
         let lo = span.min_vaddr & !(PAGE as u64 - 1);
@@ -2546,12 +2559,12 @@ impl MappedProgram {
     /// Where its lowest virtual address is (what its program headers'
     /// addresses are relative to) when its lowest page is at `at`.
     fn lowest_at(&self, at: u64) -> u64 {
-        elf::image_span(&self.head).map_or(at, |span| at + (span.min_vaddr & (PAGE as u64 - 1)))
+        self.span().map_or(at, |span| at + (span.min_vaddr & (PAGE as u64 - 1)))
     }
 
     /// Its entry point when its lowest page is mapped at `at`.
     fn entry_at(&self, at: u64) -> Option<usize> {
-        let span = elf::image_span(&self.head).ok()?;
+        let span = self.span().ok()?;
         let lo = span.min_vaddr & !(PAGE as u64 - 1);
         Some(at.checked_add(span.entry.checked_sub(lo)?)? as usize)
     }
@@ -2563,7 +2576,7 @@ impl MappedProgram {
     /// file's next bytes); what is left of its memory size is anonymous.
     fn map(&self, aspace: u64, at: u64) -> bool {
         let page = PAGE as u64;
-        let Ok(span) = elf::image_span(&self.head) else {
+        let Ok(span) = self.span() else {
             return false;
         };
         let Some(bias) = at.checked_sub(span.min_vaddr & !(page - 1)) else {
@@ -2573,10 +2586,28 @@ impl MappedProgram {
         let _ = elf::for_each_load_segment(&self.head, |seg| {
             let prot = elf::pf_to_prot(seg.flags) as u32;
             let lo = seg.vaddr & !(page - 1);
-            let file_off = seg.offset - (seg.vaddr - lo);
-            let file_end = if seg.filesz == 0 { lo } else { seg.vaddr + seg.filesz };
+            let Some(file_off) = seg.offset.checked_sub(seg.vaddr - lo) else {
+                ok = false;
+                return;
+            };
+            let file_end = if seg.filesz == 0 {
+                lo
+            } else if let Some(end) = seg.vaddr.checked_add(seg.filesz) {
+                end
+            } else {
+                ok = false;
+                return;
+            };
             let whole_end = file_end & !(page - 1);
-            let mem_end = (seg.vaddr + seg.memsz).div_ceil(page) * page;
+            let Some(mem_end) = seg
+                .vaddr
+                .checked_add(seg.memsz)
+                .and_then(|end| end.checked_add(page - 1))
+                .map(|end| end / page * page)
+            else {
+                ok = false;
+                return;
+            };
             let pages = |a: u64, b: u64| ((b - a) / page) as u32;
             if whole_end > lo {
                 ok &= task::mmap_add(bias + lo, pages(lo, whole_end), prot, Some((&self.node, file_off as usize)));
@@ -2584,10 +2615,14 @@ impl MappedProgram {
             let mut next = whole_end;
             if file_end > whole_end {
                 // alloc_frame returns a zeroed frame.
-                let frame = mm::alloc_frame_site(4);
                 let len = (file_end - whole_end) as usize;
+                let Some(read_off) = file_off.checked_add(whole_end - lo) else {
+                    ok = false;
+                    return;
+                };
+                let frame = mm::alloc_frame_site(4);
                 let dst = unsafe { core::slice::from_raw_parts_mut(mm::hhdm(frame), len) };
-                let _ = fs::read(&self.node, (file_off + (whole_end - lo)) as usize, dst);
+                let _ = fs::read(&self.node, read_off as usize, dst);
                 map_user_page_prot(aspace, bias + whole_end, frame, prot as usize);
                 sync_icache(mm::hhdm(frame) as usize, PAGE);
                 ok &= task::mmap_add(bias + whole_end, 1, prot, None);
@@ -2606,6 +2641,10 @@ impl MappedProgram {
 struct NodeSrc<'a>(&'a fs::Vnode);
 
 impl elf::FileSrc for NodeSrc<'_> {
+    fn len(&self) -> Result<usize, elf::LoadError> {
+        fs::size_of(self.0).ok_or(elf::LoadError::Truncated)
+    }
+
     fn at(&self, off: usize, len: usize) -> Result<alloc::borrow::Cow<'_, [u8]>, elf::LoadError> {
         let mut v = crate::heap::try_zeroed(len).ok_or(elf::LoadError::Alloc)?;
         let mut got = 0;
@@ -2623,7 +2662,13 @@ impl elf::FileSrc for NodeSrc<'_> {
 /// Linux's auxv key for the vDSO's ELF header.
 const AT_SYSINFO_EHDR: usize = 33;
 
-fn exec_auxv(elf_bytes: &[u8], base: u64, entry: usize, interp_base: Option<usize>) -> AuxV {
+fn exec_auxv(
+    elf_bytes: &[u8],
+    file_size: usize,
+    base: u64,
+    entry: usize,
+    interp_base: Option<usize>,
+) -> AuxV {
     let mut aux = AuxV::new();
     let u16_at = |o: usize| elf_bytes.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as u64);
     let u32_at = |o: usize| elf_bytes.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as u64);
@@ -2631,7 +2676,7 @@ fn exec_auxv(elf_bytes: &[u8], base: u64, entry: usize, interp_base: Option<usiz
     let phoff = u64_at(0x20);
     let phent = u16_at(0x36);
     let phnum = u16_at(0x38);
-    let Ok(span) = elf::image_span(elf_bytes) else {
+    let Ok(span) = elf::image_span_in_file(elf_bytes, file_size) else {
         return aux;
     };
     let bias = base.wrapping_sub(span.min_vaddr);
