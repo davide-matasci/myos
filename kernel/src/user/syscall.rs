@@ -346,7 +346,12 @@ pub extern "C" fn syscall_dispatch(
     };
     task::in_syscall(None);
     // Terminate, run a handler, or turn an interrupted wait into EINTR.
-    crate::signal::on_syscall_exit(&mut regs, nr, a0, ret)
+    let ret = crate::signal::on_syscall_exit(&mut regs, nr, a0, ret);
+    // x86 loads both words in a privileged return instruction. A signal
+    // frame or personality module may have replaced either one.
+    #[cfg(target_arch = "x86_64")]
+    crate::arch::validate_user_return(regs.pc(), regs.sp());
+    ret
 }
 
 /// The native syscall table (also reachable by a personality module through
@@ -468,6 +473,11 @@ fn sys_thread_spawn(regs: &SyscallRegs, params: usize) -> usize {
     if entry == 0 || stack == 0 {
         return SYSERR;
     }
+    #[cfg(target_arch = "x86_64")]
+    if !crate::arch::thread_start_ok(entry, stack) {
+        return SYSERR;
+    }
+    let stack = stack & !15;
     let Some(tid) = task::spawn_thread(thread_start(regs, entry, stack, arg), Some(tls)) else {
         return SYSERR;
     };
@@ -1449,7 +1459,7 @@ pub(crate) fn caller_regs(regs: &SyscallRegs) -> task::UserRegs {
 fn thread_start(regs: &SyscallRegs, entry: usize, stack: usize, arg: usize) -> task::UserRegs {
     let mut r = caller_regs(regs);
     r.rip = entry;
-    crate::arch::regs_thread_start(&mut r, stack & !15, arg);
+    crate::arch::regs_thread_start(&mut r, stack, arg);
     r
 }
 

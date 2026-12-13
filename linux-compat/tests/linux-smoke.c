@@ -2317,6 +2317,44 @@ static void check_single_step(void) {
     signal(SIGTRAP, SIG_DFL);
     check(steps == 3, "single step: a SIGTRAP per instruction, the handler without TF");
 }
+
+#define NON_CANONICAL 0x0000800000001000UL
+
+static void poison_return_sp(int sig, siginfo_t *si, void *ucv) {
+    (void)sig;
+    (void)si;
+    ucontext_t *uc = ucv;
+    uc->uc_mcontext.gregs[REG_RSP] = NON_CANONICAL;
+}
+
+static void check_invalid_signal_returns(void) {
+    int status = 0;
+    pid_t child = fork();
+    if (child == 0) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = poison_return_sp;
+        sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGUSR1, &sa, NULL);
+        raise(SIGUSR1);
+        _exit(1);
+    }
+    check(child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+          "rt_sigreturn rejects a non-canonical stack");
+
+    status = 0;
+    child = fork();
+    if (child == 0) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = (void (*)(int))(uintptr_t)NON_CANONICAL;
+        sigaction(SIGUSR1, &sa, NULL);
+        raise(SIGUSR1);
+        _exit(1);
+    }
+    check(child > 0 && waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+          "signal delivery rejects a non-canonical handler");
+}
 #endif
 
 static void check_faults(void) {
@@ -2364,6 +2402,7 @@ static void check_faults(void) {
     munmap(fault_page, 4096);
 #if defined(__x86_64__)
     check_single_step();
+    check_invalid_signal_returns();
 #endif
 }
 

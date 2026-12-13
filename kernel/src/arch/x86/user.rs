@@ -451,6 +451,32 @@ pub fn canonical_or_fault(v: u64) -> u64 {
     if ((v << 16) as i64 >> 16) as u64 == v { v } else { FAULTS }
 }
 
+/// Whether `rip` and `rsp` are states an x86 return instruction may load for
+/// ring 3. They need not be mapped yet (the access then faults in user mode),
+/// but must stay in the process's canonical user window.
+fn user_return_state_ok(rip: usize, rsp: usize) -> bool {
+    rip < USER_WINDOW as usize && rsp < USER_WINDOW as usize
+}
+
+/// Refuse attacker-controlled state before `sysretq` or `iretq` can fault
+/// while the CPU still considers the exception a kernel one.
+pub fn validate_user_return(rip: usize, rsp: usize) {
+    if !user_return_state_ok(rip, rsp) {
+        crate::signal::terminate(crate::signal::SIGSEGV);
+    }
+}
+
+/// A native thread's x86 entry state after stack alignment and the ABI's
+/// synthetic return word. The supplied top itself may be the window's end.
+pub fn thread_start_ok(rip: usize, stack_top: usize) -> bool {
+    if stack_top > USER_WINDOW as usize {
+        return false;
+    }
+    (stack_top & !15)
+        .checked_sub(8)
+        .is_some_and(|rsp| user_return_state_ok(rip, rsp))
+}
+
 /// First entry to user mode (the aspace is already loaded). x86 passes
 /// argc/argv on the initial user stack, not in registers.
 pub fn enter_user(user_rip: usize, user_rsp: usize, _argc: usize, _argv: usize) -> ! {
@@ -458,6 +484,7 @@ pub fn enter_user(user_rip: usize, user_rsp: usize, _argc: usize, _argv: usize) 
 }
 
 fn enter_x86(user_rip: usize, user_rsp: usize) -> ! {
+    validate_user_return(user_rip, user_rsp);
     // Refresh per-CPU ring0 state in case this CPU never scheduled the task
     // (or GS/TSS drifted). Required before the first AP iretq into ring3.
     let ktop = crate::task::current_kernel_stack_top();
@@ -580,6 +607,7 @@ unsafe extern "C" {
 }
 
 fn enter_regs_x86(regs: UserRegs) -> ! {
+    validate_user_return(regs.rip, regs.rsp);
     let cs = (super::gdt::user_cs() | 3) as u64;
     let ss = (super::gdt::user_ss() | 3) as u64;
     let rflags: u64 = 0x202;

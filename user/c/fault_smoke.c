@@ -24,12 +24,11 @@
  * the host takes the kernel's `user fault` line for a failure.
  *
  * What x86 loads in ring 0 on a program's word (kernel/src/arch/x86/user.rs,
- * issue #776) is the program's problem and not the kernel's: a null
- * selector in %gs, which zeroes the GS base the syscall entry once found
- * its per-CPU state through, a non-canonical thread pointer (the FS base
- * MSR refuses it) and a thread started at a non-canonical address (iretq
- * refuses it). Each child does its worst and then exits with a status of
- * its own, the last from the SIGSEGV handler its thread faults into.
+ * issue #776) cannot be allowed to fault there: a null selector in %gs and
+ * a non-canonical thread pointer stay harmless, invalid thread entry/stack
+ * states are refused, and forged syscall/sigreturn stack pointers end only
+ * their process. Each child does its worst while the parent checks that the
+ * kernel remains alive and gets the local result.
  *
  * Prints one `[ OK ] fault` / `[ FAIL ] fault ...` line.
  */
@@ -43,6 +42,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 static const char *pty_writer(void) {
@@ -276,9 +276,23 @@ static long raw_syscall(long nr, long a0) {
     return ret;
 }
 
-static void exit_from_handler(int sig) {
+static void thread_entry(unsigned long arg) {
+    raw_syscall(SYS_EXIT, (long)arg);
+}
+
+static void poison_return_sp(int sig, siginfo_t *si, void *ucv) {
     (void)sig;
-    raw_syscall(SYS_EXIT, 7);
+    (void)si;
+    ucontext_t *uc = ucv;
+    uc->uc_mcontext.gregs[REG_RSP] = NON_CANONICAL;
+}
+
+__attribute__((noreturn)) static void syscall_with_bad_sp(void) {
+    __asm__ volatile("mov %[bad], %%rsp\n\tmov %[nr], %%rax\n\tsyscall"
+                     :
+                     : [bad] "r"(NON_CANONICAL), [nr] "i"(SYS_GETPPID)
+                     : "rax", "rcx", "r11", "memory");
+    __builtin_unreachable();
 }
 
 static void hostile_child(int what) {
@@ -291,11 +305,49 @@ static void hostile_child(int what) {
     case 1:
         raw_syscall(SYS_SET_TP, (long)NON_CANONICAL);
         break;
-    default:
-        signal(SIGSEGV, exit_from_handler);
-        raw_syscall(SYS_THREAD_SPAWN, (long)spawn);
-        sleep(5);
+    case 2:
+        if (raw_syscall(SYS_THREAD_SPAWN, (long)spawn) != -1) {
+            raw_syscall(SYS_EXIT, 1);
+        }
+        raw_syscall(SYS_EXIT, 7);
+        return;
+    case 3:
+        spawn[0] = (unsigned long)thread_entry;
+        spawn[1] = 1;
+        if (raw_syscall(SYS_THREAD_SPAWN, (long)spawn) != -1) {
+            raw_syscall(SYS_EXIT, 1);
+        }
+        raw_syscall(SYS_EXIT, 7);
+        return;
+    case 4:
+        spawn[0] = (unsigned long)thread_entry;
+        spawn[1] = NON_CANONICAL;
+        if (raw_syscall(SYS_THREAD_SPAWN, (long)spawn) != -1) {
+            raw_syscall(SYS_EXIT, 1);
+        }
+        raw_syscall(SYS_EXIT, 7);
+        return;
+    case 5: {
+        spawn[0] = (unsigned long)thread_entry;
+        spawn[1] = ~0UL;
+        if (raw_syscall(SYS_THREAD_SPAWN, (long)spawn) != -1) {
+            raw_syscall(SYS_EXIT, 1);
+        }
+        raw_syscall(SYS_EXIT, 7);
+        return;
+    }
+    case 6: {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = poison_return_sp;
+        sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGUSR1, &sa, NULL);
+        raise(SIGUSR1);
         raw_syscall(SYS_EXIT, 1);
+        return;
+    }
+    default:
+        syscall_with_bad_sp();
     }
     for (int i = 0; i < 100; i++) {
         raw_syscall(SYS_GETPPID, 0);
@@ -308,14 +360,27 @@ static const char *ring0_words(void) {
         "a null %gs selector",
         "a non-canonical thread pointer",
         "a thread at a non-canonical address",
+        "a thread with stack 1",
+        "a thread with a non-canonical stack",
+        "a thread with the maximum stack address",
+        "sigreturn with a non-canonical stack",
+        "syscall return with a non-canonical stack",
     };
-    for (int what = 0; what < 3; what++) {
+    for (int what = 0; what < (int)(sizeof failed / sizeof failed[0]); what++) {
         pid_t p = fork();
         if (p == 0) {
             hostile_child(what);
         }
+        if (p < 0) {
+            return failed[what];
+        }
         int st = 0;
-        if (p < 0 || waitpid(p, &st, 0) != p || !WIFEXITED(st) || WEXITSTATUS(st) != 7) {
+        if (waitpid(p, &st, 0) != p) {
+            return failed[what];
+        }
+        int local = what < 6 ? WIFEXITED(st) && WEXITSTATUS(st) == 7
+                             : WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+        if (!local) {
             return failed[what];
         }
     }
