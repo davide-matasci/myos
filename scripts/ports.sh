@@ -368,7 +368,7 @@ if [ "${0##*/}" = ports.sh ]; then
     --image-files) myos_port_image_files "$2" "${3:-}" ;;
     --all-files)
       # Every file the image ports ship, or (`all`) the package ports' too:
-      # what a boot job packs its initramfs and its packages from.
+      # what the launcher packs its initramfs and its packages from.
       for n in $(myos_port_names "${2:-image}"); do
         myos_port_image_files "$n"
       done | sort -u

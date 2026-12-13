@@ -20,7 +20,7 @@ cd "$ROOT"
 # stamps are part of that hash, and a port missing from the registry (a
 # skipped ports job, a new cache key) must not appear mid-build, which
 # tripped the kernel_inputs_hash drift guard. The packages are built too:
-# the boot jobs pack and serve them. The ports come in build order
+# the build job packs them for the boots to serve. The ports come in build order
 # (scripts/ports.sh --build-list all: newlib and the sysroot first, then
 # dependencies before dependents).
 case "${1:-}" in
@@ -347,9 +347,9 @@ HELLO_OK_ELFS="
 "
 
 # Everything the images are packed from: the kernels, the modules and every
-# file the ports ship (scripts/ports.sh --all-files all: a boot job re-packs
-# the aarch64/riscv64 initramfs from the image ports' and the packages from
-# all of them), plus the Linux layer.
+# file the ports ship (scripts/ports.sh --all-files all: the build job packs
+# the mirrors from them and the boots re-pack the aarch64/riscv64
+# initramfs from the image ports), plus the Linux layer.
 # Every file a boot job and the ISO job need. Names what is missing: a
 # pulled bundle that lacks one rebuilds the kernels in every run until the
 # member list and this check agree.

@@ -199,7 +199,14 @@ reuses cached images stamps its packages like them.
 
 ## In the boot tests
 
-A test run that does not skip `net` (`docs/testing.md`) packs this
+In CI the build job packs each needed architecture once, alongside the
+host tests. A boot that needs the network downloads its architecture's
+`myos-packages-<arch>` artifact and serves it directly. The shared
+`ci-build` archive carries the image ports and their outputs for the
+ISO. A publishing run builds all three mirrors and merges their files
+after the tests pass.
+
+A local test run that does not skip `net` (`docs/testing.md`) packs this
 build's packages for its arch and serves `target/packages/` on the host's
 127.0.0.1:8765, the guest's `http://10.0.2.2:8765`. When a `pkg` test is
 selected, the runner's first test installs the packages the selected

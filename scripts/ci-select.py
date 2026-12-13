@@ -519,7 +519,17 @@ def main(argv):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write("## Boot tests\n\n" + summary + "\n")
     out = os.environ.get("GITHUB_OUTPUT")
+    # Match Selection::needs_network in the launcher. The Pi's
+    # arguments are assembled separately from the other machines'.
+    mirrors = set()
+    for boot in boots:
+        args = boot["args"].split()
+        skip = args[args.index("--skip") + 1].split(",") if "--skip" in args else []
+        boot["mirror"] = "net" not in skip
+        if boot["mirror"]:
+            mirrors.add(boot["arch"])
     output = f"boots={json.dumps(boots, separators=(',', ':'))}\nfeatures={'linux_compat' if linux else ''}\n"
+    output += f"mirrors={' '.join(sorted(mirrors))}\n"
     if out:
         with open(out, "a", encoding="utf-8") as f:
             f.write(output)
