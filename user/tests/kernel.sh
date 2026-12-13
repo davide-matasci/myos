@@ -1799,6 +1799,73 @@ sec_signal() {
 	sec_as alice /bin/custom/sh -c '/bin/sbase/kill -0 $$' || return 1
 	! sec_as alice /bin/sbase/kill -0 1 2> /dev/null
 }
+# A signal authorized for an Alice process must not follow its numeric slot
+# after it exits and Bob takes that slot. Several Alice senders race each
+# target's exit; once Bob is forked, killing and waiting for every sender
+# completes any kill already between authorization and delivery. Bob must
+# still be alive. Repeat because the vulnerable window needs SMP timing.
+sec_signal_slot_reuse() {
+	ssr_round=0
+	ssr_reused=0
+	while [ $ssr_round -lt 32 ]; do
+		# Install SIGUSR1 as ignored before entering Alice, so the authorized
+		# sends do not end the original target.
+		/bin/custom/sh -c "trap '' 30; exec $SEC as alice -p alice-pw /bin/sbase/sleep 30" &
+		ssr_target=$!
+		ssr_try=0
+		while ! sec_as alice /bin/sbase/kill -0 $ssr_target 2> /dev/null; do
+			kill -0 $ssr_target 2> /dev/null || return 1
+			ssr_try=$((ssr_try + 1))
+			[ $ssr_try -lt 20 ] || { kill -9 $ssr_target; wait $ssr_target 2> /dev/null; return 1; }
+		done
+
+		ssr_senders=
+		ssr_n=1
+		while [ $ssr_n -le 4 ]; do
+			ssr_ready=/tmp/sec/signal-slot-$ssr_round-$ssr_n
+			rm -f $ssr_ready
+			sec_as alice /bin/custom/sh -c "echo ready > $ssr_ready; while :; do kill -30 $ssr_target 2>/dev/null; done" &
+			ssr_senders="$ssr_senders $!"
+			ssr_spin=0
+			while [ ! -f $ssr_ready ] && [ $ssr_spin -lt 10000 ]; do ssr_spin=$((ssr_spin + 1)); done
+			[ -f $ssr_ready ] || return 1
+			ssr_n=$((ssr_n + 1))
+		done
+
+		kill $ssr_target
+		wait $ssr_target 2> /dev/null
+		# wait(2) can report an exit before its short address-space cleanup
+		# has made the slot reusable. Churn Bob candidates until one gets the
+		# exact slot whose authorization the senders may still hold.
+		ssr_try=0
+		while :; do
+			sec_as bob /bin/sbase/sleep 30 &
+			ssr_bob=$!
+			[ $ssr_bob = $ssr_target ] && break
+			kill $ssr_bob 2> /dev/null
+			wait $ssr_bob 2> /dev/null
+			ssr_try=$((ssr_try + 1))
+			if [ $ssr_try -ge 20 ]; then
+				for ssr_sender in $ssr_senders; do kill -9 $ssr_sender 2> /dev/null; done
+				for ssr_sender in $ssr_senders; do wait $ssr_sender 2> /dev/null; done
+				return 1
+			fi
+		done
+		for ssr_sender in $ssr_senders; do kill -9 $ssr_sender 2> /dev/null; done
+		for ssr_sender in $ssr_senders; do wait $ssr_sender 2> /dev/null; done
+		ssr_reused=$((ssr_reused + 1))
+		kill -0 $ssr_bob 2> /dev/null || {
+			echo "CROSS-USER SIGNAL: Bob died in Alice's recycled slot $ssr_bob"
+			return 1
+		}
+		kill $ssr_bob 2> /dev/null
+		wait $ssr_bob 2> /dev/null
+		rm -f /tmp/sec/signal-slot-$ssr_round-*
+		ssr_round=$((ssr_round + 1))
+	done
+	echo "signal slot reuse: $ssr_reused replacements"
+	[ $ssr_reused -gt 0 ]
+}
 # Taking the system down needs `write` on kernel.power (docs/power.md):
 # alice is refused (the program's status 1), whatever the name it runs
 # under.
@@ -1910,6 +1977,7 @@ t -t sec sec_mount sec_mount
 t -t sec,netfs sec_net sec_net
 t -t sec sec_tty sec_tty
 t -t sec sec_signal sec_signal
+t -t sec,signal sec_signal_slot_reuse sec_signal_slot_reuse
 t -t sec sec_escalate sec_escalate
 t -t sec sec_wildcard sec_wildcard
 t -t sec sec_power sec_power

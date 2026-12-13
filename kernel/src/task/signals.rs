@@ -84,6 +84,17 @@ pub enum SigNext {
     },
 }
 
+/// A task resolved while holding `TASKS`. Its slot generation, process and
+/// security user must still match before a later signal is posted.
+#[derive(Clone, Copy)]
+pub struct SignalTarget {
+    pub(crate) id: usize,
+    pub(crate) tgid: usize,
+    pub(crate) ctx: crate::sec::Ctx,
+    generation: u64,
+    pgid: Option<usize>,
+}
+
 /// Run `f` on the task and handler tables with IRQs off (lock order:
 /// `TASKS`, then `SIG_TABLES`).
 fn with_sig<R>(f: impl FnOnce(&mut TaskTable, &mut [SigTable; MAX_TASKS]) -> R) -> R {
@@ -124,6 +135,68 @@ fn deliverable(t: &Task) -> u32 {
     t.sig_pending & (!t.sig_blocked | KILL_BIT)
 }
 
+/// Resolve live user task `id` to a stable signal target. The returned token
+/// is safe to authorize after `TASKS` is dropped: posting it verifies that the
+/// slot still holds the same task and security user.
+pub fn signal_target(id: usize) -> Option<SignalTarget> {
+    signal_target_in_group(id, None)
+}
+
+/// Resolve the live process leader `id` when it belongs to `pgid`.
+pub fn signal_group_target(id: usize, pgid: usize) -> Option<SignalTarget> {
+    signal_target_in_group(id, Some(pgid))
+}
+
+fn signal_target_in_group(id: usize, pgid: Option<usize>) -> Option<SignalTarget> {
+    if id >= MAX_TASKS {
+        return None;
+    }
+    let flags = irq_save();
+    irq_off();
+    let out = {
+        let tasks = TASKS.lock();
+        (|| {
+            let t = &tasks[id];
+            let process = signal_live(t).then(|| tasks.proc_opt(t.tgid)).flatten()?;
+            if t.exited || pgid.is_some_and(|group| t.tgid != id || process.pgid != group) {
+                return None;
+            }
+            Some(SignalTarget {
+                id,
+                tgid: t.tgid,
+                ctx: process.ctx,
+                generation: tasks.generation(id),
+                pgid,
+            })
+        })()
+    };
+    irq_restore(flags);
+    out
+}
+
+/// Whether `target` still identifies the live task that was resolved.
+pub fn signal_target_live(target: SignalTarget) -> bool {
+    let flags = irq_save();
+    irq_off();
+    let out = same_signal_target(&TASKS.lock(), target);
+    irq_restore(flags);
+    out
+}
+
+fn same_signal_target(tasks: &TaskTable, target: SignalTarget) -> bool {
+    if target.id >= MAX_TASKS || tasks.generation(target.id) != target.generation {
+        return false;
+    }
+    let t = &tasks[target.id];
+    if t.exited || !signal_live(t) || t.tgid != target.tgid {
+        return false;
+    }
+    tasks.proc_opt(t.tgid).is_some_and(|process| {
+        process.ctx.user == target.ctx.user
+            && target.pgid.is_none_or(|group| t.tgid == target.id && process.pgid == group)
+    })
+}
+
 /// Post `sig` to `id`. A signal whose disposition is to ignore it is dropped
 /// at once unless it is blocked: the disposition may change before it is
 /// unblocked, so a blocked signal always stays pending (Linux semantics).
@@ -141,6 +214,24 @@ pub fn signal_send_from(id: usize, sig: u32, from: u64) {
     }
     let kicks = with_sig(|tasks, tabs| send_locked(tasks, tabs, id, sig, from));
     kick_cpus_mask(kicks);
+}
+
+/// Post `sig` only if `target` still names the task that was resolved before
+/// authorization. Returns false after exit, slot reuse, a process change or a
+/// move out of the process group the token was resolved for.
+pub fn signal_send_target(target: SignalTarget, sig: u32) -> bool {
+    if sig == 0 || sig > 31 {
+        return false;
+    }
+    let from = signal::sender();
+    let (sent, kicks) = with_sig(|tasks, tabs| {
+        if !same_signal_target(tasks, target) {
+            return (false, 0);
+        }
+        (true, send_locked(tasks, tabs, target.id, sig, from))
+    });
+    kick_cpus_mask(kicks);
+    sent
 }
 
 /// `sig` from `from` to `id` for a caller that holds `TASKS` with

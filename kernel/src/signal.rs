@@ -195,13 +195,21 @@ pub fn kill(pid: isize, sig: u32) -> bool {
     }
     if sig == 0 {
         return match pid {
-            1.. => task::is_live_user(pid as usize) && may_signal(pid as usize),
+            1.. => task::signal_target(pid as usize)
+                .is_some_and(|target| may_signal(&target) && task::signal_target_live(target)),
             0 => true,
-            _ => (0..task::task_slots()).any(|id| task::task_pgid(id) == Some((-pid) as usize) && may_signal(id)),
+            _ => {
+                let pgid = (-pid) as usize;
+                (0..task::task_slots()).any(|id| {
+                    task::signal_group_target(id, pgid)
+                        .is_some_and(|target| may_signal(&target) && task::signal_target_live(target))
+                })
+            }
         };
     }
     if pid > 0 {
-        return may_signal(pid as usize) && send_one(pid as usize, sig);
+        return task::signal_target(pid as usize)
+            .is_some_and(|target| may_signal(&target) && task::signal_send_target(target, sig));
     }
     let pgid = if pid == 0 {
         let Some(pgid) = task::current_pgid() else {
@@ -215,8 +223,10 @@ pub fn kill(pid: isize, sig: u32) -> bool {
     // The members the caller may signal (docs/security.md: `proc(user)`).
     let mut any = false;
     for id in 0..task::task_slots() {
-        if task::task_pgid(id) == Some(pgid) && may_signal(id) && send_one(id, sig) {
-            any = true;
+        if let Some(target) = task::signal_group_target(id, pgid) {
+            if may_signal(&target) && task::signal_send_target(target, sig) {
+                any = true;
+            }
         }
     }
     any
@@ -226,11 +236,8 @@ pub fn kill(pid: isize, sig: u32) -> bool {
 /// process's rules apply): itself, or one whose user's `proc(user)` label
 /// its domain has `signal` on. A task that is no process's is nobody's to
 /// signal.
-fn may_signal(id: usize) -> bool {
-    let Some(pid) = task::task_tgid(id) else {
-        return false;
-    };
-    pid == task::current_pid() || task::sec_ctx_of(pid).is_some_and(crate::sec::may_signal)
+fn may_signal(target: &task::SignalTarget) -> bool {
+    target.tgid == task::current_pid() || crate::sec::may_signal(target.ctx)
 }
 
 /// Deliver `sig` to every live user task in process group `pgid`.
@@ -240,19 +247,17 @@ pub fn kill_pg(pgid: usize, sig: u32) -> bool {
     }
     let mut any = false;
     for id in 0..task::task_slots() {
-        if task::task_pgid(id) == Some(pgid) && send_one(id, sig) {
-            any = true;
+        if let Some(target) = task::signal_group_target(id, pgid) {
+            if task::signal_send_target(target, sig) {
+                any = true;
+            }
         }
     }
     any
 }
 
 fn send_one(id: usize, sig: u32) -> bool {
-    if !task::is_live_user(id) {
-        return false;
-    }
-    task::signal_send(id, sig);
-    true
+    task::signal_target(id).is_some_and(|target| task::signal_send_target(target, sig))
 }
 
 /// `^C` (byte `0x03`) from the console: `SIGINT` to the phase-1 foreground group.
