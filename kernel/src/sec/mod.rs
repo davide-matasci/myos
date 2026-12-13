@@ -14,7 +14,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use spin::Mutex;
+use spin::RwLock;
 
 pub use policy::Rights;
 use policy::{Label, Policy};
@@ -39,11 +39,10 @@ pub const POLICY_PATH: &str = "/etc/policy";
 /// The kernel's own copy, used when the image's does not parse.
 const BUILTIN: &str = include_str!("../../../etc/policy");
 
-static POLICY: Mutex<Option<Arc<Policy>>> = Mutex::new(None);
-
-fn policy() -> Option<Arc<Policy>> {
-    POLICY.lock().clone()
-}
+// A context's ids and the policy whose tables they index are one piece of
+// state. Readers hold this lock while taking a context snapshot, and writers
+// hold it across both remapping every context and publishing the new policy.
+static POLICY: RwLock<Option<Arc<Policy>>> = RwLock::new(None);
 
 /// Read the policy at boot, before the first process starts.
 pub fn init() {
@@ -58,7 +57,7 @@ pub fn init() {
         }
     };
     crate::console::status_ok(if p.enforcing { "security policy (enforcing)" } else { "security policy (permissive)" });
-    *POLICY.lock() = Some(Arc::new(p));
+    *POLICY.write() = Some(Arc::new(p));
 }
 
 /// `SYS_POLICY_LOAD`: replace the policy with `text`. The running processes
@@ -69,7 +68,16 @@ pub fn load(text: &str) -> Result<(), String> {
         return Err(String::from("not allowed"));
     }
     let new = Arc::new(policy::parse(text)?);
-    let old = policy();
+    let mut policy = POLICY.write();
+    let old = policy.clone();
+    // Parsing happens outside the write lock. Recheck against the policy
+    // that this load will replace in case another load won the race.
+    if old
+        .as_ref()
+        .is_some_and(|p| !allowed_object_with(p, "kernel.policy", None, Rights::WRITE))
+    {
+        return Err(String::from("not allowed"));
+    }
     crate::task::remap_sec_ctx(|c| {
         let Some(old) = &old else { return c };
         if c == Ctx::BOOT {
@@ -82,17 +90,24 @@ pub fn load(text: &str) -> Result<(), String> {
             _ => Ctx::GONE,
         }
     });
-    *POLICY.lock() = Some(new);
+    *policy = Some(new);
     Ok(())
+}
+
+/// Resolve a process context against `p`. The caller holds [`POLICY`] so a
+/// reload cannot change what its numeric ids mean between the read and use.
+fn current_ids(p: &Policy) -> Option<(u16, u16)> {
+    let ctx = crate::task::sec_ctx()?;
+    Some(if ctx == Ctx::BOOT { p.boot } else { (ctx.user, ctx.domain) })
 }
 
 /// The current process's user and domain ids (`None`: the kernel itself, a
 /// kernel thread or before the policy is read: no checks).
 fn current() -> Option<(Arc<Policy>, u16, u16)> {
-    let ctx = crate::task::sec_ctx()?;
-    let p = policy()?;
-    let (u, d) = if ctx == Ctx::BOOT { p.boot } else { (ctx.user, ctx.domain) };
-    Some((p, u, d))
+    let policy = POLICY.read();
+    let p = policy.as_ref()?;
+    let (u, d) = current_ids(p)?;
+    Some((p.clone(), u, d))
 }
 
 /// The path labels are taken from: bind mounts resolved to their source, so
@@ -105,12 +120,14 @@ fn canonical(real: &str) -> String {
 /// whose owner a terminal gives when the rule names none. A pty or tty is
 /// its user's ([`crate::pty::user_of`]: the session's that claimed it), and
 /// `/dev/tty` is the caller's own, when its session has one.
-fn label_at(p: &Policy, real: &str) -> Label {
+fn label_at(p: &Policy, real: &str, current_user: Option<u16>) -> Label {
     let path = canonical(real);
     let mut label = p.label_of(&path);
     if label.param.is_none() {
         let uid = match path.as_str() {
-            "/dev/tty" => crate::pty::for_session(crate::task::current_pid()).map(|_| current_uid()),
+            "/dev/tty" => {
+                crate::pty::for_session(crate::task::current_pid()).and(current_user.map(u32::from))
+            }
             _ => crate::pty::id_at(&path).and_then(crate::pty::user_of),
         };
         label.param = uid.and_then(|u| p.users.get(u as usize)).map(|u| u.name.clone());
@@ -135,10 +152,14 @@ pub fn rights_in(real: &str, ns: Rights) -> Rights {
     if synthetic(real) {
         return Rights::READ;
     }
-    match current() {
-        None => ns,
-        Some((p, u, d)) => p.rights(u, d, &label_at(&p, real)) & ns,
-    }
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
+        return ns;
+    };
+    let Some((u, d)) = current_ids(p) else {
+        return ns;
+    };
+    p.rights(u, d, &label_at(p, real, Some(u))) & ns
 }
 
 /// May the current process do `need` to the file at `real`? A refusal by
@@ -157,11 +178,15 @@ pub fn allowed_in(real: &str, need: Rights, ns: Rights) -> bool {
     if !ns.contains(need) {
         return false;
     }
-    let Some((p, u, d)) = current() else {
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
         return true;
     };
-    let label = label_at(&p, real);
-    p.rights(u, d, &label).contains(need) || refused(&p, u, d, real, &label, need)
+    let Some((u, d)) = current_ids(p) else {
+        return true;
+    };
+    let label = label_at(p, real, Some(u));
+    p.rights(u, d, &label).contains(need) || refused(p, u, d, real, &label, need)
 }
 
 /// May the current process rename the file at `old` to `new` (real paths)?
@@ -232,21 +257,35 @@ const S_IFDIR: u32 = 0o040000;
 /// May the current process do `need` to a kernel object (`kernel.modules`,
 /// `kernel.clock`, `kernel.policy`, `kernel.users`, `proc(alice)`)?
 pub fn allowed_object(kind: &str, param: Option<&str>, need: Rights) -> bool {
-    let Some((p, u, d)) = current() else {
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
+        return true;
+    };
+    allowed_object_with(p, kind, param, need)
+}
+
+/// [`allowed_object`] against the policy whose read or write guard the caller
+/// already holds.
+fn allowed_object_with(p: &Policy, kind: &str, param: Option<&str>, need: Rights) -> bool {
+    let Some((u, d)) = current_ids(p) else {
         return true;
     };
     let label = p.object_label(kind, param);
-    p.rights(u, d, &label).contains(need) || refused(&p, u, d, kind, &label, need)
+    p.rights(u, d, &label).contains(need) || refused(p, u, d, kind, &label, need)
 }
 
-/// May the current process signal a process running as `target`?
-pub fn may_signal(target: Ctx) -> bool {
-    let Some(p) = policy() else {
+/// May the current process signal process `pid`?
+pub fn may_signal(pid: usize) -> bool {
+    let policy = POLICY.read();
+    let Some(target) = crate::task::sec_ctx_of(pid) else {
+        return false;
+    };
+    let Some(p) = policy.as_ref() else {
         return true;
     };
     let user = if target == Ctx::BOOT { p.boot.0 } else { target.user };
     let name = p.users.get(user as usize).map(|u| u.name.as_str());
-    allowed_object("proc", name, Rights::SIGNAL)
+    allowed_object_with(p, "proc", name, Rights::SIGNAL)
 }
 
 static LOG_SECOND: AtomicU64 = AtomicU64::new(0);
@@ -281,7 +320,8 @@ fn refused(p: &Policy, u: u16, d: u16, what: &str, label: &Label, need: Rights) 
 /// user's login domain. A user with a password needs it; one without can
 /// only be entered by a domain with `write` on `kernel.users` (login).
 pub fn setuser(name: &str, password: &[u8]) -> bool {
-    let Some(p) = policy() else {
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
         return false;
     };
     let Some(uid) = p.user_id(name) else {
@@ -293,7 +333,7 @@ pub fn setuser(name: &str, password: &[u8]) -> bool {
             // The same time whatever the first differing byte.
             got.iter().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
         }
-        None => allowed_object("kernel.users", None, Rights::WRITE),
+        None => allowed_object_with(p, "kernel.users", None, Rights::WRITE),
     };
     let Some(domain) = p.login_domain(uid).filter(|_| ok) else {
         return false;
@@ -302,14 +342,26 @@ pub fn setuser(name: &str, password: &[u8]) -> bool {
     true
 }
 
-/// The user and domain an exec of `real` gives the current process, when
-/// an `exec` rule names a domain its user may enter (`None`: unchanged).
-pub fn exec_ctx(real: &str) -> Option<Ctx> {
-    let ctx = crate::task::sec_ctx()?;
-    let p = policy()?;
-    let user = if ctx == Ctx::BOOT { p.boot.0 } else { ctx.user };
-    let domain = p.exec_domain(user, &canonical(real))?;
-    Some(Ctx { user, domain })
+/// Apply the domain transition for a successful exec. A script's rule wins
+/// over its interpreter's. The paths, current context and policy are resolved
+/// again at commit so an intervening reload cannot install stale table ids.
+pub fn apply_exec_ctx(script: Option<&str>, image: &str) {
+    let script = script.map(canonical);
+    let image = canonical(image);
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
+        return;
+    };
+    let Some((user, _)) = current_ids(p) else {
+        return;
+    };
+    let domain = script
+        .as_deref()
+        .and_then(|path| p.exec_domain(user, path))
+        .or_else(|| p.exec_domain(user, &image));
+    if let Some(domain) = domain {
+        crate::task::set_sec_ctx(Ctx { user, domain });
+    }
 }
 
 /// The permission bits `stat` shows for `real`: the owner's are what the
@@ -347,13 +399,15 @@ pub fn stat_in(real: &str, ns: Rights) -> (Rights, u32) {
     if synthetic(real) {
         return (Rights::READ, 0);
     }
-    let Some(p) = policy() else {
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
         return (ns, 0);
     };
-    let label = label_at(&p, real);
-    let rights = match current() {
+    let current = current_ids(p);
+    let label = label_at(p, real, current.map(|(u, _)| u));
+    let rights = match current {
         None => ns,
-        Some((p, u, d)) => p.rights(u, d, &label) & ns,
+        Some((u, d)) => p.rights(u, d, &label) & ns,
     };
     (rights, label.param.and_then(|o| p.user_id(&o)).map_or(0, u32::from))
 }
@@ -364,10 +418,11 @@ pub fn owner_uid(real: &str) -> u32 {
     if synthetic(real) {
         return 0;
     }
-    let Some(p) = policy() else {
+    let policy = POLICY.read();
+    let Some(p) = policy.as_ref() else {
         return 0;
     };
-    let label = label_at(&p, real);
+    let label = label_at(p, real, current_ids(p).map(|(u, _)| u));
     label.param.and_then(|o| p.user_id(&o)).map_or(0, u32::from)
 }
 
@@ -379,8 +434,9 @@ pub fn current_uid() -> u32 {
 
 /// The uid process `pid` runs as.
 pub fn uid_of(pid: usize) -> Option<u32> {
+    let policy = POLICY.read();
+    let p = policy.as_ref()?;
     let ctx = crate::task::sec_ctx_of(pid)?;
-    let p = policy()?;
     Some(u32::from(if ctx == Ctx::BOOT { p.boot.0 } else { ctx.user }))
 }
 
@@ -399,7 +455,8 @@ pub fn ctx_text() -> String {
 /// `/proc/sys/security/users`: `uid name home group,group`, one per user.
 pub fn users_text() -> String {
     let mut out = String::new();
-    if let Some(p) = policy() {
+    let policy = POLICY.read();
+    if let Some(p) = policy.as_ref() {
         for (i, u) in p.users.iter().enumerate() {
             let groups: alloc::vec::Vec<&str> =
                 u.groups.iter().filter_map(|&g| p.groups.get(g as usize).map(|s| s.as_str())).collect();
