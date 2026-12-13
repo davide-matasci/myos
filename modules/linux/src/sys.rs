@@ -431,7 +431,8 @@ pub fn mremap(old: usize, old_size: usize, new_size: usize) -> R {
     if old % PAGE != 0 || new_size == 0 {
         return Err(EINVAL);
     }
-    let (old_end, new_end) = (old_size.div_ceil(PAGE) * PAGE, new_size.div_ceil(PAGE) * PAGE);
+    let page_end = |size: usize| size.checked_add(PAGE - 1).map(|end| end & !(PAGE - 1)).ok_or(EINVAL);
+    let (old_end, new_end) = (page_end(old_size)?, page_end(new_size)?);
     if !task::user_mapped(old, old_end) {
         return Err(EFAULT);
     }

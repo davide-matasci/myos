@@ -1672,6 +1672,9 @@ static void check_misc_calls(void) {
               errno == ENOMEM,
           "mremap: shrink in place, no growth");
     if (m != MAP_FAILED) {
+        check(mremap(m, SIZE_MAX, 4096, 0) == MAP_FAILED && errno == EINVAL &&
+                  mremap(m, 4096, SIZE_MAX, 0) == MAP_FAILED && errno == EINVAL,
+              "mremap: overflowing sizes are EINVAL");
         munmap(m, 4096);
         check(mremap(m, 4096, 8192, 0) == MAP_FAILED && errno == EFAULT, "mremap of a hole: EFAULT");
     }
