@@ -320,7 +320,7 @@ const RPI3_MARKERS: [&str; 33] = [
 const FATAL_MARKERS: [&str; 3] = ["exception:", "user panic", "[ WARN ] user fault"];
 /// The kernel's stuck-CPU report (`kernel/src/task/lockup.rs`): a line
 /// starting so, with `STUCK_WORDS` in it. The run ends with every CPU's
-/// registers, after a moment for the other stuck CPUs' lines.
+/// registers, allowing time for the other stuck CPUs' lines.
 const STUCK_LINE: &str = "[ WARN ] cpu ";
 const STUCK_WORDS: &str = " stuck for ";
 
@@ -630,29 +630,31 @@ fn cpu_registers() -> Option<String> {
     Some(out)
 }
 
+/// Read through one monitor prompt. The banner and the first prompt can
+/// arrive separately, just like a command's output and the next prompt.
+fn monitor_reply(mon: &mut impl Read) -> Option<String> {
+    let mut buf = [0u8; 4096];
+    let mut answer = String::new();
+    while !answer.trim_end().ends_with("(qemu)") {
+        let n = mon.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        answer.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    Some(answer)
+}
+
 /// Run `cmds` on the QEMU monitor, their output without the echoes and
 /// the prompts; `None` when the monitor does not answer.
 fn monitor(cmds: &[String]) -> Option<String> {
     let mut mon = UnixStream::connect(monitor_socket()).ok()?;
     mon.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
-    let mut buf = [0u8; 4096];
-    // The banner and the prompt.
-    let _ = mon.read(&mut buf);
+    monitor_reply(&mut mon)?; // banner and initial prompt
     let mut out = String::new();
     for cmd in cmds {
         mon.write_all(format!("{cmd}\n").as_bytes()).ok()?;
-        let mut answer = String::new();
-        loop {
-            match mon.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    answer.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if answer.trim_end().ends_with("(qemu)") {
-                        break;
-                    }
-                }
-            }
-        }
+        let answer = monitor_reply(&mut mon)?;
         // The first line is the monitor echoing the command (with its line
         // editor's escape codes), the last its prompt again.
         let body = answer.split_once('\n').map_or("", |(_, rest)| rest);
@@ -670,10 +672,14 @@ fn monitor(cmds: &[String]) -> Option<String> {
 /// went silent at a USB unplug, issue #329). Dump the CPUs first, then
 /// fail as usual.
 fn fail_stalled(serial: &Shared, child: &mut Child, why: &str) -> ! {
+    // Sample immediately: a CPU may recover just after the warning.
+    // Keep the serial console open for other CPUs' reports meanwhile.
+    let start = Instant::now();
     match cpu_registers() {
         Some(regs) => eprintln!("--- cpu registers (QEMU monitor) ---\n{regs}\n---"),
         None => eprintln!("boot test: the QEMU monitor did not answer: no CPU registers"),
     }
+    std::thread::sleep(Duration::from_secs(3).saturating_sub(start.elapsed()));
     fail(serial, child, why)
 }
 
@@ -822,7 +828,6 @@ pub fn run(mut child: Child, board: Board, mode: &Mode, linux_compat: bool, slow
                 } else if let Some(counts) = parse_done_line(line) {
                     done = Some(counts);
                 } else if line.starts_with(STUCK_LINE) && line.contains(STUCK_WORDS) {
-                    std::thread::sleep(Duration::from_secs(3));
                     fail_stalled(&serial, &mut child, &format!("the kernel reported a stuck CPU: {line}"));
                 } else if FATAL_MARKERS.iter().any(|m| line.contains(m)) {
                     fail(&serial, &mut child, &format!("the kernel reported a crash: {line}"));
@@ -885,6 +890,13 @@ pub fn run(mut child: Child, board: Board, mode: &Mode, linux_compat: bool, slow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_prompt() {
+        let mut banner = "QEMU monitor\r\n".as_bytes().chain("(qe".as_bytes()).chain("mu) ".as_bytes());
+        assert_eq!(monitor_reply(&mut banner).as_deref(), Some("QEMU monitor\r\n(qemu) "));
+        assert!(monitor_reply(&mut "CPU#0\r\n(qe".as_bytes()).is_none());
+    }
 
     #[test]
     fn result_lines() {
