@@ -2,8 +2,8 @@
 //! without netd.
 //!
 //! The same files as `/net/tcp` (`clone`, `N/ctl`, `N/data`, `N/status`) plus
-//! `N/listen`. Opening `clone` makes a conversation (the fd is on its
-//! `data`); its `ctl` takes:
+//! `N/listen`, `N/rights`, `N/from` and `N/peer`. Opening `clone` makes a
+//! conversation (the fd is on its `data`); its `ctl` takes:
 //!
 //! - `announce NAME`: listen under NAME (a name, not a file: nothing appears
 //!   in the filesystem, and the name is free again when the listener closes);
@@ -38,6 +38,8 @@
 //! `N/from` gives the pid of the process whose write the last read of
 //! `data` returned bytes of (`"12\n"`, nothing before a read):
 //! `SCM_CREDENTIALS`. A read never returns the bytes of two writers.
+//! `N/peer` gives the uid that owns the peer endpoint, from `clone` through
+//! the connection's lifetime, so a server can authenticate its client.
 //!
 //! Each end buffers what its peer wrote, up to [`BUF_CAP`] bytes (allocated
 //! as it fills, let go of once it is drained). As for
@@ -307,6 +309,7 @@ pub fn stat(node: Node) -> Option<(u32, u32, u32)> {
             Node::Listen(_, id) => (id, 4),
             Node::Rights(_, id) => (id, 5),
             Node::From(_, id) => (id, 6),
+            Node::Peer(_, id) => (id, 7),
             Node::Root | Node::Ndb | Node::Ifaddrs | Node::Convs | Node::Slots | Node::Hdata(_) | Node::Peek(_, _) => {
                 return None
             }
@@ -351,7 +354,7 @@ pub fn listdir(node: Node, dst: &mut [u8], n: &mut usize) -> bool {
             true
         }
         Node::ConvDir(_, id) if get_own(convs, id).is_some() => {
-            for leaf in [&b"ctl"[..], b"data", b"status", b"listen", b"rights", b"from"] {
+            for leaf in [&b"ctl"[..], b"data", b"status", b"listen", b"rights", b"from", b"peer"] {
                 let _ = put_bytes(dst, n, leaf);
             }
             true
@@ -490,6 +493,19 @@ fn read_locked(node: Node, pos: usize, out: &mut [u8]) -> i32 {
                 return 0;
             }
             crate::copy_at(alloc::format!("{}\n", c.from).as_bytes(), 0, out)
+        }
+        Node::Peer(_, id) => {
+            let peer = match get_own(convs, id) {
+                Some(c) => c.peer,
+                None => return -1,
+            };
+            if pos > 0 {
+                return 0;
+            }
+            let Some(peer) = peer else {
+                return 0;
+            };
+            crate::copy_at(alloc::format!("{}\n", convs[peer as usize].owner).as_bytes(), 0, out)
         }
         Node::Rights(_, id) => {
             let Some(c) = get_own(convs, id) else {

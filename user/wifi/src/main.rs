@@ -175,6 +175,10 @@ fn open_radio(nic: Option<&[u8]>) -> Option<Found> {
 }
 
 fn daemon(nic: Option<&[u8]>) -> ! {
+    let Some(owner) = unix::current_uid() else {
+        write(b"wifi: no security context\n");
+        exit_code(1);
+    };
     // SIGTERM (a power off's, a reboot's) waits for the loop, which stops
     // the radio before the daemon ends (Radio::stop).
     let term = myos_user::signal_fd(&[myos_user::SIGTERM]);
@@ -189,8 +193,8 @@ fn daemon(nic: Option<&[u8]>) -> ! {
         exit_code(1);
     };
     match radio {
-        Found::Soft(mut r) => daemon_softmac(&mut *r, listener, term),
-        Found::Full(mut r) => daemon_fullmac(&mut *r, listener, term),
+        Found::Soft(mut r) => daemon_softmac(&mut *r, listener, term, owner),
+        Found::Full(mut r) => daemon_fullmac(&mut *r, listener, term, owner),
     }
 }
 
@@ -207,6 +211,15 @@ fn command(conn: &Conv) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         None => (line, &[][..]),
     };
     (cmd.to_vec(), arg.to_vec(), passphrase.to_vec())
+}
+
+/// Commands that operate the radio or change the shared link. Read-only
+/// state remains available to every user with access to `/net`.
+fn needs_owner(cmd: &[u8]) -> bool {
+    matches!(
+        cmd,
+        b"scan" | b"connect" | b"disconnect" | b"monitor" | b"inject" | b"capture"
+    )
 }
 
 /// The link's NIC follows the link: opened when a link comes, closed
@@ -246,7 +259,7 @@ fn term_poll(term: Option<usize>, fds: &mut Vec<PollFd>) {
 }
 
 /// The daemon on a radio it scans and joins with.
-fn daemon_softmac(radio: &mut dyn Radio, listener: Conv, term: Option<usize>) -> ! {
+fn daemon_softmac(radio: &mut dyn Radio, listener: Conv, term: Option<usize>, owner: u32) -> ! {
     let mut seen: Vec<Seen> = Vec::new();
     let mut link: Option<Link> = None;
     // The link's NIC, there while `link` is.
@@ -357,7 +370,13 @@ fn daemon_softmac(radio: &mut dyn Radio, listener: Conv, term: Option<usize>) ->
             }
         }
         while let Some(conn) = listener.accept() {
+            let peer = conn.peer_uid();
             let (cmd, arg, passphrase) = command(&conn);
+            if needs_owner(&cmd) && peer != Some(owner) {
+                conn.write(&error(b"permission denied"));
+                conn.close();
+                continue;
+            }
             // Another network, or none: netd lets go of the old link's
             // NIC (and its lease) first.
             if matches!(&cmd[..], b"connect" | b"disconnect") {
@@ -398,7 +417,7 @@ fn daemon_softmac(radio: &mut dyn Radio, listener: Conv, term: Option<usize>) ->
 
 /// The daemon on a radio whose firmware scans, joins and encrypts: the
 /// link's Ethernet frames go between it and the NIC as they are.
-fn daemon_fullmac(radio: &mut dyn FullMac, listener: Conv, term: Option<usize>) -> ! {
+fn daemon_fullmac(radio: &mut dyn FullMac, listener: Conv, term: Option<usize>, owner: u32) -> ! {
     let mut seen: Vec<Seen> = Vec::new();
     let mut link: Option<Bss> = None;
     let mut tap: Option<Tap> = None;
@@ -436,7 +455,13 @@ fn daemon_fullmac(radio: &mut dyn FullMac, listener: Conv, term: Option<usize>) 
             }
         }
         while let Some(conn) = listener.accept() {
+            let peer = conn.peer_uid();
             let (cmd, arg, passphrase) = command(&conn);
+            if needs_owner(&cmd) && peer != Some(owner) {
+                conn.write(&error(b"permission denied"));
+                conn.close();
+                continue;
+            }
             if matches!(&cmd[..], b"connect" | b"disconnect") {
                 if let Some(t) = tap.take() {
                     t.close();

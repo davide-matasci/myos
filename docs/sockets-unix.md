@@ -10,7 +10,8 @@ in the kernel (`modules/netfs/src/unix.rs`).
 
 ## `/net/unix`
 
-The files are those of `/net/tcp`, plus `listen`, `rights` and `from`:
+The files are those of `/net/tcp`, plus `listen`, `rights`, `from` and
+`peer`:
 
 | File | |
 |------|-|
@@ -21,6 +22,7 @@ The files are those of `/net/tcp`, plus `listen`, `rights` and `from`:
 | `N/listen` | a read hands out the next queued connection's number (`"M\n"`); `st_size` is how many wait |
 | `N/rights` | a read installs the fds that came with the last read of `data` and gives their numbers (`"5 6\n"`) |
 | `N/from` | the pid whose write the last read of `data` returned (`"12\n"`) |
+| `N/peer` | the uid that owns the peer endpoint; empty once the peer is gone |
 
 The `ctl` commands:
 
@@ -60,6 +62,10 @@ The `ctl` commands:
   and `from` names the writer. This serves `SCM_CREDENTIALS` and the
   Linux layer's `SO_PASSCRED`; WebKit learns its web process's pid this
   way.
+- **Peer user.** `peer` names the uid stored on the other endpoint when it
+  opened `clone`. It is independent of process lifetime and lets a server
+  authenticate a connection before acting on its bytes. Passing that
+  endpoint to another user is the same deliberate grant as passing any fd.
 - **Lifetime.** The last close of `data` ends a conversation, and a
   listener's unaccepted connections with it. There is no fixed number of
   conversations: the fd limits and the kernel heap bound them.
@@ -91,7 +97,8 @@ programs connect to each other by name.
 ## Limits
 
 - No true `SO_PEERCRED`: the Linux layer's gives the caller's own pid
-  (issue #340). The sender's pid is there (`from`).
+  (issue #340). The sender's pid is there (`from`) and the native peer uid
+  is there (`peer`), but no peer pid is fixed for a shared endpoint.
 - A socket passed over itself, or in a cycle of sockets nobody holds,
   stays open: there is no collector.
 

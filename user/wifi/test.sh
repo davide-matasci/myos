@@ -64,6 +64,61 @@ wifi_connect() {
 }
 t -t wifi wifi_connect wifi_connect
 
+# The daemon's radio belongs to the user that started it. A second user with
+# the shell domain's ordinary network rights may read status, but cannot scan,
+# join or leave a network, enter monitor mode, inject a frame or capture a
+# handshake. The daemon owner's controls still work.
+wifi_denied() {
+	if /bin/etc/sec as alice -p alice-pw /bin/custom/wifi "$@" > /tmp/wifi.auth.err 2>&1; then
+		return 1
+	fi
+	grep -qx 'error: permission denied' /tmp/wifi.auth.err
+}
+wifi_authority() {
+	wifi_auth_policy=/tmp/wifi-authority.policy
+	cat /etc/policy > "$wifi_auth_policy" || return 1
+	wifi_auth_hash=$(printf '%s' 'saltalice-pw' | /bin/sbase/sha256sum | cut -d' ' -f1)
+	printf '%s\n' "user alice domains: shell password: sha256:salt:$wifi_auth_hash" >> "$wifi_auth_policy"
+	if ! /bin/etc/sec load "$wifi_auth_policy"; then
+		rm -f "$wifi_auth_policy"
+		return 1
+	fi
+	/bin/custom/wifi daemon /dev/net1 &
+	wifi_auth_pid=$!
+	wifi_auth_ready=0
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		if /bin/etc/sec as alice -p alice-pw /bin/custom/wifi status > /tmp/wifi.auth.status 2>&1; then
+			wifi_auth_ready=1
+			break
+		fi
+		sleep 1
+	done
+	wifi_auth_rc=1
+	if [ "$wifi_auth_ready" = 1 ] && [ "$(cat /tmp/wifi.auth.status)" = disconnected ] &&
+		wifi_denied connect myos-open && [ "$(/bin/custom/wifi status)" = disconnected ] &&
+		/bin/custom/wifi connect myos-open > /tmp/wifi.auth.owner 2>&1 &&
+		/bin/etc/sec as alice -p alice-pw /bin/custom/wifi status > /tmp/wifi.auth.status 2>&1 &&
+		grep -q '^associated ' /tmp/wifi.auth.status &&
+		wifi_denied scan && wifi_denied disconnect && wifi_denied monitor 1 &&
+		wifi_denied inject deauth 02:00:5e:00:01:01 &&
+		wifi_denied capture 02:00:5e:00:01:06 1 &&
+		grep -q '^associated ' /tmp/wifi.auth.owner &&
+		grep -q '^associated ' /tmp/wifi.auth.status &&
+		/bin/custom/wifi status > /tmp/wifi.auth.after 2>&1 &&
+		grep -q '^associated ' /tmp/wifi.auth.after &&
+		[ "$(/bin/custom/wifi disconnect)" = disconnected ]; then
+		wifi_auth_rc=0
+	else
+		cat /tmp/wifi.auth.err /tmp/wifi.auth.owner /tmp/wifi.auth.status /tmp/wifi.auth.after 2>/dev/null
+	fi
+	kill "$wifi_auth_pid" 2>/dev/null
+	wait "$wifi_auth_pid" 2>/dev/null || :
+	/bin/etc/sec load /etc/policy || wifi_auth_rc=1
+	rm -f "$wifi_auth_policy"
+	return "$wifi_auth_rc"
+}
+t -t wifi,sec,netfs wifi_authority wifi_authority
+
 # Monitor mode (wifi monitor): the daemon, not associated, hops the 2.4
 # GHz channels with the receive filter relaxed (Radio::monitor) and lists
 # the launcher's three access points, as `scan` does (docs/wifi.md); the
