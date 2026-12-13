@@ -151,7 +151,7 @@ fn pack(
 /// whatever this one has), and Limine's files for the ESP `get-myos
 /// --install` makes (`<arch>-esp-<path>`), listed with their sizes and
 /// SHA-256 in `<arch>-boot.txt` under the index's header.
-fn write_boot(manifest_dir: &Path, out: &Path, arch: &str) {
+pub(crate) fn write_boot(manifest_dir: &Path, out: &Path, arch: &str) {
     let target = manifest_dir.join("target");
     let kernel = match arch {
         "x86_64" => std::fs::read(target.join("boot-kernel-x86_64")).expect("read target/boot-kernel-x86_64 (cargo build)"),
