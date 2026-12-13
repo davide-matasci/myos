@@ -29,7 +29,15 @@
 #   GITHUB_TOKEN              required for private GHCR; pull is anonymous only when unset
 #   GITHUB_ACTOR              oras login user (fallback: GITHUB_REPOSITORY_OWNER)
 #   GITHUB_REPOSITORY         owner/repo (default davide-matasci/myos)
-#   MYOS_CI_REGISTRY_PUSH     false/0 skips push (fork PRs)
+#   MYOS_CI_REGISTRY_PUSH     false/0 skips push (pull requests: their jobs
+#                             have no token that writes to the registry)
+#   MYOS_CI_STORE             a directory of pieces the earlier jobs of the
+#                             same run built (relative to the checkout):
+#                             asked where the registry has nothing
+#   MYOS_CI_STORE_OUT         where a push goes instead when the registry
+#                             takes none: the job hands the directory to
+#                             the run's later jobs, in whose MYOS_CI_STORE
+#                             it lands (workflow artifacts, ci-ports.yml)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -141,7 +149,8 @@ cache_outputs() (
 
 # myos_dep_hash's way to the registry (scripts/myos-c-userspace-lib.sh):
 # the output hash of PIECE at input hash HASH, from the annotation of its
-# manifest (no download); nothing, and 1, when the registry lacks it.
+# manifest (no download), else from the run's store; nothing, and 1, when
+# neither has it.
 myos_dep_hash_hook() (
   has_outputs_key "$1" || return 1
   ref="$(registry_ref "$1" "$2")"
@@ -149,8 +158,13 @@ myos_dep_hash_hook() (
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
     oras_login >/dev/null 2>&1 || true
   fi
-  json="$(oras manifest fetch "$ref" 2>/dev/null)" || return 1
-  printf '%s\n' "$json" | annotation_outputs
+  if json="$(oras manifest fetch "$ref" 2>/dev/null)"; then
+    printf '%s\n' "$json" | annotation_outputs
+    return
+  fi
+  # Built by an earlier job of this run, which could not push it.
+  file="$(store_find "$1" "$2")" || return 1
+  store_outputs "$file"
 )
 
 port_is_current() (
@@ -204,6 +218,90 @@ registry_ref() {
 package_name() (
   repo="$(repo_lower)"
   printf '%s/ci-%s' "${repo#*/}" "$(lower "$1" | tr : -)"
+)
+
+# The run's store: what the jobs of one workflow run hand each other when
+# none of them may push to the registry (a pull request's). A piece is the
+# tarball a push would have sent, `ci-<piece>-<input hash>.tar.zst`; one
+# with an output hash is `ci-<piece>-<input hash>.<id>.tar.zst` beside
+# `....<id>.outputs`, the annotation, `<id>` being a hash of it: two jobs
+# that built the same piece (a dependency each lacked) then cannot leave
+# the tarball of one beside the output hash of the other, and every later
+# job takes the same one of the two, the first by name.
+store_dir() (
+  [ -n "$1" ] || return 1
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+)
+
+# The store's tarball of PIECE at input hash HASH; 1 when it has none.
+store_find() (
+  base="ci-$(lower "$1" | tr : -)-$2"
+  for dir in "${MYOS_CI_STORE_OUT:-}" "${MYOS_CI_STORE:-}"; do
+    dir="$(store_dir "$dir")" || continue
+    for f in "$dir/$base.tar.zst" "$dir/$base".*.tar.zst; do
+      [ -f "$f" ] || continue
+      printf '%s' "$f"
+      return 0
+    done
+  done
+  return 1
+)
+
+# The output hash that goes with the store's tarball FILE; 1 when it has
+# none (a piece without one, or a file whose record did not arrive).
+store_outputs() (
+  rec="${1%.tar.zst}.outputs"
+  [ -s "$rec" ] || return 1
+  cat "$rec"
+)
+
+# A push to the run's store, for a job that may not push to the registry.
+store_push() (
+  port="$1"
+  dir="$(store_dir "${MYOS_CI_STORE_OUT:-}")"
+  if ! port_is_current "$port"; then
+    echo "registry skip push ${port}: not current"
+    return 0
+  fi
+  if ! hash="$(port_hash "$port")"; then
+    echo "registry skip push ${port}: its key is undefined"
+    return 0
+  fi
+  if store_find "$port" "$hash" >/dev/null; then
+    echo "registry skip push ${port}: already in the run's store ${hash}"
+    return 0
+  fi
+  name="ci-$(lower "$port" | tr : -)-$hash"
+  outputs=""
+  if has_outputs_key "$port"; then
+    outputs="$(myos_outputs_record "$port")"
+    cache_outputs "$port" "$hash" "$outputs"
+    name="$name.$(printf '%s' "$outputs" | sha256sum | cut -c1-16)"
+  fi
+  list="$(mktemp "${TMPDIR:-/tmp}/myos-ci-store.XXXXXX")"
+  existing_members "$port" >"$list"
+  if [ ! -s "$list" ]; then
+    rm -f "$list"
+    echo "registry skip push ${port}: nothing to pack"
+    return 0
+  fi
+  mkdir -p "$dir"
+  # The record first: a tarball is not found before it is whole and named.
+  if [ -n "$outputs" ]; then
+    printf '%s\n' "$outputs" >"$dir/$name.outputs"
+  fi
+  if ! tar -C "$ROOT" --sparse -I 'zstd -T0' -cf "$dir/$name.tar.zst.tmp" -T "$list" \
+    || ! mv -f "$dir/$name.tar.zst.tmp" "$dir/$name.tar.zst"; then
+    rm -f "$list" "$dir/$name.tar.zst.tmp" "$dir/$name.outputs"
+    echo "registry push failed ${port}: the run's store"
+    echo "registry push failed ${port}: the run's store" >&2
+    return 1
+  fi
+  rm -f "$list"
+  echo "registry push ${port} ${hash} (to the run's store)"
 )
 
 ensure_oras() {
@@ -386,6 +484,10 @@ cmd_exists() (
     echo "registry has ${port} ${hash}"
     return 0
   fi
+  if store_find "$port" "$hash" >/dev/null; then
+    echo "registry has ${port} ${hash} (in the run's store)"
+    return 0
+  fi
   echo "registry lacks ${port} ${hash}"
   return 1
 )
@@ -404,37 +506,35 @@ cmd_pull() (
   ref="$(registry_ref "$port" "$hash")"
   clear_force_replace "$port"
   ensure_oras
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
+  tarball=""
+  miss=""
   # Token present: require login so private GHCR packages are visible.
   # Anonymous fetch only when no token (public packages / empty GHCR).
-  if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
-    if ! oras_login; then
-      mark_force_replace "$port" "$hash"
-      echo "registry miss ${port}: login failed ${hash}"
-      return 0
-    fi
+  if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] && ! oras_login; then
+    miss="login failed"
+  elif ! oras manifest fetch "$ref" >/dev/null 2>&1; then
+    miss="no manifest"
+  elif ! oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
+    miss="pull failed"
+  else
+    for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
+      [ -f "$f" ] || continue
+      tarball="$f"
+      break
+    done
+    [ -n "$tarball" ] || miss="no tarball"
   fi
-  if ! oras manifest fetch "$ref" >/dev/null 2>&1; then
-    mark_force_replace "$port" "$hash"
-    echo "registry miss ${port}: no manifest ${hash}"
-    return 0
+  # What the registry lacks, an earlier job of this run may have built.
+  stored=""
+  if [ -n "$miss" ] && stored="$(store_find "$port" "$hash")"; then
+    tarball="$stored"
+    miss=""
   fi
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
-  if ! oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
+  if [ -n "$miss" ]; then
     rm -rf "$tmp"
     mark_force_replace "$port" "$hash"
-    echo "registry miss ${port}: pull failed ${hash}"
-    return 0
-  fi
-  tarball=""
-  for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
-    [ -f "$f" ] || continue
-    tarball="$f"
-    break
-  done
-  if [ -z "$tarball" ]; then
-    rm -rf "$tmp"
-    mark_force_replace "$port" "$hash"
-    echo "registry miss ${port}: no tarball ${hash}"
+    echo "registry miss ${port}: ${miss} ${hash}"
     return 0
   fi
   mkdir -p "$ROOT/target"
@@ -451,12 +551,17 @@ cmd_pull() (
     # The output hash, as the registry has it (the artifact's own stamp
     # says the same; one without is recorded from its files).
     if has_outputs_key "$port"; then
-      if outputs="$(oras manifest fetch "$ref" 2>/dev/null | annotation_outputs)" && [ -n "$outputs" ]; then
+      if [ -n "$stored" ]; then
+        outputs="$(store_outputs "$stored")" || outputs=""
+      else
+        outputs="$(oras manifest fetch "$ref" 2>/dev/null | annotation_outputs)" || outputs=""
+      fi
+      if [ -n "$outputs" ]; then
         cache_outputs "$port" "$hash" "$outputs"
       fi
       [ -f "$(myos_outputs_stamp "$port")" ] || myos_outputs_record "$port" >/dev/null
     fi
-    echo "registry hit ${port} ${hash}"
+    echo "registry hit ${port} ${hash}${stored:+ (from the store of this run)}"
   else
     mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: not current after extract ${hash}"
@@ -476,6 +581,10 @@ cmd_push() (
   outputs=""
   set --
   if ! can_push; then
+    if [ -n "${MYOS_CI_STORE_OUT:-}" ]; then
+      store_push "$port"
+      return
+    fi
     echo "registry skip push (disabled)"
     return 0
   fi
@@ -599,6 +708,11 @@ cmd_plan() (
       if json="$(oras manifest fetch "$ref" 2>/dev/null)"; then
         echo "registry has ${piece} ${hash}" >&2
         if has_outputs_key "$piece" && outputs="$(printf '%s\n' "$json" | annotation_outputs)" && [ -n "$outputs" ]; then
+          cache_outputs "$piece" "$hash" "$outputs"
+        fi
+      elif file="$(store_find "$piece" "$hash")"; then
+        echo "registry has ${piece} ${hash} (in the run's store)" >&2
+        if has_outputs_key "$piece" && outputs="$(store_outputs "$file")"; then
           cache_outputs "$piece" "$hash" "$outputs"
         fi
       else

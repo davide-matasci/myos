@@ -25,6 +25,13 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # A run that may not push (registry_push false: a pull request's) hands
+  # what it builds from job to job as artifacts instead: a job leaves its
+  # pushes in MYOS_CI_STORE_OUT, uploads that, and the later jobs download
+  # every such artifact into MYOS_CI_STORE, which scripts/ci-registry.sh
+  # asks where the registry has nothing. Never read by another run.
+  MYOS_CI_STORE: target/ci-store
+  MYOS_CI_STORE_OUT: target/ci-store-out
 
 defaults:
   run:
@@ -123,6 +130,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Hand what was built to this run's later jobs
+        if: ${{ !inputs.registry_push }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-store-sysroot
+          path: target/ci-store-out
+          if-no-files-found: ignore
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
   newlib:
     runs-on: ubuntu-latest
     container:
@@ -151,6 +169,17 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-newlib-job.sh
+
+      - name: Hand what was built to this run's later jobs
+        if: ${{ !inputs.registry_push }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-store-newlib
+          path: target/ci-store-out
+          if-no-files-found: ignore
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
 
   ports:
     runs-on: ubuntu-latest
@@ -200,11 +229,31 @@ jobs:
           name: myos-sysroot
           path: target
 
+      - name: Download what this run's earlier jobs built
+        if: ${{ !inputs.registry_push }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ci-store-*
+          path: target/ci-store
+          merge-multiple: true
+
       - name: Build port (${{ matrix.port }})
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-build-port.sh "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+
+      - name: Hand what was built to this run's later jobs
+        if: ${{ !inputs.registry_push }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-store-ports-${{ strategy.job-index }}
+          path: target/ci-store-out
+          if-no-files-found: ignore
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
 
   # The second stage's plan: the ports that had no key while the registry
   # lacked a port they build against (a toolchain, a port of the first
@@ -229,6 +278,14 @@ jobs:
       ports_after: ${{ steps.plan.outputs.ports_after }}
     steps:
       - uses: actions/checkout@v6
+      - name: Download what this run's earlier jobs built
+        if: ${{ !inputs.registry_push }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ci-store-*
+          path: target/ci-store
+          merge-multiple: true
       - name: What the registry still lacks
         id: plan
         env:
@@ -285,8 +342,28 @@ jobs:
           name: myos-sysroot
           path: target
 
+      - name: Download what this run's earlier jobs built
+        if: ${{ !inputs.registry_push }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ci-store-*
+          path: target/ci-store
+          merge-multiple: true
+
       - name: Build port (${{ matrix.port }})
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-build-port.sh "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+
+      - name: Hand what was built to this run's later jobs
+        if: ${{ !inputs.registry_push }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-store-ports-after-${{ strategy.job-index }}
+          path: target/ci-store-out
+          if-no-files-found: ignore
+          compression-level: 0
+          overwrite: true
+          retention-days: 1

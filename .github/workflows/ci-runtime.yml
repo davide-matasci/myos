@@ -124,9 +124,21 @@ jobs:
           name: myos-sysroot
           path: target
 
+      # What the ports jobs of a run that may not push built (ci-ports.yml,
+      # MYOS_CI_STORE): the registry has none of it.
+      - name: Download what this run's ports jobs built
+        if: ${{ !inputs.registry_push }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ci-store-*
+          path: target/ci-store
+          merge-multiple: true
+
       - name: Pull prebuilt ports and build kernels
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MYOS_CI_STORE: target/ci-store
           # The image carries the optional Linux layer when a boot runs its
           # tests (the plan says); the default build is what boots otherwise.
           MYOS_CI_FEATURES: ${{ needs.plan.outputs.features }}
