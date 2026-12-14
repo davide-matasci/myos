@@ -1389,7 +1389,10 @@ fn exec_path_depth(
     // Past the point of no return: a failure is the exit status 127 and a
     // line on the console, saying why the program never ran.
     if let Some(m) = &mapped {
-        let why = if !m.map(aspace, program_at) {
+        // A position-independent program within the mmap window, one at
+        // its link addresses below the image (`MappedProgram::fits`).
+        let limit = if m.fixed { base } else { mmap_limit_va(base, off) };
+        let why = if !m.map(aspace, program_at, limit) {
             Some(alloc::string::String::from("its segments cannot be mapped"))
         } else {
             m.relocate(aspace, program_at).err().map(|e| alloc::format!("relocation: {e}"))
@@ -2567,14 +2570,19 @@ impl MappedProgram {
 
     /// Whether it fits where it goes with the image at `base`: a non-PIE
     /// program between the first 64 KiB (left unmapped) and the image. The
-    /// stack, heap and mmap window are all above the image.
+    /// stack, heap and mmap window are all above the image. A
+    /// position-independent one goes in the mmap window, and is no larger
+    /// than it: a segment far from the others (the addresses are the
+    /// file's to choose) would be mapped past the window's end, and past
+    /// the user window's with it. [`MappedProgram::map`] checks it against
+    /// the window itself, known once the image is in.
     fn fits(&self, base: u64) -> bool {
-        if !self.fixed {
-            return true;
-        }
         let Ok(span) = self.span() else {
             return false;
         };
+        if !self.fixed {
+            return span.span.div_ceil(PAGE) <= super::MMAP_AREA_PAGES;
+        }
         let lo = span.min_vaddr & !(PAGE as u64 - 1);
         lo >= super::image::EXEC_MIN_VA && span.min_vaddr.checked_add(span.span as u64).is_some_and(|hi| hi <= base)
     }
@@ -2597,11 +2605,17 @@ impl MappedProgram {
     /// whole pages of file data are paged in from the file; the page where a
     /// segment's file data ends is filled now, the rest of it zero (not the
     /// file's next bytes); what is left of its memory size is anonymous.
-    fn map(&self, aspace: u64, at: u64) -> bool {
+    fn map(&self, aspace: u64, at: u64, limit: u64) -> bool {
         let page = PAGE as u64;
         let Ok(span) = self.span() else {
             return false;
         };
+        // Every page below is mapped at an address the file chose, from
+        // `at`: none of them may be past `limit`.
+        let pages = (span.span as u64).div_ceil(page);
+        if pages.checked_mul(page).and_then(|len| at.checked_add(len)).is_none_or(|end| end > limit) {
+            return false;
+        }
         let Some(bias) = at.checked_sub(span.min_vaddr & !(page - 1)) else {
             return false;
         };

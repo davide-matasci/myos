@@ -101,7 +101,8 @@ static int cut(const char *self, const char *copy) {
 }
 
 /* Make one PT_LOAD unsafe to page-map, then require exec to reject it. */
-static int malformed(const char *copy, int past_end) {
+enum { BAD_OFFSET, PAST_END, FAR };
+static int malformed(const char *copy, int how) {
     Elf64_Ehdr eh;
     Elf64_Phdr ph;
     int fd = open(copy, O_RDWR);
@@ -123,7 +124,12 @@ static int malformed(const char *copy, int past_end) {
         if (ph.p_type != PT_LOAD || ph.p_filesz == 0) {
             continue;
         }
-        if (past_end) {
+        if (how == FAR) {
+            /* Congruent and within the file, a terabyte from the rest: its
+             * pages would be mapped past the end of the mmap window. */
+            ph.p_vaddr += UINT64_C(1) << 40;
+            ph.p_paddr = ph.p_vaddr;
+        } else if (how == PAST_END) {
             /* Keep offset/address page congruence but put the bytes past EOF. */
             uint64_t offset = (uint64_t)size & ~UINT64_C(4095);
             offset += ph.p_vaddr & UINT64_C(4095);
@@ -154,7 +160,9 @@ static int malformed(const char *copy, int past_end) {
     }
     int status = 0;
     if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status)) {
-        return fail(past_end ? "past-EOF PT_LOAD was not rejected" : "incongruent PT_LOAD was not rejected");
+        return fail(how == FAR        ? "PT_LOAD past the mmap window was not rejected"
+                    : how == PAST_END ? "past-EOF PT_LOAD was not rejected"
+                                      : "incongruent PT_LOAD was not rejected");
     }
     return 0;
 }
@@ -164,10 +172,13 @@ int main(int argc, char **argv) {
         return cut(argv[0], argv[2]);
     }
     if (argc > 2 && strcmp(argv[1], "malformed-offset") == 0) {
-        return malformed(argv[2], 0);
+        return malformed(argv[2], BAD_OFFSET);
     }
     if (argc > 2 && strcmp(argv[1], "malformed-end") == 0) {
-        return malformed(argv[2], 1);
+        return malformed(argv[2], PAST_END);
+    }
+    if (argc > 2 && strcmp(argv[1], "malformed-far") == 0) {
+        return malformed(argv[2], FAR);
     }
     if (argc > 1 && strcmp(argv[1], "malformed-ran") == 0) {
         return 99;

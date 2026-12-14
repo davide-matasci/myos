@@ -246,8 +246,9 @@ t -t mm mmap $SMOKES/mmap_smoke
 # a forked child's writes its own, an exec of itself; from the image and
 # from /tmp, and a copy cut before its section headers exits 127 (its
 # relocations unreadable after the exec went through). Malformed mapped
-# segment offsets and file ranges are rejected before exec replaces the
-# image (bigimage_smoke.c).
+# segment offsets and file ranges, and a segment whose address is past the
+# mmap window, are rejected before exec replaces the image
+# (bigimage_smoke.c).
 bigimage_run() {
 	$SMOKES/bigimage_smoke || return 1
 	cp $SMOKES/bigimage_smoke /tmp/bigimage_smoke && /tmp/bigimage_smoke \
@@ -255,9 +256,11 @@ bigimage_run() {
 	cp /tmp/bigimage_smoke /tmp/bigimage_bad_offset \
 		&& /tmp/bigimage_smoke malformed-offset /tmp/bigimage_bad_offset || return 1
 	cp /tmp/bigimage_smoke /tmp/bigimage_bad_end \
-		&& /tmp/bigimage_smoke malformed-end /tmp/bigimage_bad_end
+		&& /tmp/bigimage_smoke malformed-end /tmp/bigimage_bad_end || return 1
+	cp /tmp/bigimage_smoke /tmp/bigimage_far \
+		&& /tmp/bigimage_smoke malformed-far /tmp/bigimage_far
 	rc=$?
-	rm -f /tmp/bigimage_smoke /tmp/bigimage_cut /tmp/bigimage_bad_offset /tmp/bigimage_bad_end
+	rm -f /tmp/bigimage_smoke /tmp/bigimage_cut /tmp/bigimage_bad_offset /tmp/bigimage_bad_end /tmp/bigimage_far
 	return $rc
 }
 t -t mm,exec bigimage bigimage_run
