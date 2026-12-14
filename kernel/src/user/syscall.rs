@@ -1918,6 +1918,11 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
     if len == 0 {
         return SYSERR;
     }
+    // Only the protection is the caller's to say: the bits above it in a
+    // region's record are what backs it (`task::MMAP_SHARED` and the
+    // others), and one asked for here would make a private mapping
+    // through a read-only fd the file itself.
+    let prot = prot & PROT_MASK;
     // A private file mapping is a copy: the pages are filled from the file
     // when first touched and never written back. A shared one through a
     // writable fd is the file (the page cache's frames for its pages,
@@ -2220,6 +2225,8 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
     if addr % PAGE != 0 || len == 0 {
         return SYSERR;
     }
+    // As in `do_mmap`: what backs a region is not the caller's to change.
+    let prot = prot & PROT_MASK;
     let pages = len.div_ceil(PAGE);
     if pages > MMAP_AREA_PAGES {
         return SYSERR;

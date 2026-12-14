@@ -27,6 +27,9 @@ use crate::task;
 const PROT_READ: usize = 1;
 const PROT_WRITE: usize = 2;
 const PROT_EXEC: usize = 4;
+/// The protection bits `mmap` and `mprotect` take: the rest of a region's
+/// `prot` word is the kernel's ([`task::MmapRegion`]).
+const PROT_MASK: usize = PROT_READ | PROT_WRITE | PROT_EXEC;
 const MAP_SHARED: usize = 0x01;
 const MAP_PRIVATE: usize = 0x02;
 const MAP_FIXED: usize = 0x10;

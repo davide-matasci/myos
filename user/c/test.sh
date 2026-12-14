@@ -237,7 +237,7 @@ t -t fs,smoke fileio $SMOKES/fileio_smoke
 # second mapping and a forked child share them, read() lands in them,
 # msync, ftruncate, mprotect, a read-only fd; a MAP_PRIVATE mapping is
 # copied at its first store (from userspace, the kernel or a forked child),
-# and a fault maps the cached pages after it; madvise(MADV_DONTNEED) drops
+# whatever is passed above the protection bits, and a fault maps the cached pages after it; madvise(MADV_DONTNEED) drops
 # pages, which read as new; the main thread's stack grows to megabytes,
 # under a read() and a fork too (mmap_smoke.c; on ext2 in mkfs.ext2's test).
 t -t mm mmap $SMOKES/mmap_smoke

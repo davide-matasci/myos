@@ -10,7 +10,8 @@
  * what it cut off. A mapping made PROT_READ turns writable with mprotect;
  * a MAP_PRIVATE mapping stays a copy. Through a read-only fd a MAP_SHARED
  * mapping reads the file (the writes of the others included) and refuses
- * PROT_WRITE. A 16-page pattern goes through and comes back whole.
+ * PROT_WRITE, and a private one stays private whatever is passed above
+ * the protection bits. A 16-page pattern goes through and comes back whole.
  * madvise(MADV_DONTNEED) drops pages: an anonymous one reads zero, a
  * MAP_PRIVATE copy of a file reads the file again, the pages around them
  * keep what they had; other advice is taken. A whole gigabyte goes in one
@@ -37,6 +38,9 @@
 
 #define PAGE 4096
 #define PAGES 3
+/* Not a protection: the kernel's own mark of a shared mapping in a
+ * region's record (task::MMAP_SHARED). */
+#define ABOVE_PROT 0x40000000
 
 static int failures;
 static char dir[128];
@@ -234,6 +238,24 @@ static void protections(void) {
     }
     if (r != MAP_FAILED) {
         check(munmap(r, PAGE) == 0, "munmap the read-only one");
+    }
+    /* Only the protection bits are the caller's: one above them (where
+     * the kernel records a shared mapping) does not make a private mapping
+     * through the read-only fd the file, in mmap or in mprotect. */
+    r = mmap(NULL, PAGE, PROT_READ | PROT_WRITE | ABOVE_PROT, MAP_PRIVATE, ro, 0);
+    if (r != MAP_FAILED) {
+        r[20] = 'F';
+        check(byte_at(fd, 20) == pattern(20), "a bit above the protection in mmap leaves the mapping private");
+        munmap(r, PAGE);
+    }
+    r = mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, ro, 0);
+    check(r != MAP_FAILED, "MAP_PRIVATE through a read-only fd");
+    if (r != MAP_FAILED) {
+        if (mprotect(r, PAGE, PROT_READ | PROT_WRITE | ABOVE_PROT) == 0) {
+            r[21] = 'F';
+        }
+        check(byte_at(fd, 21) == pattern(21), "a bit above the protection in mprotect leaves the mapping private");
+        munmap(r, PAGE);
     }
     close(ro);
     close(fd);
