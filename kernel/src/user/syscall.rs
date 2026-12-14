@@ -1919,7 +1919,10 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
     if anon_shared {
         shared = task::MMAP_SHARED;
     } else if file.is_some() && !device && flags & MAP_SHARED != 0 {
-        if task::fd_writable(fd as usize) {
+        // An append-only fd's writes go to the end of the file
+        // (docs/security.md): a store through a shared mapping would go
+        // wherever the page is, over what is there.
+        if task::fd_writable(fd as usize) && !task::fd_append_only(fd as usize) {
             shared = task::MMAP_SHARED;
         } else if prot & PROT_WRITE != 0 {
             return SYSERR;
