@@ -161,4 +161,11 @@ map.
   is its dynamic linker; the program itself is mapped from its file, at
   the start of the mmap window, or below the image at its link address
   when it is not position-independent.
+- A process's page tables are written inside that window only. The calls
+  that map, unmap or protect pages check their own bounds, and the helpers
+  that write the tables (`kernel/src/arch/*/upaging.rs`) refuse an address
+  outside it again: the tables there are the kernel's, shared by every
+  process on x86_64 and riscv64. A refusal is a bug in the caller, so a
+  debug kernel stops at it (`debug_assert!`); a release one fails the
+  call.
 - Modules run from the kernel heap (rwx, in the HHDM).

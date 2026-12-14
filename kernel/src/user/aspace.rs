@@ -895,21 +895,26 @@ fn align_up_u64(x: u64, a: u64) -> u64 {
     (x + a - 1) & !(a - 1)
 }
 
-pub(super) fn map_user_page_prot(aspace: u64, va: u64, pa: u64, prot: usize) {
-    crate::arch::upaging::map_user_page_prot(aspace, va, pa, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0);
+/// Map the page at `va` with `prot`. False, with nothing mapped, when `va`
+/// is outside the user window (`USER_WINDOW`): the arch's tables there are
+/// not a process's (`arch::upaging`). Every caller keeps to the window by
+/// its own bounds, so a refusal is a bug of the caller's; the ones with a
+/// way to fail report it, and a debug build stops at it.
+pub(super) fn map_user_page_prot(aspace: u64, va: u64, pa: u64, prot: usize) -> bool {
+    crate::arch::upaging::map_user_page_prot(aspace, va, pa, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0)
 }
 
 /// [`map_user_page_prot`], or a device's registers (`uncached`: never
 /// executable).
-pub(super) fn map_user_page_kind(aspace: u64, va: u64, pa: u64, prot: usize, kind: u32) {
+pub(super) fn map_user_page_kind(aspace: u64, va: u64, pa: u64, prot: usize, kind: u32) -> bool {
     if kind & task::MMAP_UNCACHED != 0 {
-        crate::arch::upaging::map_user_device_page(aspace, va, pa, prot & PROT_WRITE != 0);
+        crate::arch::upaging::map_user_device_page(aspace, va, pa, prot & PROT_WRITE != 0)
     } else if kind & task::MMAP_NOCACHE != 0 {
-        crate::arch::upaging::map_user_nocache_page(aspace, va, pa, prot & PROT_WRITE != 0);
+        crate::arch::upaging::map_user_nocache_page(aspace, va, pa, prot & PROT_WRITE != 0)
     } else if kind & task::MMAP_WRITE_COMBINE != 0 {
-        crate::arch::upaging::map_user_wc_page(aspace, va, pa, prot & PROT_WRITE != 0);
+        crate::arch::upaging::map_user_wc_page(aspace, va, pa, prot & PROT_WRITE != 0)
     } else {
-        map_user_page_prot(aspace, va, pa, prot);
+        map_user_page_prot(aspace, va, pa, prot)
     }
 }
 

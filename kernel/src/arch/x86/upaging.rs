@@ -4,7 +4,7 @@
 
 use crate::mm;
 use crate::task;
-use crate::user::PAGE;
+use crate::user::{PAGE, USER_WINDOW};
 
 
 const PRESENT: u64 = 1;
@@ -75,6 +75,19 @@ pub fn unmapped_span_end(aspace: u64, va: u64) -> Option<u64> {
 
 /// The PML4 slot of the user window (`user::USER_WINDOW`): the lowest.
 const USER_PML4: usize = 0;
+const _: () = assert!(USER_WINDOW == (USER_PML4 as u64 + 1) << 39);
+
+/// Whether `va` is in the user window, the one part of an address space
+/// its tables are private in: the rest of a PML4 is the kernel's, shared
+/// by every process and left alone by `free_user_page_tables`. The callers
+/// keep to the window by their own bounds; one that does not has a bug,
+/// which costs it a mapping here (and stops a debug build) instead of
+/// costing the kernel a table.
+fn in_user_window(va: u64) -> bool {
+    let inside = va < USER_WINDOW;
+    debug_assert!(inside, "user map: {va:#x} is outside the user window");
+    inside
+}
 
 /// The address space currently loaded (CR3).
 pub fn read_aspace() -> u64 {
@@ -184,6 +197,8 @@ fn create_aspace_x86(code: &[u64], stack: &[u64], base: u64, stack_off: u64) -> 
     }
 
     // RW so sys_read can fill PT_LOAD (user/ok MSG_BUF). Still executable.
+    // The loader placed the image and its stack inside the window
+    // (`user::image_base`): none of these is refused.
     for (i, &phys) in code.iter().enumerate() {
         map_page_x86(
             pml4_phys,
@@ -204,8 +219,10 @@ fn create_aspace_x86(code: &[u64], stack: &[u64], base: u64, stack_off: u64) -> 
     pml4_phys
 }
 
-/// Map one user page with the given permissions (always readable).
-pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) {
+/// Map one user page with the given permissions (always readable). False,
+/// with nothing mapped, when `va` is outside the user window; so for every
+/// `map_*` below.
+pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) -> bool {
     let mut flags = PRESENT | USER;
     if w {
         flags |= WRITE;
@@ -213,38 +230,42 @@ pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) {
     if !x {
         flags |= NX;
     }
-    map_page_x86(aspace, va, pa, flags);
+    map_page_x86(aspace, va, pa, flags)
 }
 
 /// A device's registers at `pa` (a PCI BAR), uncached (PCD|PWT: PAT entry
 /// 3, UC) and never executable.
-pub fn map_user_device_page(aspace: u64, va: u64, pa: u64, w: bool) {
+pub fn map_user_device_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
     let mut flags = PRESENT | USER | PWT | PCD | NX;
     if w {
         flags |= WRITE;
     }
-    map_page_x86(aspace, va, pa, flags);
+    map_page_x86(aspace, va, pa, flags)
 }
 
 /// Memory at `pa` a device reads and writes without seeing the caches (a
 /// DMA buffer of such a device): uncached like registers (PAT UC).
-pub fn map_user_nocache_page(aspace: u64, va: u64, pa: u64, w: bool) {
-    map_user_device_page(aspace, va, pa, w);
+pub fn map_user_nocache_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
+    map_user_device_page(aspace, va, pa, w)
 }
 
 /// A framebuffer page at `pa`, write-combining (PAT|PWT: PAT entry 5,
 /// which Limine sets to WC on every CPU), never executable. Ordinary
 /// write-back would come out uncached through the firmware's MTRRs for
 /// the device's memory, every pixel X draws a bus round trip.
-pub fn map_user_wc_page(aspace: u64, va: u64, pa: u64, w: bool) {
+pub fn map_user_wc_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
     let mut flags = PRESENT | USER | PAT_4K | PWT | NX;
     if w {
         flags |= WRITE;
     }
-    map_page_x86(aspace, va, pa, flags);
+    map_page_x86(aspace, va, pa, flags)
 }
 
+/// Unmap the page at `va`, if mapped; nothing outside the user window.
 pub fn unmap_user_page(aspace: u64, va: u64) {
+    if !in_user_window(va) {
+        return;
+    }
     let i4 = ((va >> 39) & 0x1ff) as usize;
     let i3 = ((va >> 30) & 0x1ff) as usize;
     let i2 = ((va >> 21) & 0x1ff) as usize;
@@ -279,8 +300,12 @@ pub const LEAF_COW_WRITE: u64 = 1 << 10;
 
 /// The leaf entry of `va` in `aspace`, if `va` is mapped: a pointer into
 /// the page table, for the `leaf_*` helpers to read and change it in
-/// place. Allocates nothing.
+/// place. Allocates nothing. None outside the user window: the entries
+/// there are the kernel's.
 pub fn leaf_mut(aspace: u64, va: u64) -> Option<*mut u64> {
+    if va >= USER_WINDOW {
+        return None;
+    }
     let i4 = ((va >> 39) & 0x1ff) as usize;
     let i3 = ((va >> 30) & 0x1ff) as usize;
     let i2 = ((va >> 21) & 0x1ff) as usize;
@@ -306,7 +331,8 @@ pub fn leaf_mut(aspace: u64, va: u64) -> Option<*mut u64> {
     }
 }
 
-/// Set the leaf entry of `va` to `pte` as it is (the tables made as needed).
+/// Set the leaf entry of `va` to `pte` as it is (the tables made as
+/// needed); nothing outside the user window.
 pub fn set_leaf(aspace: u64, va: u64, pte: u64) {
     map_page_x86(aspace, va, pte & LEAF_PA, pte & !LEAF_PA);
 }
@@ -332,12 +358,12 @@ pub fn leaf_executable(pte: u64) -> bool {
 }
 
 /// Map a code page: RW so the loader can fill it, and executable.
-pub fn map_user_code_page(aspace: u64, va: u64, pa: u64) {
-    map_page_x86(aspace, va, pa, PRESENT | WRITE | USER);
+pub fn map_user_code_page(aspace: u64, va: u64, pa: u64) -> bool {
+    map_page_x86(aspace, va, pa, PRESENT | WRITE | USER)
 }
 
-pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) {
-    map_page_x86(aspace, va, pa, PRESENT | WRITE | USER | NX);
+pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) -> bool {
+    map_page_x86(aspace, va, pa, PRESENT | WRITE | USER | NX)
 }
 
 pub fn flush_user_tlb() {
@@ -360,12 +386,16 @@ pub fn flush_user_tlb() {
     }
 }
 
-pub fn map_heap_page(pml4_phys: u64, va: u64, pa: u64) {
-    map_page_x86(pml4_phys, va, pa, PRESENT | WRITE | USER | NX);
+pub fn map_heap_page(pml4_phys: u64, va: u64, pa: u64) -> bool {
+    map_page_x86(pml4_phys, va, pa, PRESENT | WRITE | USER | NX)
 }
 
-fn map_page_x86(pml4_phys: u64, va: u64, pa: u64, flags: u64) {
-
+/// Write the entry of `va`, the tables made as needed. False, with nothing
+/// written, when `va` is outside the user window ([`in_user_window`]).
+fn map_page_x86(pml4_phys: u64, va: u64, pa: u64, flags: u64) -> bool {
+    if !in_user_window(va) {
+        return false;
+    }
     let i4 = ((va >> 39) & 0x1ff) as usize;
     let i3 = ((va >> 30) & 0x1ff) as usize;
     let i2 = ((va >> 21) & 0x1ff) as usize;
@@ -378,6 +408,7 @@ fn map_page_x86(pml4_phys: u64, va: u64, pa: u64, flags: u64) {
         let pt = ensure_user(&mut (*pd)[i2], PRESENT | WRITE | USER, HUGE);
         (*pt)[i1] = (pa & !0xfff) | flags;
     }
+    true
 }
 
 fn ensure_user(entry: &mut u64, table_flags: u64, huge: u64) -> *mut [u64; 512] {

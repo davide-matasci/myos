@@ -4,7 +4,7 @@
 
 use crate::mm;
 use crate::task;
-use crate::user::PAGE;
+use crate::user::{PAGE, USER_WINDOW};
 
 use super::paging;
 
@@ -17,6 +17,19 @@ use super::paging;
 pub const USER_ROOT_SLOTS: usize = 66;
 /// The first root slot of the user window.
 const USER_ROOT_FIRST: usize = 0;
+
+/// Whether `va` is in the user window, the one part of an address space
+/// its tables are private in: the other root slots are the kernel's,
+/// shared by every process and left alone by `free_user_page_tables`, and
+/// an address past Sv39's 39 bits would be taken for the one its low bits
+/// spell. The callers keep to the window by their own bounds; one that
+/// does not has a bug, which costs it a mapping here (and stops a debug
+/// build) instead of costing the kernel a table.
+fn in_user_window(va: u64) -> bool {
+    let inside = va < USER_WINDOW;
+    debug_assert!(inside, "user map: {va:#x} is outside the user window");
+    inside
+}
 
 /// Physical address of `va` in `aspace`, if mapped.
 pub fn virt_to_phys(aspace: u64, va: u64) -> Option<u64> {
@@ -197,6 +210,8 @@ fn create_aspace_riscv64(code: &[u64], stack: &[u64], base: u64, stack_off: u64)
         root_t[USER_ROOT_FIRST..USER_ROOT_FIRST + USER_ROOT_SLOTS].fill(0);
     }
     let satp = make_satp(root);
+    // The loader placed the image and its stack inside the window
+    // (`user::image_base`): none of these is refused.
     for (i, &phys) in code.iter().enumerate() {
         map_user_page_riscv64(satp, base + (i * PAGE) as u64, phys, true);
     }
@@ -207,8 +222,10 @@ fn create_aspace_riscv64(code: &[u64], stack: &[u64], base: u64, stack_off: u64)
     satp
 }
 
-/// Map one user page with the given permissions (always readable).
-pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) {
+/// Map one user page with the given permissions (always readable). False,
+/// with nothing mapped, when `va` is outside the user window; so for every
+/// `map_*` below.
+pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) -> bool {
     let mut flags = paging::PTE_V | paging::PTE_U | paging::PTE_A | paging::PTE_D | paging::PTE_R;
     if w {
         flags |= paging::PTE_W;
@@ -216,38 +233,31 @@ pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) {
     if x {
         flags |= paging::PTE_X;
     }
-    let i0 = ((va >> 12) & 0x1ff) as usize;
-    let leaf = ensure_riscv_leaf(aspace, va);
-    unsafe {
-        (*leaf)[i0] = paging::pte_leaf_4k(pa, flags);
-    }
+    write_leaf_riscv64(aspace, va, paging::pte_leaf_4k(pa, flags))
 }
 
 /// A device's registers at `pa` (a PCI BAR): an ordinary leaf, never
 /// executable; without Svpbmt the platform's attributes for the address
 /// (an I/O region) make it uncached.
-pub fn map_user_device_page(aspace: u64, va: u64, pa: u64, w: bool) {
-    map_user_page_prot(aspace, va, pa, w, false);
+pub fn map_user_device_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
+    map_user_page_prot(aspace, va, pa, w, false)
 }
 
 /// Memory at `pa` a device reads and writes: an ordinary leaf (riscv64imac
 /// has no cache maintenance, its DMA is coherent), never executable.
-pub fn map_user_nocache_page(aspace: u64, va: u64, pa: u64, w: bool) {
-    map_user_page_prot(aspace, va, pa, w, false);
+pub fn map_user_nocache_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
+    map_user_page_prot(aspace, va, pa, w, false)
 }
 
 /// A framebuffer page at `pa` (`MYOS_MMAP_WRITE_COMBINE`): ordinary
 /// memory, as the framebuffers here are RAM, never executable.
-pub fn map_user_wc_page(aspace: u64, va: u64, pa: u64, w: bool) {
-    map_user_page_prot(aspace, va, pa, w, false);
+pub fn map_user_wc_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
+    map_user_page_prot(aspace, va, pa, w, false)
 }
 
+/// Unmap the page at `va`; nothing outside the user window.
 pub fn unmap_user_page(aspace: u64, va: u64) {
-    let i0 = ((va >> 12) & 0x1ff) as usize;
-    let leaf = ensure_riscv_leaf(aspace, va);
-    unsafe {
-        (*leaf)[i0] = 0;
-    }
+    write_leaf_riscv64(aspace, va, 0);
 }
 
 /// A bit of a leaf entry reserved for software (RSW): the page's frame is
@@ -260,8 +270,12 @@ pub const LEAF_COW_WRITE: u64 = 1 << 9;
 
 /// The leaf entry of `va` in `aspace`, if `va` is mapped by a 4 KiB page:
 /// a pointer into the page table, for the `leaf_*` helpers to read and
-/// change it in place. Allocates nothing.
+/// change it in place. Allocates nothing. None outside the user window:
+/// the entries there are the kernel's.
 pub fn leaf_mut(aspace: u64, va: u64) -> Option<*mut u64> {
+    if va >= USER_WINDOW {
+        return None;
+    }
     let root_phys = satp_ppn(aspace);
     let i2 = ((va >> 30) & 0x1ff) as usize;
     let i1 = ((va >> 21) & 0x1ff) as usize;
@@ -286,13 +300,10 @@ pub fn leaf_mut(aspace: u64, va: u64) -> Option<*mut u64> {
     }
 }
 
-/// Set the leaf entry of `va` to `pte` as it is (the tables made as needed).
+/// Set the leaf entry of `va` to `pte` as it is (the tables made as
+/// needed); nothing outside the user window.
 pub fn set_leaf(aspace: u64, va: u64, pte: u64) {
-    let i0 = ((va >> 12) & 0x1ff) as usize;
-    let leaf = ensure_riscv_leaf(aspace, va);
-    unsafe {
-        (*leaf)[i0] = pte;
-    }
+    write_leaf_riscv64(aspace, va, pte);
 }
 
 pub fn leaf_phys(pte: u64) -> u64 {
@@ -316,12 +327,12 @@ pub fn leaf_executable(pte: u64) -> bool {
 }
 
 /// Map a code page: RW so the loader can fill it, and executable.
-pub fn map_user_code_page(aspace: u64, va: u64, pa: u64) {
-    map_user_page_riscv64(aspace, va, pa, true);
+pub fn map_user_code_page(aspace: u64, va: u64, pa: u64) -> bool {
+    map_user_page_riscv64(aspace, va, pa, true)
 }
 
-pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) {
-    map_user_page_riscv64(aspace, va, pa, false);
+pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) -> bool {
+    map_user_page_riscv64(aspace, va, pa, false)
 }
 
 pub fn flush_user_tlb() {
@@ -342,8 +353,13 @@ pub fn flush_user_tlb() {
 }
 
 /// Allocate Sv39 mid/leaf tables as needed so user maps can spill past one
-/// 2 MiB leaf (code + 256 stack + 256 heap pages exceeds 512 PTEs).
-fn ensure_riscv_leaf(satp: u64, va: u64) -> *mut [u64; 512] {
+/// 2 MiB leaf (code + 256 stack + 256 heap pages exceeds 512 PTEs). None,
+/// with nothing allocated, when `va` is outside the user window
+/// ([`in_user_window`]).
+fn ensure_riscv_leaf(satp: u64, va: u64) -> Option<*mut [u64; 512]> {
+    if !in_user_window(va) {
+        return None;
+    }
     let root_phys = paging::satp_root_phys(satp);
     let i2 = ((va >> 30) & 0x1ff) as usize;
     let i1 = ((va >> 21) & 0x1ff) as usize;
@@ -370,11 +386,24 @@ fn ensure_riscv_leaf(satp: u64, va: u64) -> *mut [u64; 512] {
                 "riscv user map: huge page in the way at L1"
             );
         }
-        mm::table(paging::pte_phys(mid[i1]))
+        Some(mm::table(paging::pte_phys(mid[i1])))
     }
 }
 
-fn map_user_page_riscv64(satp: u64, va: u64, pa: u64, exec: bool) {
+/// Write `pte` as the leaf entry of `va` (the tables made as needed).
+/// False, with nothing written, when `va` is outside the user window.
+fn write_leaf_riscv64(satp: u64, va: u64, pte: u64) -> bool {
+    let i0 = ((va >> 12) & 0x1ff) as usize;
+    let Some(leaf) = ensure_riscv_leaf(satp, va) else {
+        return false;
+    };
+    unsafe {
+        (*leaf)[i0] = pte;
+    }
+    true
+}
+
+fn map_user_page_riscv64(satp: u64, va: u64, pa: u64, exec: bool) -> bool {
     let mut flags = paging::PTE_V
         | paging::PTE_R
         | paging::PTE_W
@@ -384,23 +413,15 @@ fn map_user_page_riscv64(satp: u64, va: u64, pa: u64, exec: bool) {
     if exec {
         flags |= paging::PTE_X;
     }
-    let i0 = ((va >> 12) & 0x1ff) as usize;
-    let leaf = ensure_riscv_leaf(satp, va);
-    unsafe {
-        (*leaf)[i0] = paging::pte_leaf_4k(pa, flags);
-    }
+    write_leaf_riscv64(satp, va, paging::pte_leaf_4k(pa, flags))
 }
 
-pub fn map_heap_page(satp: u64, va: u64, pa: u64) {
+pub fn map_heap_page(satp: u64, va: u64, pa: u64) -> bool {
     let flags = paging::PTE_V
         | paging::PTE_R
         | paging::PTE_W
         | paging::PTE_U
         | paging::PTE_A
         | paging::PTE_D;
-    let i0 = ((va >> 12) & 0x1ff) as usize;
-    let leaf = ensure_riscv_leaf(satp, va);
-    unsafe {
-        (*leaf)[i0] = paging::pte_leaf_4k(pa, flags);
-    }
+    write_leaf_riscv64(satp, va, paging::pte_leaf_4k(pa, flags))
 }

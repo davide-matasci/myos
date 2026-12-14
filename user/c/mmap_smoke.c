@@ -22,11 +22,19 @@
  * into pages of it never touched lands there (the kernel's copy), and a
  * forked child sees the frames and writes its own copies.
  *
+ * No address past the user window is a program's to map, unmap, protect
+ * or discard: the end of the window, the addresses whose low bits are a
+ * page of its own (what a table walk that masks them would reach) and the
+ * kernel's are all refused, with the program's pages as they were. The
+ * kernel's map helpers refuse them too (arch/<arch>/upaging.rs), and a
+ * debug kernel stops there: a call that let one through fails this boot.
+ *
  * `mmap_smoke [DIR]` works in DIR (default /tmp): the ext2 test runs it on
  * the scratch disk.
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -277,6 +285,46 @@ static void discard(void) {
     }
 }
 
+static void outside(void) {
+    static volatile unsigned char own[PAGE] = {'o'};
+    uintptr_t mine = (uintptr_t)own & ~(uintptr_t)(PAGE - 1);
+    /* The user window ends at 66 GiB on aarch64 and riscv64 and at 512 GiB
+     * on x86_64, the mmap window below either. */
+    uintptr_t at[] = {
+        (uintptr_t)66 << 30,
+        (uintptr_t)1 << 39,
+        ((uintptr_t)1 << 39) + mine,
+        ((uintptr_t)1 << 47) + mine,
+        (uintptr_t)0xffff800000000000 + mine,
+        (uintptr_t)0xffffffc000000000 + mine,
+        (uintptr_t)0xffffffff80000000,
+        ~(uintptr_t)0 & ~(uintptr_t)(PAGE - 1),
+    };
+    int bad = 0;
+
+    for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
+        void *a = (void *)at[i];
+        void *p = mmap(a, PAGE, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+
+        bad += p != MAP_FAILED;
+        bad += mprotect(a, PAGE, PROT_READ) != -1;
+        bad += madvise(a, PAGE, MADV_DONTNEED) != -1;
+        bad += msync(a, PAGE, MS_SYNC) != -1;
+        bad += munmap(a, PAGE) != -1;
+        /* As a hint it is only that: the mapping goes in the window. */
+        p = mmap(a, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        bad += p == MAP_FAILED || (uintptr_t)p >= (uintptr_t)66 << 30;
+        if (p != MAP_FAILED) {
+            *(unsigned char *)p = 'h';
+            munmap(p, PAGE);
+        }
+    }
+    check(bad == 0, "addresses past the user window are refused");
+    check(own[0] == 'o' && own[1] == 0, "the program's own page is as it was");
+    own[1] = 'w';
+    check(own[1] == 'w', "and still writable");
+}
+
 static void whole(void) {
     const char *f = in_dir("mmap_whole");
     int pages = 16, fd, bad = 0;
@@ -466,6 +514,7 @@ int main(int argc, char **argv) {
     shared();
     protections();
     discard();
+    outside();
     whole();
     fault_around();
     many_files();
