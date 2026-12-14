@@ -15,7 +15,8 @@ pub enum FdEntry {
     Empty,
     Stdin,
     Console,
-    /// An open file: the index of its description in [`OPEN_FILES`].
+    /// An open file: a generation-tagged handle to its description in
+    /// [`OPEN_FILES`].
     File(usize),
     PipeRead(usize),
     PipeWrite(usize),
@@ -46,6 +47,9 @@ pub enum FdEntry {
 /// the children wrote) and `lseek` moves it for all of them. An `open`
 /// makes a new one.
 struct OpenFile {
+    /// The handle stored in an fd. Its generation keeps a stale handle from
+    /// naming a later description that reused this table slot.
+    id: usize,
     node: crate::fs::Vnode,
     pos: usize,
     /// Opened for reading (not `O_WRONLY`): a read needs it, as the policy
@@ -82,10 +86,31 @@ enum Text {
 /// the limits with the fds per process).
 const MAX_OPEN_FILES: usize = 2048;
 
+struct OpenFiles {
+    slots: [Option<OpenFile>; MAX_OPEN_FILES],
+    /// Increased for every allocation and never wrapped: once the handle
+    /// space is exhausted, opens fail instead of making a stale handle valid.
+    next_generation: usize,
+}
+
+impl OpenFiles {
+    fn get(&self, id: usize) -> Option<&OpenFile> {
+        let file = self.slots.get(id % MAX_OPEN_FILES)?.as_ref()?;
+        (file.id == id).then_some(file)
+    }
+
+    fn get_mut(&mut self, id: usize) -> Option<&mut OpenFile> {
+        let file = self.slots.get_mut(id % MAX_OPEN_FILES)?.as_mut()?;
+        (file.id == id).then_some(file)
+    }
+}
+
 /// Taken after `TASKS` when both are held (`fd_clone` runs under it), never
 /// the other way round.
-static OPEN_FILES: Mutex<[Option<OpenFile>; MAX_OPEN_FILES]> =
-    Mutex::new([const { None }; MAX_OPEN_FILES]);
+static OPEN_FILES: Mutex<OpenFiles> = Mutex::new(OpenFiles {
+    slots: [const { None }; MAX_OPEN_FILES],
+    next_generation: 0,
+});
 
 /// A new description with one reference; `None` when the table is full.
 fn open_file_alloc(
@@ -96,8 +121,13 @@ fn open_file_alloc(
     rights: crate::sec::Rights,
 ) -> Option<usize> {
     let mut files = OPEN_FILES.lock();
-    let id = files.iter().position(Option::is_none)?;
-    files[id] = Some(OpenFile {
+    let slot = files.slots.iter().position(Option::is_none)?;
+    let generation = files.next_generation;
+    let next_generation = generation.checked_add(1)?;
+    let id = generation.checked_mul(MAX_OPEN_FILES)?.checked_add(slot)?;
+    files.next_generation = next_generation;
+    files.slots[slot] = Some(OpenFile {
+        id,
         node,
         pos: 0,
         readable,
@@ -112,7 +142,7 @@ fn open_file_alloc(
 }
 
 fn open_file_readable(id: usize) -> bool {
-    matches!(OPEN_FILES.lock().get(id), Some(Some(f)) if f.readable)
+    matches!(OPEN_FILES.lock().get(id), Some(f) if f.readable)
 }
 
 /// Whether file `fd` was opened for reading (a terminal or pipe end is).
@@ -127,7 +157,7 @@ pub fn fd_readable(fd: usize) -> bool {
 /// Whether file `fd` was opened for writing (a terminal or pipe end is).
 pub fn fd_writable(fd: usize) -> bool {
     match with_process_mut(|t| t.fds.get(fd).copied()) {
-        Some(FdEntry::File(id)) => matches!(OPEN_FILES.lock().get(id), Some(Some(f)) if f.writable),
+        Some(FdEntry::File(id)) => matches!(OPEN_FILES.lock().get(id), Some(f) if f.writable),
         Some(FdEntry::Empty) | None => false,
         Some(_) => true,
     }
@@ -138,17 +168,17 @@ pub fn fd_set_append_only(fd: usize) {
     let Some(FdEntry::File(id)) = with_process_mut(|t| t.fds.get(fd).copied()) else {
         return;
     };
-    if let Some(Some(f)) = OPEN_FILES.lock().get_mut(id) {
+    if let Some(f) = OPEN_FILES.lock().get_mut(id) {
         f.append_only = true;
     }
 }
 
 fn open_file_append_only(id: usize) -> bool {
-    matches!(OPEN_FILES.lock().get(id), Some(Some(f)) if f.append_only)
+    matches!(OPEN_FILES.lock().get(id), Some(f) if f.append_only)
 }
 
 fn open_file_ref(id: usize) {
-    if let Some(Some(f)) = OPEN_FILES.lock().get_mut(id) {
+    if let Some(f) = OPEN_FILES.lock().get_mut(id) {
         f.refs += 1;
     }
 }
@@ -157,19 +187,20 @@ fn open_file_ref(id: usize) {
 /// the caller to `close_ref` outside the lock.
 fn open_file_unref(id: usize) -> Option<crate::fs::Vnode> {
     let mut files = OPEN_FILES.lock();
-    let slot = files.get_mut(id)?;
-    let f = slot.as_mut()?;
-    f.refs -= 1;
-    if f.refs > 0 {
-        return None;
+    {
+        let f = files.get_mut(id)?;
+        f.refs -= 1;
+        if f.refs > 0 {
+            return None;
+        }
     }
-    slot.take().map(|f| f.node)
+    files.slots[id % MAX_OPEN_FILES].take().map(|f| f.node)
 }
 
 /// `(node, pos, writable, append)` of a description.
 fn open_file_get(id: usize) -> Option<(crate::fs::Vnode, usize, bool, bool)> {
     let files = OPEN_FILES.lock();
-    let f = files.get(id)?.as_ref()?;
+    let f = files.get(id)?;
     Some((f.node.clone(), f.pos, f.writable, f.append))
 }
 
@@ -178,7 +209,7 @@ fn open_file_node(id: usize) -> Option<crate::fs::Vnode> {
 }
 
 fn open_file_set_pos(id: usize, pos: usize) {
-    if let Some(Some(f)) = OPEN_FILES.lock().get_mut(id) {
+    if let Some(f) = OPEN_FILES.lock().get_mut(id) {
         f.pos = pos;
     }
 }
@@ -196,7 +227,7 @@ fn open_file_read_text(id: usize, node: &crate::fs::Vnode, pos: usize, out: &mut
         }
         n
     };
-    match &OPEN_FILES.lock().get(id)?.as_ref()?.text {
+    match &OPEN_FILES.lock().get(id)?.text {
         Text::Plain => return None,
         Text::Taken(text) if pos != 0 => return Some(copy(text)),
         _ => {}
@@ -204,14 +235,14 @@ fn open_file_read_text(id: usize, node: &crate::fs::Vnode, pos: usize, out: &mut
     // Made without the lock: it may take others (the tasks', the mounts').
     let text = crate::fs::vfs::text(node);
     let n = text.as_deref().map(copy);
-    if let Some(Some(f)) = OPEN_FILES.lock().get_mut(id) {
+    if let Some(f) = OPEN_FILES.lock().get_mut(id) {
         f.text = text.map_or(Text::Plain, Text::Taken);
     }
     n
 }
 
 fn open_file_advance(id: usize, n: usize) {
-    if let Some(Some(f)) = OPEN_FILES.lock().get_mut(id) {
+    if let Some(f) = OPEN_FILES.lock().get_mut(id) {
         f.pos += n;
     }
 }
@@ -1418,7 +1449,7 @@ pub fn wait_take(fd: usize, max: usize) -> Option<Vec<(u64, u32)>> {
 /// What `fd` grants beneath it (a file description's `rights`).
 pub fn fd_rights(fd: usize) -> Option<crate::sec::Rights> {
     match with_process_mut(|t| t.fds.get(fd).copied())? {
-        FdEntry::File(id) => OPEN_FILES.lock().get(id)?.as_ref().map(|f| f.rights),
+        FdEntry::File(id) => OPEN_FILES.lock().get(id).map(|f| f.rights),
         _ => None,
     }
 }
