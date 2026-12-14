@@ -43,14 +43,12 @@ t -t exec,smoke exec_script exec_script
 # A script run with as many arguments as exec takes has two too many once
 # its interpreter and its path are in front of them. The exec is refused
 # while the caller still has its image: it used to fail after the
-# interpreter's was in, and return there. The shell that tried lives to
-# say so, or runs the script itself; it does not die of a signal.
+# interpreter's was in, and return there. The caller is a program that
+# calls execv itself and says that it returned (sigexec_smoke.c): a shell
+# would run the script on its own, and hide what exec answered.
 exec_script_args() {
 	printf '#!/bin/sh\nexit 0\n' > /tmp/script5
-	/bin/custom/sh -c 'set -- $(/bin/sbase/seq 1023); exec /tmp/script5 "$@"' > /dev/null 2>&1
-	rc=$?
-	echo "script5: $rc"
-	[ $rc -lt 128 ]
+	/bin/etc/sigexec_smoke script-args /tmp/script5
 }
 t -t exec exec_script_args exec_script_args
 
@@ -1259,6 +1257,19 @@ mem_exec_no_heap_leak() {
 	heap_verdict exec 100 512 '/bin/etc/hello $HEAP_BIG > /dev/null 2>&1'
 }
 t -t mm mem_exec_no_heap_leak mem_exec_no_heap_leak
+
+# Nor must an exec that fails once the caller's image is gone, which ends
+# the process (status 127) instead of returning: what it and its caller
+# held is freed first. The program is bigimage_smoke's copy without its
+# section headers, mapped and then found to have no relocations to read.
+mem_exec_fail_no_heap_leak() {
+	cp /bin/etc/bigimage_smoke /tmp/bigimage_heap && /tmp/bigimage_heap cut /tmp/bigimage_heap_cut || return 1
+	heap_verdict exec-fail 20 256 '/tmp/bigimage_heap_cut $HEAP_BIG > /dev/null 2>&1'
+	rc=$?
+	rm -f /tmp/bigimage_heap /tmp/bigimage_heap_cut
+	return $rc
+}
+t -t mm,exec mem_exec_fail_no_heap_leak mem_exec_fail_no_heap_leak
 
 # Files of 1 to 64 KiB of numbered lines, each written as `seq` buffers it
 # (its data grows through the heap's size classes, `kernel/src/heap.rs`),
