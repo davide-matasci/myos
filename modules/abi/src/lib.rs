@@ -764,6 +764,8 @@ pub struct ModuleChrOps {
 #[repr(C)]
 /// Where an exec'd image starts, from [`KernelApi::personality_exec`] to
 /// [`KernelApi::exec_resume`]: the kernel's own words, carried by the module.
+/// They may also say that there is no image: an exec that failed past the
+/// point of no return is prepared too, and `exec_resume` ends the process.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ExecResume {
@@ -1289,7 +1291,8 @@ pub struct KernelApi {
     pub user_clock: unsafe extern "C" fn(base: *mut u64, hz: *mut u64) -> i32,
     // --- ABI 68: an exec in two steps ---
     /// Enter the image [`KernelApi::personality_exec`] prepared, with
-    /// everything the exec allocated freed. Never returns.
+    /// everything the exec allocated freed, or end the process (status 127)
+    /// when the image could not be set up. Never returns.
     pub exec_resume: unsafe extern "C" fn(resume: *const ExecResume) -> !,
     // --- ABI 70: timers that signal ---
     /// The current process's `ITIMER_REAL` (`SIGALRM`): with `set`, armed

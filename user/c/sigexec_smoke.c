@@ -20,6 +20,16 @@
  *         changes the child's dispositions and not its parent's, over
  *         thousands of forks.
  *
+ * `sigexec_smoke script-args SCRIPT` is another matter, an exec that is
+ * refused: SCRIPT (a `#!` script that exits 0) run with as many arguments
+ * as exec takes has two too many once its interpreter and its path are in
+ * front of them. The kernel says no while the caller still has its image,
+ * so the child that called execv is there to see it return and exits with
+ * a status nothing else gives (EXEC_RETURNED). An exec that went through
+ * would exit 0, and one that failed after the caller's image was gone 127
+ * or by a signal. The same arguments to a program, which adds none, are
+ * taken: the count alone is not what is refused.
+ *
  * Prints [ OK ] sigexec, or [ FAIL ] sigexec: <case>: <what happened>.
  */
 #include <errno.h>
@@ -229,8 +239,58 @@ static void child_sigaction_stays_in_child(void) {
     }
 }
 
-int main(void) {
+/* What exec takes at most, argv[0] included (the kernel's MAX_ARGC). */
+#define EXEC_MAX_ARGC 1024
+/* The status of a child whose execv returned. */
+#define EXEC_RETURNED 42
+
+/* Fork a child that execs `path` with EXEC_MAX_ARGC arguments, and give
+ * its wait status: EXEC_RETURNED when execv came back to it. */
+static int exec_full(const char *path, int *st) {
+    static char *args[EXEC_MAX_ARGC + 1];
+    static char one[] = "a";
+    pid_t pid;
+    int i;
+    args[0] = (char *)path;
+    for (i = 1; i < EXEC_MAX_ARGC; i++) {
+        args[i] = one;
+    }
+    args[EXEC_MAX_ARGC] = NULL;
+    fflush(stdout);
+    pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        execv(path, args);
+        _exit(EXEC_RETURNED);
+    }
+    return waitpid(pid, st, 0) == pid ? 0 : -1;
+}
+
+static int script_args(const char *script) {
+    int st = 0;
+    if (exec_full("/bin/sbase/true", &st) != 0) {
+        fail("script-args", "fork or wait failed", 0);
+    } else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        fail("script-args", "a program was not run with the arguments exec takes", st);
+    } else if (exec_full(script, &st) != 0) {
+        fail("script-args", "fork or wait failed", 0);
+    } else if (!WIFEXITED(st) || WEXITSTATUS(st) != EXEC_RETURNED) {
+        fail("script-args", "the exec of the script did not return to its caller", st);
+    }
+    if (failed) {
+        return 1;
+    }
+    printf("[ OK ] sigexec script-args\n");
+    return 0;
+}
+
+int main(int argc, char **argv) {
     struct sigaction sa, old;
+    if (argc == 3 && strcmp(argv[1], "script-args") == 0) {
+        return script_args(argv[2]);
+    }
     memset(&sa, 0, sizeof sa);
     sigemptyset(&sa.sa_mask);
     /* What the program itself inherited (a shell's foreground child gets

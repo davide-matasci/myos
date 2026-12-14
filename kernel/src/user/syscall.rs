@@ -1024,8 +1024,9 @@ fn sys_sigprocmask(how: usize, set: usize, oset: usize) -> usize {
 /// Prepare to replace the current image with the ELF at `path`
 /// (cwd-relative or absolute), or to run the script there through its `#!`
 /// interpreter: the new image is in place, [`exec_go`] enters it. `None`
-/// on failure, the current image untouched or, past the point of no
-/// return, the task exited.
+/// on failure with the current image untouched. Past the point of no
+/// return a failure is a resume too, [`ExecResume::GONE`]: `exec_go` ends
+/// the process there instead of entering an image.
 pub(crate) fn exec_path(path: &str, arg_refs: &[&[u8]], env_refs: &[&[u8]]) -> Option<ExecResume> {
     exec_path_depth(path, arg_refs, env_refs, 0, None)
 }
@@ -1035,7 +1036,11 @@ pub(crate) fn exec_path(path: &str, arg_refs: &[&[u8]], env_refs: &[&[u8]]) -> O
 /// exec: the strings' copies, the paths. `exec_go` never returns, so what
 /// is still allocated when it runs stays allocated for good: a laptop's
 /// 1 GiB heap went in a day of builds, the argv and envp copies of every
-/// exec (17 KiB each for rustc's) and a mapped program's headers.
+/// exec (17 KiB each for rustc's) and a mapped program's headers. A
+/// failure past the point of no return takes the same way out for the
+/// same reason: ending the process does not return either, so it waits
+/// until `exec_path`'s own buffers (the file read whole, the dynamic
+/// linker's, the old mappings' list) and the caller's are freed.
 #[derive(Clone, Copy)]
 pub(crate) struct ExecResume {
     entry: usize,
@@ -1054,12 +1059,20 @@ impl ExecResume {
     pub(crate) fn from_words([entry, rsp, argc, argv]: [usize; 4]) -> Self {
         ExecResume { entry, rsp, argc, argv }
     }
+
+    /// No image to enter: the exec failed past the point of no return, and
+    /// [`exec_go`] ends the process with status 127. No image starts at 0.
+    const GONE: ExecResume = ExecResume { entry: 0, rsp: 0, argc: 0, argv: 0 };
 }
 
 /// Enter the image [`exec_path`] prepared: the end of a successful exec,
 /// which allocates nothing. aarch64 erets through the live syscall frame;
-/// riscv64 clears the frame instead and falls through (see there).
+/// riscv64 clears the frame instead and falls through (see there). For
+/// [`ExecResume::GONE`] it is the end of the process instead.
 pub(crate) fn exec_go(r: ExecResume) -> ! {
+    if r.entry == 0 {
+        task::user_exit(127);
+    }
     crate::arch::exec_resume(r.entry, r.rsp, r.argc, r.argv);
     enter(r.entry, r.rsp, r.argc, r.argv)
 }
@@ -1218,6 +1231,11 @@ fn exec_path_depth(
     if mapped.is_none() && elf::image_span(bytes).is_ok_and(|s| s.span.div_ceil(PAGE) > MAX_ELF_PAGES) {
         return None;
     }
+    // More arguments than the new image's stack takes: a script's
+    // interpreter and path came on top of what the caller was allowed.
+    if !argv_fits(arg_refs, env_refs) {
+        return None;
+    }
     // A dynamically linked image also needs its interpreter (the dynamic
     // linker: mlibc's `/lib/ld.so` for a native program, musl's for a
     // Linux one). Read it before the current image is replaced, so a
@@ -1238,6 +1256,17 @@ fn exec_path_depth(
         return None;
     }
     crate::sec::apply_exec_ctx(script_path.as_deref(), &path);
+    // From here on the process is the new program's, in the domain its
+    // exec enters and with the old image going or gone: a failure is not
+    // answered to code that is no longer the caller's, it ends the process
+    // with status 127 and a line on the console saying why the program
+    // never ran. It ends in `exec_go`, not here: what this exec and its
+    // caller hold is freed on the way back.
+    let gone = |why: &str| {
+        crate::console::status_fail(&alloc::format!("exec {path}: {why}"));
+        Some(ExecResume::GONE)
+    };
+    const NO_IMAGE: &str = "the image cannot be set up";
     // Past the point of no return: marked before the close-on-exec fds go,
     // as a parent waiting for one of them to close (the EOF that tells it
     // the child has exec'd) may run on another CPU at once, and must find
@@ -1311,12 +1340,12 @@ fn exec_path_depth(
                         );
                         v
                     } else {
-                        return None;
+                        return gone(NO_IMAGE);
                     }
                 }
             } else {
                 let Some(v) = load_user_elf(bytes, base, relocate) else {
-                    return None;
+                    return gone(NO_IMAGE);
                 };
                 v
             }
@@ -1329,7 +1358,7 @@ fn exec_path_depth(
             let at = mmap_base_va(base, off);
             match map_elf_unrelocated(aspace, ib, at) {
                 Some((ientry, runs)) => Some((at as usize, ientry, runs)),
-                None => return None,
+                None => return gone(NO_IMAGE),
             }
         }
         None => None,
@@ -1340,7 +1369,7 @@ fn exec_path_depth(
     let program_at = match &mapped {
         Some(m) => match m.at(mmap_base_va(base, off)) {
             Some(at) => at,
-            None => return None,
+            None => return gone(NO_IMAGE),
         },
         None => mmap_base_va(base, off),
     };
@@ -1357,7 +1386,7 @@ fn exec_path_depth(
                 exec_auxv(&m.head, m.size, m.lowest_at(program_at), program_entry, None),
                 program_entry,
             ),
-            None => return None,
+            None => return gone(NO_IMAGE),
         },
         None => (
             exec_auxv(bytes, bytes.len(), base, entry, interp_map.as_ref().map(|m| m.0)),
@@ -1367,14 +1396,14 @@ fn exec_path_depth(
     let Some((rsp, argv)) =
         build_argv_stack(aspace, base, off, arg_refs, env_refs, aux.entries(), virt.as_bytes())
     else {
-        return None;
+        return gone(NO_IMAGE);
     };
     let argc = arg_refs.len();
     // A zero entry is never a valid userspace image (would sret to NULL → the
     // classic riscv64 `instruction page fault stval=0 sepc=0`). Refuse rather
     // than resume a corrupt realize/expand result.
     if entry == 0 {
-        return None;
+        return gone(NO_IMAGE);
     }
     // expand_user_elf / reload of a large ELF (ripgrep) is deep enough that
     // LLVM may have clobbered tp since the sync above. replace_user and
@@ -1386,8 +1415,6 @@ fn exec_path_depth(
     drop(interp);
     task::replace_user(aspace, entry, rsp, base, span, off, argc, argv);
     task::set_current_name(path.rsplit('/').next().unwrap_or(path.as_str()).as_bytes());
-    // Past the point of no return: a failure is the exit status 127 and a
-    // line on the console, saying why the program never ran.
     if let Some(m) = &mapped {
         // A position-independent program within the mmap window, one at
         // its link addresses below the image (`MappedProgram::fits`).
@@ -1398,14 +1425,13 @@ fn exec_path_depth(
             m.relocate(aspace, program_at).err().map(|e| alloc::format!("relocation: {e}"))
         };
         if let Some(why) = why {
-            crate::console::status_fail(&alloc::format!("exec {path}: {why}"));
-            task::user_exit(127);
+            return gone(&why);
         }
     }
     if let Some((_, _, runs)) = &interp_map {
         for &(va, pages, prot) in runs {
             if !task::mmap_add(va, pages, prot, None) {
-                task::user_exit(127);
+                return gone("its dynamic linker's mappings cannot be recorded");
             }
         }
     }
