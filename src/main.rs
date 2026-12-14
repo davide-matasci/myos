@@ -698,20 +698,23 @@ fn add_virtio_net(cmd: &mut Command) {
     // Listen/accept test (boot_test): the guest announces TCP 2323 and the
     // host connects back through slirp hostfwd. Only add when the host
     // port is free so a locally-running listener does not abort QEMU at
-    // startup (same guard as guestfwd above).
+    // startup (same guard as guestfwd above). The forwards listen on the
+    // host's loopback address alone: without an address QEMU takes every
+    // interface, and the guest's services (root's ssh, with the tests' own
+    // key during a test) would be the whole network's to reach.
     if !host_listening(2323) {
-        netdev.push_str(",hostfwd=tcp::2323-:2323");
+        netdev.push_str(",hostfwd=tcp:127.0.0.1:2323-:2323");
     }
     // SSH to the dropbear the boot script starts on :2222 (docs/ssh.md;
     // the full mode's test connects to it). Same free-port guard.
     if !host_listening(2222) {
-        netdev.push_str(",hostfwd=tcp::2222-:2222");
+        netdev.push_str(",hostfwd=tcp:127.0.0.1:2222-:2222");
     }
     // The acme package's test: its ACME server on the host validates the
     // http-01 challenge against nginx in the guest on :5002
     // (packages/acme/host.sh). Same free-port guard.
     if !host_listening(5002) {
-        netdev.push_str(",hostfwd=tcp::5002-:5002");
+        netdev.push_str(",hostfwd=tcp:127.0.0.1:5002-:5002");
     }
     cmd.arg("-netdev").arg(netdev);
     cmd.arg("-device").arg("virtio-net-pci,netdev=net0");

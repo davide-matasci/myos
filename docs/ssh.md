@@ -20,8 +20,9 @@ echo 'ssh-ed25519 AAAA... you@laptop' >> /etc/dropbear/authorized_keys
 ```
 
 Then `ssh -p 2222 root@<address>` (`-t` for a pty). Under QEMU (`cargo
-run`) the launcher forwards the host's port 2222, when free, so `ssh -p
-2222 root@localhost` works. At a VPS's web console, paste the key or
+run`) the launcher forwards the host's port 2222, when free and on its
+loopback address alone, so `ssh -p 2222 root@localhost` works there and
+the guest is not the host's network's to reach. At a VPS's web console, paste the key or
 fetch it with `curl -o /etc/dropbear/authorized_keys
 https://github.com/<you>.keys` rather than typing it.
 
