@@ -39,6 +39,9 @@ umount /mnt
 
 - The target is any existing directory that is not a mount point yet.
   `/mnt` is `/tmp/mnt` bound over the image's, so `mkdir /mnt/usb` works.
+  A disk under `/mnt` is the administrator's to write and a user's to
+  read; one mounted elsewhere under `/tmp` is every user's to write, as
+  `/tmp` is (`docs/security.md`).
   A disk is mounted once.
 - At boot, init's `mount -a` mounts the boot disk's ESP at `/boot`, what
   its `/boot/fstab` lists, and the data partition at `/data`

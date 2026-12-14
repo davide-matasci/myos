@@ -82,6 +82,14 @@ of where it is stored. `get-myos`'s apps (`/data/apps`, `/tmp/apps`) and
 (`/data/home`, `/tmp/home`) carry `/home`'s rules (`home($u)`, the
 `.ssh` directory `secret($u)`); `/dev/shm` is `/tmp/.shm`, labelled `tmp`.
 
+So a rule for a path that is bound over matches nothing, and the policy
+names where the files are stored as well. `/mnt` is `/tmp/mnt` once
+`mount -a` has bound it (`docs/install.md`): a disk mounted at `/mnt/disk`
+is stored at `/tmp/mnt/disk`, and `/tmp/mnt/**` is `mnt` like `/mnt/**`,
+or the disk would be `tmp` and every user's to write. A disk mounted
+anywhere else under `/tmp` (`/tmp/usb`) is `tmp`: mount under `/mnt` what
+users should not write.
+
 ### Kernel objects
 
 | Label | What it guards |
@@ -174,7 +182,14 @@ user, such as `system`, is entered by nobody.
 - **`root`** logs in to `admin`: the whole system, but not other users'
   `secret`s, such as dropbear's keys (`secret(root)`, `docs/ssh.md`).
 - **`shell`**, a user's domain: the system, their own home and secrets,
-  `/tmp`, their terminals, the network, their own processes.
+  `/tmp`, their terminals, the network, their own processes. The disks
+  under `/mnt` (`mnt`) it only reads: the administrator writes them and
+  runs programs from them.
+- **`/tmp`** is every user's, but not all of it: the apps (`/tmp/apps`),
+  the homes (`/tmp/home`), dropbear's keys (`/tmp/dropbear`), `/mnt`'s
+  disks (`/tmp/mnt`) and the Wi-Fi firmware (`/tmp/firmware`, `sys.file`
+  as `/data/firmware` is: the radios run it, `docs/wifi.md`) have the
+  labels of what they hold (`sec_mnt` tests the last two).
 - **`untrusted`** reads the system and its user's home, nothing more.
 
 `/net` is every user's, but a conversation (`/net/tcp/N`, `/net/unix/N`:

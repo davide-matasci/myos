@@ -25,6 +25,9 @@ label /var/run/**            sys.run
 label /tmp/**                tmp
 label /tmp/apps/**           sys.pkg
 label /tmp/dropbear/**       secret(root)
+# The Wi-Fi firmware when there is no /data (wifi-firmware, docs/wifi.md):
+# the radios run it, so it is the administrator's, as /data/firmware is.
+label /tmp/firmware/**       sys.file
 label /data/apps/**          sys.pkg
 label /data/alpine/**        sys.pkg
 label /data/dropbear/**      secret(root)
@@ -36,6 +39,9 @@ label /data/home/$u/.ssh/**  secret($u)
 label /tmp/home/$u/**        home($u)
 label /tmp/home/$u/.ssh/**   secret($u)
 label /mnt/**                mnt
+# Where `mount -a` keeps /mnt (bound over the image's, which is
+# read-only): a disk mounted under /mnt is stored here.
+label /tmp/mnt/**            mnt
 label /dev/**                dev
 # The terminals. A pty's or a tty's label is its user's, dev.tty(alice):
 # the user of the session that claimed it (a login's, once it enters
@@ -99,9 +105,10 @@ domain smoke:
     tmp {all} dev {read write} dev.tty(*) {read write} dev.common {read write}
     proc {read} proc(self) {signal} kernel.mounts {write}
 # `mount -a` at boot (docs/install.md): the boot disk's ESP at /boot, what
-# its fstab (/boot/fstab) lists at /data and under /mnt (/tmp/mnt, bound over it).
+# its fstab (/boot/fstab) lists at /data and under /mnt (/tmp/mnt, which it
+# makes and binds over it, as it makes the mount points there).
 domain mount:
-    sys.file {read mount} sys.etc {read} tmp {read create mount} mnt {read mount}
+    sys.file {read mount} sys.etc {read} mnt {read create mount}
     dev {read write} dev.tty {write} dev.common {read write} proc {read}
     kernel.mounts {write}
 # The boot script (/etc/rc, docs/install.md): it only becomes root

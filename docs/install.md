@@ -144,7 +144,8 @@ init runs `mount -a` (`user/mount`) before anything else:
    appears only once the USB driver has found it.
 2. `/tmp/mnt` is bound over `/mnt`, since the root (the initramfs) is
    read-only. A disk at `/mnt/disk` shows as `/tmp/mnt/disk` in
-   `/proc/mounts`.
+   `/proc/mounts`, and is the administrator's to write, as `/mnt` is: a
+   user reads it (the `mnt` label, `docs/security.md`).
 3. Each line of `/boot/fstab` is mounted unless its partition already is:
 
 ```

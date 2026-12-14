@@ -408,6 +408,15 @@ boot_home() {
 	rm ~/.boot-home
 }
 t -t smoke,security boot_home boot_home
+# /mnt takes mount points: init's `mount -a` made /tmp/mnt and bound it over
+# the image's read-only /mnt, with the `mount` domain's rights on the `mnt`
+# label alone (etc/policy; fstab_mount's own `mount -a`, the
+# administrator's, would bind it again).
+boot_mnt() {
+	grep -q '^/tmp/mnt /mnt bind' /proc/mounts || { cat /proc/mounts; return 1; }
+	mkdir /mnt/boot-mnt && [ -d /tmp/mnt/boot-mnt ] && rmdir /mnt/boot-mnt
+}
+t -t smoke,security boot_mnt boot_mnt
 t -t fs,smoke fstab_mount fstab_mount
 
 # A terminal is a directory (docs/tty.md): `data` is the terminal, `ctl` its
@@ -1749,6 +1758,60 @@ sec_mount() {
 	! sec_as alice /bin/custom/umount /tmp 2> /dev/null || { echo "ESCALATION: alice unmounted /tmp"; return 1; }
 	return 0
 }
+# A disk under /mnt is the administrator's to write. /mnt is /tmp/mnt, which
+# init's `mount -a` binds over it, and a file has the label of where it is
+# stored: `mnt`, which a user only reads, not /tmp's `tmp`, which every
+# user writes (issue #861). The same for the Wi-Fi firmware kept in
+# /tmp/firmware (`sys.file`), a directory that is not alice's to make
+# either. The disk is the stick of usb_disk, when no test has it mounted.
+sec_mnt() {
+	grep -q '^/tmp/mnt /mnt bind' /proc/mounts || { cat /proc/mounts; return 1; }
+	fw=
+	if [ ! -d /tmp/firmware ]; then
+		! sec_as alice /bin/sbase/mkdir /tmp/firmware 2> /dev/null \
+			|| { echo "ESCALATION: alice made /tmp/firmware"; return 1; }
+		fw=1
+	fi
+	mkdir -p /mnt/sec/disk /tmp/firmware && echo disk > /mnt/sec/f && echo fw > /tmp/firmware/sec.bin || return 1
+	files="/mnt/sec/f /tmp/mnt/sec/f /tmp/firmware/sec.bin"
+	stick=
+	if [ -e /dev/$USB_DISK/data ] && ! grep -q "^/dev/$USB_DISK/data " /proc/mounts; then
+		mount /dev/$USB_DISK/data /mnt/sec/disk fat || return 1
+		stick=1
+		files="$files /mnt/sec/disk/msg"
+	fi
+	sec_mnt_checks $files
+	rc=$?
+	# The stick's files are not the test's to remove: only an empty mount
+	# point goes.
+	[ -z "$stick" ] || umount /mnt/sec/disk || return 1
+	rmdir /mnt/sec/disk && rm /mnt/sec/f /tmp/firmware/sec.bin && rmdir /mnt/sec || rc=1
+	[ -z "$fw" ] || rmdir /tmp/firmware || rc=1
+	return $rc
+}
+# alice reads each file, and neither writes it, adds a name beside it,
+# removes it, moves it away nor moves a file of hers over it; nor does she
+# move the firmware's directory away to make her own. /tmp beside them is
+# still hers to write.
+sec_mnt_checks() {
+	sec_as alice /bin/custom/sh -c 'echo mine > /tmp/sec/mine' || return 1
+	for f in "$@"; do
+		d=${f%/*}
+		was=$(cat $f)
+		[ -n "$was" ] && [ "$(sec_as alice /bin/sbase/cat $f)" = "$was" ] || { echo "alice does not read $f"; return 1; }
+		! sec_as alice /bin/custom/sh -c "echo x > $f" 2> /dev/null || { echo "ESCALATION: alice wrote $f"; return 1; }
+		! sec_as alice /bin/custom/sh -c "echo x > $d/new" 2> /dev/null || { echo "ESCALATION: alice made $d/new"; return 1; }
+		! sec_as alice /bin/sbase/rm $f 2> /dev/null || { echo "ESCALATION: alice removed $f"; return 1; }
+		! sec_as alice /bin/sbase/mv $f /tmp/sec/took 2> /dev/null || { echo "ESCALATION: alice moved $f away"; return 1; }
+		! sec_as alice /bin/sbase/mv /tmp/sec/mine $f 2> /dev/null || { echo "ESCALATION: alice replaced $f"; return 1; }
+		# (A move from another filesystem, the stick, is a copy: it stays.)
+		rm -f /tmp/sec/took
+		[ "$(cat $f)" = "$was" ] && [ ! -e $d/new ] || { echo "$f or $d changed"; return 1; }
+	done
+	! sec_as alice /bin/sbase/mv /tmp/firmware /tmp/sec/fw 2> /dev/null \
+		|| { echo "ESCALATION: alice moved /tmp/firmware away"; return 1; }
+	[ -f /tmp/firmware/sec.bin ] && [ "$(cat /tmp/sec/mine)" = mine ]
+}
 # A network conversation is its maker's: alice reads the status and data of
 # her own TCP and unix conversations, bob cannot see them at all (the bytes
 # of another user's connection are not his to read). The console keyboard
@@ -2004,6 +2067,7 @@ t -t sec sec_rename sec_rename
 t -t sec sec_append sec_append
 t -t sec sec_nologin sec_nologin
 t -t sec sec_mount sec_mount
+t -t sec sec_mnt sec_mnt
 t -t sec,netfs sec_net sec_net
 t -t sec sec_tty sec_tty
 t -t sec sec_signal sec_signal

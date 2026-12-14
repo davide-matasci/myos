@@ -220,7 +220,8 @@ allow redistribution, but myos ships no third-party binaries.
 The firmware directory is the first of `$MYOS_FIRMWARE`, `/data/firmware`
 (when the data partition is mounted, `docs/install.md`; it survives a
 reboot) and `/tmp/firmware`. The daemon reads only `/data/firmware`, else
-`/tmp/firmware`.
+`/tmp/firmware`. Both are the administrator's to write (`sys.file`,
+`docs/security.md`): a user cannot replace what the radio runs.
 
 A first fetch needs a network. Each file comes from git.kernel.org, or
 from GitLab's copy of linux-firmware when kernel.org does not answer (a
