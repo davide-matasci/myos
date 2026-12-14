@@ -49,7 +49,12 @@ and `pkgtools.c`, the download, tar and gzip code it shares with
 it. Each package's tarball is streamed from `curl` through gunzip and tar
 into `ROOT/.<name>-<version>.new/`, never stored (in `/tmp` it would take
 the kernel heap a second time). Only when the SHA-256 matches the index
-does the directory become `ROOT/<name>-<version>/`. A failure leaves the
+does the directory become `ROOT/<name>-<version>/`. What is unpacked
+before the checksum is known stays in that directory: every name is
+looked up from it, a directory at a time, without following a symlink,
+so a file cannot go through one an earlier entry made; a name with `..`
+or a symlink that leads out of the package (an absolute one, or one that
+climbs past its top) fails the install. A failure leaves the
 current version as it was. An install, `-u` or `--sync` downloads four
 packages at once, each in a worker process. A failed download or unpack
 is tried three times, except a root without room: `get-myos: not enough

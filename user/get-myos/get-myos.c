@@ -287,23 +287,21 @@ static int find_package(const char *want, package *pkg) {
 
 /* ---- unpacking into the app's directory ---------------------------------- */
 
-/* The package being unpacked: its entries go to ROOT/<app>/ (the
- * version's directory being written, ROOT/.<name>-<version>.new). */
-static const char *app;
-
 typedef struct {
-    int fd;
+    int fd, root;
     int failed;
     /* The first file that could not be written and why (errno), for the
      * message: a full disk said only "bad archive" (a T15's 64 MiB /data
      * and Python's 29 MiB). */
     int err;
     char where[PATH_MAX_GV];
-    /* The directory the last entry went into, which exists: the archive
-     * lists a directory's files together, and each of them would otherwise
-     * make every directory of its path again (a mkdir per component, each
-     * looking the whole path up). */
-    char dir[PATH_MAX_GV];
+    char root_path[PATH_MAX_GV];
+    /* The directory the last entry went into, open (-1: none yet), and its
+     * path below the root: the archive lists a directory's files together,
+     * and each of them would otherwise make and open every directory of
+     * its path again. */
+    int dir;
+    char dir_path[PATH_MAX_GV];
 } unpack;
 
 /* The first write that failed: its path and errno. */
@@ -315,75 +313,211 @@ static void unpack_failed(unpack *u, const char *path, int err) {
     u->failed = 1;
 }
 
+/* An archive path without empty or dot components. A leading slash still
+ * means the root of the app, as it did before, but `..` is never a name. */
+static int unpack_name(char *out, const char *name) {
+    for (;;) {
+        while (name[0] == '/') {
+            name++;
+        }
+        if (name[0] == '.' && name[1] == '/') {
+            name += 2;
+        } else {
+            break;
+        }
+    }
+    if (name[0] == '\0' || name[0] == '.') {
+        return EINVAL;
+    }
+    size_t n = 0;
+    while (*name != '\0') {
+        while (*name == '/') {
+            name++;
+        }
+        if (*name == '\0') {
+            break;
+        }
+        size_t part = strcspn(name, "/");
+        if (part == 1 && name[0] == '.') {
+            name += part;
+            continue;
+        }
+        if (part == 2 && name[0] == '.' && name[1] == '.') {
+            return EINVAL;
+        }
+        if (n + (n != 0) + part >= PATH_MAX_GV) {
+            return ENAMETOOLONG;
+        }
+        if (n != 0) {
+            out[n++] = '/';
+        }
+        memcpy(out + n, name, part);
+        n += part;
+        name += part;
+    }
+    out[n] = '\0';
+    return n == 0 ? EINVAL : 0;
+}
+
+/* A symlink target remains below the app when interpreted relative to the
+ * link's directory. Package aliases use this form, including leading `..`
+ * components when the stored program is in another in-tree directory. */
+static int link_stays_in_app(const char *name, const char *target) {
+    if (target[0] == '\0' || target[0] == '/') {
+        return 0;
+    }
+    size_t depth = 0;
+    for (const char *p = name; *p != '\0'; p++) {
+        depth += *p == '/';
+    }
+    while (*target != '\0') {
+        while (*target == '/') {
+            target++;
+        }
+        size_t part = strcspn(target, "/");
+        if (part == 0) {
+            break;
+        }
+        if (part == 1 && target[0] == '.') {
+            /* The same directory. */
+        } else if (part == 2 && target[0] == '.' && target[1] == '.') {
+            if (depth == 0) {
+                return 0;
+            }
+            depth--;
+        } else {
+            depth++;
+        }
+        target += part;
+    }
+    return 1;
+}
+
+/* Open the parent of `path`, making each missing directory. Every lookup is
+ * relative to a directory already opened without following symlinks. The
+ * descriptor is the unpacker's (`u->root`, or `u->dir`, which stays open
+ * for the entries that follow in the same directory): not the caller's to
+ * close. */
+static int unpack_parent(unpack *u, char *path, char **base) {
+    char *slash = strrchr(path, '/');
+    if (slash == NULL) {
+        *base = path;
+        return u->root;
+    }
+    *slash = '\0';
+    *base = slash + 1;
+    if (u->dir >= 0 && strcmp(u->dir_path, path) == 0) {
+        return u->dir;
+    }
+    char dir_path[PATH_MAX_GV];
+    strcpy(dir_path, path);
+    int fd = u->root;
+    char *part = path;
+    for (;;) {
+        char *next = strchr(part, '/');
+        if (next != NULL) {
+            *next = '\0';
+        }
+        if (mkdirat(fd, part, 0755) != 0 && errno != EEXIST) {
+            int err = errno;
+            if (fd != u->root) {
+                close(fd);
+            }
+            errno = err;
+            return -1;
+        }
+        int child = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int err = errno;
+        if (fd != u->root) {
+            close(fd);
+        }
+        if (child < 0) {
+            errno = err;
+            return -1;
+        }
+        fd = child;
+        if (next == NULL) {
+            if (u->dir >= 0) {
+                close(u->dir);
+            }
+            u->dir = fd;
+            strcpy(u->dir_path, dir_path);
+            return fd;
+        }
+        part = next + 1;
+    }
+}
+
 static int unpack_entry(tar *t, char type, const char *name, const char *link, uint64_t size) {
     unpack *u = t->ctx;
     (void)size;
-    while (name[0] == '.' && name[1] == '/') {
-        name += 2;
-    }
-    while (name[0] == '/') {
-        name++;
-    }
-    if (name[0] == '\0' || name[0] == '.' || strstr(name, "/../") != NULL || strncmp(name, "../", 3) == 0) {
+    char path[PATH_MAX_GV], where[PATH_MAX_GV];
+    int err = unpack_name(path, name);
+    if (err != 0) {
+        unpack_failed(u, name, err);
         return 0;
     }
-    char rel[PATH_MAX_GV], path[PATH_MAX_GV];
-    if (strlen(app) + 1 + strlen(name) >= sizeof rel) {
+    if (strlen(u->root_path) + 1 + strlen(path) >= sizeof where) {
         unpack_failed(u, name, ENAMETOOLONG);
         return 0;
     }
-    strcpy(rel, app);
-    strcat(rel, "/");
-    strcat(rel, name);
-    if (under_root(path, rel) != 0) {
-        unpack_failed(u, name, ENAMETOOLONG);
-        return 0;
-    }
-    size_t pl = strlen(path);
-    while (pl > 1 && path[pl - 1] == '/') {
-        path[--pl] = '\0';
-    }
-    if (type == '5') {
-        int err = mkdirs(path, 1);
-        if (err != 0) {
-            unpack_failed(u, path, err);
-            return 0;
-        }
-        copy_field(u->dir, sizeof u->dir, path, pl);
-        return 0;
-    }
-    if (type != '0' && type != '\0' && type != '7' && type != '2') {
+    strcpy(where, u->root_path);
+    strcat(where, "/");
+    strcat(where, path);
+    if (type != '0' && type != '\0' && type != '7' && type != '2' && type != '5') {
         return 0; /* the packer writes regular files and symlinks only */
     }
-    size_t dl = (size_t)(strrchr(path, '/') - path);
-    if (strlen(u->dir) != dl || strncmp(u->dir, path, dl) != 0) {
-        /* Its directory's failure is why the file cannot be written. */
-        int err = mkdirs(path, 0);
-        if (err != 0) {
-            unpack_failed(u, path, err);
-            return 0;
-        }
-        copy_field(u->dir, sizeof u->dir, path, dl);
-    }
-    /* Not written through a symlink an earlier entry left at this name. */
-    unlink(path);
+    char target[PATH_MAX_GV];
     if (type == '2') {
-        /* An alias of a program: a symlink to the file that has its data,
-         * relative to the link's directory. */
-        char target[PATH_MAX_GV];
-        copy_field(target, sizeof target, link, strlen(link));
-        if (symlink(target, path) != 0) {
-            unpack_failed(u, path, errno);
+        if (strlen(link) >= sizeof target) {
+            unpack_failed(u, where, ENAMETOOLONG);
             return 0;
+        }
+        strcpy(target, link);
+        if (!link_stays_in_app(path, target)) {
+            unpack_failed(u, where, EINVAL);
+            return 0;
+        }
+    }
+    char *base;
+    int parent = unpack_parent(u, path, &base);
+    if (parent < 0) {
+        unpack_failed(u, where, errno);
+        return 0;
+    }
+    if (type == '5') {
+        if (mkdirat(parent, base, 0755) != 0 && errno != EEXIST) {
+            err = errno;
+        } else {
+            int dir = openat(parent, base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            err = dir < 0 ? errno : 0;
+            if (dir >= 0) {
+                close(dir);
+            }
+        }
+        if (err != 0) {
+            unpack_failed(u, where, err);
         }
         return 0;
     }
-    u->fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
-    if (u->fd < 0) {
-        unpack_failed(u, path, errno);
+    /* Replace only the final name; parent symlinks were rejected above. */
+    (void)unlinkat(parent, base, 0);
+    if (type == '2') {
+        err = symlinkat(target, parent, base) == 0 ? 0 : errno;
+        if (err != 0) {
+            unpack_failed(u, where, err);
+        }
         return 0;
     }
-    copy_field(u->where, sizeof u->where, path, strlen(path));
+    u->fd = openat(parent, base, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0755);
+    err = errno;
+    if (u->fd < 0) {
+        unpack_failed(u, where, err);
+        return 0;
+    }
+    if (!u->failed) {
+        copy_field(u->where, sizeof u->where, where, strlen(where));
+    }
     return 1;
 }
 
@@ -455,18 +589,35 @@ static long long root_free_kib(void) {
 /* What fetch_unpack returns for a root without room: no use retrying. */
 #define NO_SPACE (-2)
 
+/* Say why an archive entry could not be written. */
+static int unpack_error(const unpack *u, long long size) {
+    long long free_kib = root_free_kib();
+    if (u->err == ENOSPC || (free_kib >= 0 && free_kib < 1024)) {
+        /* Not snprintf: newlib's printf core needs the 128-bit float
+         * helpers aarch64's link does not carry. */
+        char line[160], free_mib[24], size_mib[24];
+        mib_text(free_mib, free_kib < 0 ? 0 : free_kib / 1024);
+        mib_text(size_mib, (size + (1 << 20) - 1) >> 20);
+        strcpy(line, " (");
+        strcat(line, free_mib);
+        strcat(line, " MiB free; the archive alone is ");
+        strcat(line, size_mib);
+        strcat(line, " MiB, unpacked several times that)");
+        say("not enough space in ", pkg_root, line);
+        return NO_SPACE;
+    }
+    say("cannot write ", u->where, NULL);
+    say(strerror(u->err), "", NULL);
+    return -1;
+}
+
 /* Download and unpack `url` into ROOT/<dir>/ in one pass; 0 when curl,
  * the gzip and the tar all ended well, with the stream's SHA-256 in
  * hex[65]; NO_SPACE when the root ran out of room (said with how much
- * there is, `size` the archive's bytes). A full disk shows as ENOSPC,
- * or as a directory that could not be made (mkdirs says nothing, the
- * open then finds no directory): the free space under ROOT tells. */
+ * there is, `size` the archive's bytes). Entries are resolved from an
+ * O_NOFOLLOW handle for the staging directory, so they cannot escape it
+ * while this stream's checksum is still being computed. */
 static int fetch_unpack(const char *url, const char *dir, char *hex, long long size) {
-    int pid = 0;
-    int fd = download_open(url, &pid);
-    if (fd < 0) {
-        return -1;
-    }
     stream s;
     memset(&s, 0, sizeof s);
     sha256_init(&s.sha);
@@ -475,10 +626,34 @@ static int fetch_unpack(const char *url, const char *dir, char *hex, long long s
     s.t.end = unpack_end;
     s.t.ctx = &s.u;
     s.u.fd = -1;
-    app = dir;
+    s.u.root = -1;
+    s.u.dir = -1;
+    if (under_root(s.u.root_path, dir) != 0) {
+        unpack_failed(&s.u, dir, ENAMETOOLONG);
+        return unpack_error(&s.u, size);
+    }
+    int err = mkdirs(s.u.root_path, 1);
+    if (err == 0) {
+        s.u.root = open(s.u.root_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        err = s.u.root < 0 ? errno : 0;
+    }
+    if (err != 0) {
+        unpack_failed(&s.u, s.u.root_path, err);
+        return unpack_error(&s.u, size);
+    }
+    int pid = 0;
+    int fd = download_open(url, &pid);
+    if (fd < 0) {
+        close(s.u.root);
+        return -1;
+    }
     int members = gunzip_fd(fd, stream_in, stream_out, &s);
     unpack_end(&s.t);
     free(s.t.meta);
+    if (s.u.dir >= 0) {
+        close(s.u.dir);
+    }
+    close(s.u.root);
     int rc = download_close(fd, pid);
     sha256_hex(&s.sha, hex);
     if (rc != 0) {
@@ -486,24 +661,7 @@ static int fetch_unpack(const char *url, const char *dir, char *hex, long long s
         return -1;
     }
     if (s.u.failed) {
-        long long free_kib = root_free_kib();
-        if (s.u.err == ENOSPC || (free_kib >= 0 && free_kib < 1024)) {
-            /* Not snprintf: newlib's printf core needs the 128-bit float
-             * helpers aarch64's link does not carry. */
-            char line[160], free_mib[24], size_mib[24];
-            mib_text(free_mib, free_kib < 0 ? 0 : free_kib / 1024);
-            mib_text(size_mib, (size + (1 << 20) - 1) >> 20);
-            strcpy(line, " (");
-            strcat(line, free_mib);
-            strcat(line, " MiB free; the archive alone is ");
-            strcat(line, size_mib);
-            strcat(line, " MiB, unpacked several times that)");
-            say("not enough space in ", pkg_root, line);
-            return NO_SPACE;
-        }
-        say("cannot write ", s.u.where, NULL);
-        say(strerror(s.u.err), "", NULL);
-        return -1;
+        return unpack_error(&s.u, size);
     }
     if (members < 1 || s.t.failed) {
         say("bad archive: ", url, NULL);
