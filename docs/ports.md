@@ -299,7 +299,11 @@ the build job) downloads them all into `MYOS_CI_STORE`, where
 `ci-registry.sh` looks when the registry has nothing: the plan, the
 pulls and the dependents' keys go on as if the port had been pushed. Two
 jobs that each built the same missing dependency leave two files, named
-by their output hashes, and every job takes the first by name. Nothing
+by their output hashes, and every job takes the first by name. The jobs
+of a stage upload while the others of it download, and an artifact
+listed in the second it was made cannot be fetched yet, which fails the
+whole download: a port job downloads once more twenty seconds later, and
+fails there rather than go on without the store. Nothing
 outlives the run: a port the pull request changes is built again at each
 push to it, and once more by master's run after the merge, which is the
 build the registry keeps.

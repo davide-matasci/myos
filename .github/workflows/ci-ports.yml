@@ -230,8 +230,27 @@ jobs:
           path: target
 
       - name: Download what this run's earlier jobs built
+        id: store
         if: ${{ !inputs.registry_push }}
         continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ci-store-*
+          path: target/ci-store
+          merge-multiple: true
+
+      # The jobs of a stage upload while the others of it download. An
+      # artifact listed in the second it was made is not there to fetch yet
+      # ("No artifacts found for ID"), and the action then downloads none
+      # of them, newlib's included: the port's build would fail at a tool
+      # it lacks. Once more, a little later; a job that still has no store
+      # fails here, where the reason shows.
+      - name: Wait for an artifact listed before it could be fetched
+        if: ${{ !inputs.registry_push && steps.store.outcome == 'failure' }}
+        run: sleep 20
+
+      - name: Download what this run's earlier jobs built, once more
+        if: ${{ !inputs.registry_push && steps.store.outcome == 'failure' }}
         uses: actions/download-artifact@v7
         with:
           pattern: ci-store-*
@@ -343,8 +362,27 @@ jobs:
           path: target
 
       - name: Download what this run's earlier jobs built
+        id: store
         if: ${{ !inputs.registry_push }}
         continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ci-store-*
+          path: target/ci-store
+          merge-multiple: true
+
+      # The jobs of a stage upload while the others of it download. An
+      # artifact listed in the second it was made is not there to fetch yet
+      # ("No artifacts found for ID"), and the action then downloads none
+      # of them, newlib's included: the port's build would fail at a tool
+      # it lacks. Once more, a little later; a job that still has no store
+      # fails here, where the reason shows.
+      - name: Wait for an artifact listed before it could be fetched
+        if: ${{ !inputs.registry_push && steps.store.outcome == 'failure' }}
+        run: sleep 20
+
+      - name: Download what this run's earlier jobs built, once more
+        if: ${{ !inputs.registry_push && steps.store.outcome == 'failure' }}
         uses: actions/download-artifact@v7
         with:
           pattern: ci-store-*
