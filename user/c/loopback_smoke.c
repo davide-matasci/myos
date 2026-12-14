@@ -33,9 +33,19 @@
  * bytes that had gone out and the sender sent them again (dbclient's
  * "Integrity error (bad packet size)" on a duplicated packet). Prints
  * [ OK ] loopback signals.
+ *
+ * `loopback_smoke owner USER PASSWORD` (with a policy that has USER, the
+ * sec tests'): a connection's bytes are its user's alone. A child that
+ * becomes USER keeps the fd of a connection this user made, with bytes
+ * waiting in it, and reads nothing from it; they are still there for
+ * their owner. netfs checked the owner where a conversation is written,
+ * polled and closed, and not where it is read, so an fd held on a
+ * conversation whose slot the next `clone` gave to another user read that
+ * user's bytes. Prints [ OK ] loopback owner.
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -44,6 +54,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <sys/myos_extra.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -55,6 +66,7 @@
 #define NEXT_PORT 7705
 #define BURST_PORT 7706
 #define SIGNALS_PORT 7707
+#define OWNER_PORT 7708
 /* More than netd's heap held in TIME-WAIT (about 165). */
 #define BURST 200
 /* `signals`: this many writes, small and large in turn (a large one goes
@@ -596,8 +608,56 @@ static int tcp_signals(void) {
     return 0;
 }
 
+static int tcp_owner(const char *user, const char *password) {
+    struct sockaddr_in to = addr_of(htonl(INADDR_LOOPBACK), OWNER_PORT);
+    char buf[8];
+    int status = 0;
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    int s;
+    if (l < 0 || c < 0 || bind(l, (struct sockaddr *)&to, sizeof to) < 0 || listen(l, 1) < 0
+        || connect(c, (struct sockaddr *)&to, sizeof to) < 0 || (s = accept(l, NULL, NULL)) < 0) {
+        return fail("owner: connect");
+    }
+    /* The bytes are in the conversation before anybody else looks. */
+    if (write(s, "mine", 4) != 4 || recv(c, buf, sizeof buf, MSG_PEEK) != 4) {
+        return fail("owner: bytes to read");
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (myos_setuser(user, password) != 0) {
+            _exit(2);
+        }
+        fcntl(c, F_SETFL, O_NONBLOCK);
+        _exit(read(c, buf, sizeof buf) > 0 || recv(c, buf, sizeof buf, MSG_PEEK) > 0 ? 3 : 0);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        return fail("owner: child");
+    }
+    if (WEXITSTATUS(status) == 2) {
+        return fail("owner: becoming the other user");
+    }
+    if (WEXITSTATUS(status) != 0) {
+        return fail("owner: another user read the connection's bytes");
+    }
+    if (read(c, buf, sizeof buf) != 4 || memcmp(buf, "mine", 4) != 0) {
+        return fail("owner: the bytes are gone");
+    }
+    close(c);
+    close(s);
+    close(l);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     in_addr_t own;
+    if (argc == 4 && strcmp(argv[1], "owner") == 0) {
+        if (tcp_owner(argv[2], argv[3])) {
+            return 1;
+        }
+        printf("[ OK ] loopback owner\n");
+        return 0;
+    }
     if (argc == 4 && strcmp(argv[1], "exec") == 0) {
         return exec_child(atoi(argv[2]), (unsigned short)atoi(argv[3]));
     }

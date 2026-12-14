@@ -1403,12 +1403,15 @@ fn read_locked(st: &mut State, node: Node, pos: usize, out: &mut [u8]) -> i32 {
         Node::Convs => copy_at(&st.table[..st.table_len as usize], pos, out),
         Node::Slots => copy_at(&slots_text(st), pos, out),
         Node::Data(p, id) => {
+            // An fd outlives its conversation's slot, which the next
+            // `clone` may be given (`alloc_conv`): what it then reads is
+            // not its user's.
+            if !conv_ok(&st.convs, id, p) {
+                return -1;
+            }
             let Some(c) = conv_mut(&mut st.convs, id) else {
                 return -1;
             };
-            if c.proto != p {
-                return -1;
-            }
             if !c.soerr.is_empty() {
                 return -1;
             }
@@ -1444,21 +1447,21 @@ fn read_locked(st: &mut State, node: Node, pos: usize, out: &mut [u8]) -> i32 {
             n as i32
         }
         Node::Status(p, id) => {
+            if !conv_ok(&st.convs, id, p) {
+                return -1;
+            }
             let Some(c) = conv_mut(&mut st.convs, id) else {
                 return -1;
             };
-            if c.proto != p {
-                return -1;
-            }
             copy_at(&c.status[..c.status_len as usize], pos, out)
         }
         Node::Ctl(p, id) => {
+            if !conv_ok(&st.convs, id, p) {
+                return -1;
+            }
             let Some(c) = conv_mut(&mut st.convs, id) else {
                 return -1;
             };
-            if c.proto != p {
-                return -1;
-            }
             // The pending error, once (SO_ERROR); empty when none.
             if pos != 0 || c.soerr.is_empty() {
                 return 0;

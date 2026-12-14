@@ -1754,7 +1754,7 @@ sec_net_checks() {
 		sleep 1
 		i=$((i + 1))
 	done
-	sec_net_peek
+	sec_net_peek && sec_net_held
 	rc=$?
 	rm -f /tmp/sec-net
 	wait $holder
@@ -1776,6 +1776,12 @@ sec_net_peek() {
 	! sec_as bob /bin/sbase/cat $u/data 2> /dev/null || { echo "LEAK: bob read alice's $u data"; return 1; }
 	! sec_as alice /bin/sbase/cat /dev/console/kbd > /dev/null 2>&1 || { echo "LEAK: alice opened the keyboard"; return 1; }
 	return 0
+}
+# Nor through an fd that was open before: a process that becomes bob reads
+# nothing from a connection made before it did (loopback_smoke.c).
+sec_net_held() {
+	/bin/etc/loopback_smoke owner bob bob-pw > /tmp/sec-net.held 2>&1 || { cat /tmp/sec-net.held; rm -f /tmp/sec-net.held; return 1; }
+	rm -f /tmp/sec-net.held
 }
 # A terminal is its session's user's (issue #442): alice opens neither
 # this session's (root's, ttyS0) nor a getty's (system's, tty1) nor one no
