@@ -102,6 +102,7 @@ struct myos_sock {
     struct timeval taken_tv; /* listener: when that "taken" was sent */
     int family;     /* AF_INET, AF_INET6 or AF_UNIX */
     int v6only;     /* AF_INET6: IPV6_V6ONLY, no IPv4 peers */
+    int reuseport;  /* TCP: SO_REUSEPORT, for listen */
     char un_name[UN_NAME_CAP + 1]; /* AF_UNIX: bound (listener's) name */
     char un_peer[UN_NAME_CAP + 1]; /* AF_UNIX: the name connected to */
     /* UDP: */
@@ -1327,7 +1328,7 @@ int __myos_socketpair(int domain, int type, int protocol, int sv[2]) {
 
 int __myos_listen(int sockfd, int backlog) {
     struct myos_sock *s = sock_lookup(sockfd);
-    char cmd[sizeof "announce " + EP_TEXT + sizeof " v6only"];
+    char cmd[sizeof "announce " + EP_TEXT + sizeof " reuseport v6only"];
     (void)backlog; /* netd keeps a one-connection ready queue (smoltcp listener) */
     if (s == NULL) {
         errno = ENOTSOCK;
@@ -1359,14 +1360,19 @@ int __myos_listen(int sockfd, int backlog) {
         /* "announce addr!port": netd listens on that address (0.0.0.0: any
          * IPv4 one; ::, any IPv6 one and IPv4 too unless v6only) and port;
          * port 0 (a bind to it, or none) is a free one, named in netd's
-         * answer ("listening <port>"), which getsockname then reports. */
-        int n = ep_cmd(cmd, sizeof cmd - sizeof " v6only", "announce ", &s->bound);
+         * answer ("listening <port>"), which getsockname then reports.
+         * "reuseport" (SO_REUSEPORT): the port may be one other listeners
+         * of this user's have, when they asked for it too. */
+        int n = ep_cmd(cmd, sizeof cmd - sizeof " reuseport v6only", "announce ", &s->bound);
         if (n < 0) {
             errno = EINVAL;
             return -1;
         }
+        if (s->reuseport) {
+            strcat(cmd, " reuseport");
+        }
         if (s->bound.v6 && s->v6only) {
-            memcpy(cmd + n, " v6only", sizeof " v6only");
+            strcat(cmd, " v6only");
         }
     }
     if (listener_ctl(s, cmd) < 0) {
@@ -1540,6 +1546,7 @@ static int accept_from_status(struct myos_sock *ls, char *status,
     s->type = SOCK_STREAM;
     s->family = ls->family;
     s->v6only = ls->v6only;
+    s->reuseport = ls->reuseport;
     s->state = SOCK_CONNECTED;
     s->bound = ls->bound;
     if (conv_path(path, sizeof path, s->proto_path, s->conv, "data") < 0) {
@@ -1684,20 +1691,34 @@ int __myos_shutdown(int sockfd, int how) {
     return 0;
 }
 
+/* Where the socket keeps SOL_SOCKET flag `optname`, one of the three it
+ * keeps. */
+static int *sockopt_flag(struct myos_sock *s, int optname) {
+    switch (optname) {
+    case SO_REUSEADDR:
+        return &s->reuse;
+    case SO_REUSEPORT:
+        return &s->reuseport;
+    default:
+        return &s->broadcast;
+    }
+}
+
 int __myos_setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen) {
     struct myos_sock *s = sock_lookup(sockfd);
     if (s == NULL) {
         errno = ENOTSOCK;
         return -1;
     }
-    /* Kept for a UDP bind (SO_REUSEADDR) and getsockopt; the others are
-     * accepted and ignored so curl/LibreSSL keep going. */
-    if (level == SOL_SOCKET && (optname == SO_REUSEADDR || optname == SO_BROADCAST)) {
+    /* Kept for a UDP bind (SO_REUSEADDR), a TCP listen (SO_REUSEPORT) and
+     * getsockopt; the others are accepted and ignored so curl/LibreSSL
+     * keep going. */
+    if (level == SOL_SOCKET && (optname == SO_REUSEADDR || optname == SO_REUSEPORT || optname == SO_BROADCAST)) {
         if (optval == NULL || optlen < sizeof(int)) {
             errno = EINVAL;
             return -1;
         }
-        *(optname == SO_REUSEADDR ? &s->reuse : &s->broadcast) = *(const int *)optval != 0;
+        *sockopt_flag(s, optname) = *(const int *)optval != 0;
     }
     /* Taken at the bind or listen, as on Linux (where a bound socket
      * refuses it). */
@@ -1763,12 +1784,12 @@ int __myos_getsockopt(int sockfd, int level, int optname, void *optval, socklen_
         *optlen = sizeof(int);
         return 0;
     }
-    if (optname == SO_REUSEADDR || optname == SO_BROADCAST) {
+    if (optname == SO_REUSEADDR || optname == SO_REUSEPORT || optname == SO_BROADCAST) {
         if (*optlen < sizeof(int)) {
             errno = EINVAL;
             return -1;
         }
-        *(int *)optval = optname == SO_REUSEADDR ? s->reuse : s->broadcast;
+        *(int *)optval = *sockopt_flag(s, optname);
         *optlen = sizeof(int);
         return 0;
     }

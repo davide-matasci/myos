@@ -2164,6 +2164,34 @@ static int tcp_server(void) {
     close(ep);
     close(ls);
 
+    /* SO_REUSEPORT on both sockets, as Go sets it on every listener: two
+     * listeners on one port, and the second has it once the first closed
+     * (Caddy's reload: the new listener is up before the old one goes). */
+    struct sockaddr_in shared = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int first = socket(AF_INET, SOCK_STREAM, 0);
+    int second = socket(AF_INET, SOCK_STREAM, 0);
+    int set = 0;
+    len = sizeof shared;
+    check(first >= 0 && setsockopt(first, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on) == 0
+              && bind(first, (struct sockaddr *)&shared, sizeof shared) == 0 && listen(first, 8) == 0
+              && getsockname(first, (struct sockaddr *)&shared, &len) == 0 && shared.sin_port != 0,
+          "TCP SO_REUSEPORT: a listener");
+    len = sizeof set;
+    check(getsockopt(first, SOL_SOCKET, SO_REUSEPORT, &set, &len) == 0 && set == 1, "TCP getsockopt SO_REUSEPORT");
+    check(second >= 0 && setsockopt(second, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on) == 0
+              && bind(second, (struct sockaddr *)&shared, sizeof shared) == 0 && listen(second, 8) == 0,
+          "TCP SO_REUSEPORT: a second listener on the port");
+    close(first);
+    c = tcp_client(shared.sin_port);
+    p.fd = second;
+    p.revents = 0;
+    check(c >= 0 && poll(&p, 1, 10000) == 1 && (p.revents & POLLIN), "TCP SO_REUSEPORT: a connection once the first closed");
+    a = accept(second, NULL, NULL);
+    check(a >= 0 && write(c, "y", 1) == 1 && read(a, b, 1) == 1 && b[0] == 'y', "TCP SO_REUSEPORT: accepted by the second");
+    close(a);
+    close(c);
+    close(second);
+
     ls = socket(AF_INET6, SOCK_STREAM, 0);
     len = sizeof me6;
     check(ls >= 0 && bind(ls, (struct sockaddr *)&me6, sizeof me6) == 0 && listen(ls, 8) == 0
