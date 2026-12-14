@@ -327,10 +327,11 @@ key changed. What the cache does not spare: a dependency a port job
 builds itself (an arch of WebKitGTK started in the first stage over a
 port with no key yet builds that port, then finds its own in the cache),
 and master's build after the merge, which is the one the registry keeps.
-The entries count against the repository's cache quota (10 GB unless
-raised; GitHub drops the least recently used over it, and any entry a
-week after its last use), and `cleanup-pr-artifacts.yml` deletes a pull
-request's when it closes.
+`myos-src` is never kept: its key is of every file of the tree, new at
+each push. The entries count against the repository's cache quota (10 GB
+unless raised; GitHub drops the least recently used over it, and any
+entry a week after its last use), and `cleanup-pr-artifacts.yml` deletes
+a pull request's when it closes.
 
 ## What reads the descriptors
 

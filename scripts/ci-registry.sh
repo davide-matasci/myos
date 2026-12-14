@@ -444,11 +444,18 @@ cmd_take() (
 # Stage PIECE for the pull request's cache: its files of the run's store,
 # alone in CACHE_KEEP_DIR, and `key=<the entry's key>` to $GITHUB_OUTPUT
 # (stdout when unset), for the job's save step. Nothing, and no key, when
-# the store has no PIECE at its input hash (the registry had it). Whichever
-# job of the run built it: a port another job built first, as a dependency
-# the registry lacked, is kept by its own job, which found it in the store.
+# the store has no PIECE at its input hash (the registry had it), and for
+# myos-src. Whichever job of the run built it: a port another job built
+# first, as a dependency the registry lacked, is kept by its own job, which
+# found it in the store.
 cmd_keep() (
   piece="$1"
+  # Its key is of every file of the tree (myos_myos_src_version_hash): new
+  # at each push, an entry no later run would ask for.
+  if [ "$piece" = myos-src ]; then
+    echo "cache skip ${piece}: its key is new at each push"
+    return 0
+  fi
   if ! hash="$(port_hash "$piece")"; then
     echo "cache skip ${piece}: its key is undefined"
     return 0
