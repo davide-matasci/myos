@@ -194,6 +194,9 @@ pub(super) fn fork_process(src: &Process) -> Box<Process> {
 pub(super) struct TaskTable {
     tasks: [Task; MAX_TASKS],
     procs: [Option<Box<Process>>; MAX_TASKS],
+    /// Changes whenever a slot is freed for another task. Code that drops
+    /// `TASKS` while referring to a task uses this to reject a recycled slot.
+    generations: [u64; MAX_TASKS],
     /// One past the highest slot ever changed: the slots above it were
     /// never used, and the scans of every task stop there ([`Self::slots`]).
     high: usize,
@@ -204,6 +207,7 @@ impl TaskTable {
         Self {
             tasks: [EMPTY; MAX_TASKS],
             procs: [const { None }; MAX_TASKS],
+            generations: [0; MAX_TASKS],
             high: 0,
         }
     }
@@ -220,6 +224,11 @@ impl TaskTable {
 
     pub fn iter_mut(&mut self) -> core::slice::IterMut<'_, Task> {
         self.tasks.iter_mut()
+    }
+
+    /// The lifetime of the task currently occupying `slot`.
+    pub fn generation(&self, slot: usize) -> u64 {
+        self.generations[slot]
     }
 
     /// The process block of leader slot `pid` (a user process).
@@ -280,6 +289,9 @@ impl TaskTable {
     /// stack, see `claim_slot`) and without a process block.
     pub fn recycle(&mut self, slot: usize) {
         let stack_base = self.tasks[slot].stack_base;
+        self.generations[slot] = self.generations[slot]
+            .checked_add(1)
+            .expect("task slot generation overflow");
         self.tasks[slot] = EMPTY;
         self.tasks[slot].stack_base = stack_base;
         self.procs[slot] = None;

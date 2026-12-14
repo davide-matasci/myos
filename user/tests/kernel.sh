@@ -1799,6 +1799,72 @@ sec_signal() {
 	sec_as alice /bin/custom/sh -c '/bin/sbase/kill -0 $$' || return 1
 	! sec_as alice /bin/sbase/kill -0 1 2> /dev/null
 }
+# A signal authorized for one of alice's processes does not follow the
+# number to what takes the slot after it (kernel/src/task/signals.rs,
+# `SignalTarget`): alice's senders signal a process of hers while it ends,
+# bob's next takes its slot, and once the senders are gone (each kill they
+# were in the middle of done with) bob's is still there. The window is a
+# few instructions wide and needs another CPU to free and fill the slot
+# meanwhile, so a pass says little of a kernel without the check; a
+# failure says it all.
+#
+# Every process here is started as itself (`$!` its own pid: `sec_as ... &`
+# would be a subshell of root's with the program as its child, which a kill
+# of `$!` leaves running), and none outlives the test.
+sec_slot_stop() {
+	for ssr_pid in "$@"; do kill -9 $ssr_pid 2> /dev/null; done
+	for ssr_pid in "$@"; do wait $ssr_pid 2> /dev/null; done
+	return 0
+}
+sec_signal_slot_reuse() {
+	ssr_round=0
+	while [ $ssr_round -lt 8 ]; do
+		# SIGUSR1 ignored before it becomes alice's (kept across the execs):
+		# the senders' signals, allowed, are dropped and it lives on.
+		/bin/custom/sh -c "trap '' USR1; exec $SEC as alice -p alice-pw /bin/sbase/sleep 30" &
+		ssr_target=$!
+		ssr_try=0
+		until sec_as alice /bin/sbase/kill -0 $ssr_target 2> /dev/null; do
+			ssr_try=$((ssr_try + 1))
+			[ $ssr_try -lt 20 ] || { sec_slot_stop $ssr_target; echo "the target never became alice's"; return 1; }
+		done
+		ssr_senders=
+		ssr_n=0
+		while [ $ssr_n -lt 3 ]; do
+			$SEC as alice -p alice-pw /bin/custom/sh -c "while :; do kill -USR1 $ssr_target 2> /dev/null; done" &
+			ssr_senders="$ssr_senders $!"
+			ssr_n=$((ssr_n + 1))
+		done
+		kill $ssr_target
+		wait $ssr_target 2> /dev/null
+		# The lowest free slot is the next taken: the target's, once its
+		# exit is collected and unless one below it came free meanwhile.
+		# A process of bob's that took another keeps it until bob has the
+		# target's.
+		ssr_others=
+		while :; do
+			$SEC as bob -p bob-pw /bin/sbase/sleep 30 &
+			ssr_bob=$!
+			[ $ssr_bob != $ssr_target ] || break
+			ssr_others="$ssr_others $ssr_bob"
+			ssr_n=$((ssr_n + 1))
+			[ $ssr_n -lt 20 ] || {
+				sec_slot_stop $ssr_senders $ssr_others
+				echo "slot $ssr_target was not taken again:$ssr_others"
+				return 1
+			}
+		done
+		sec_slot_stop $ssr_others
+		sec_slot_stop $ssr_senders
+		if ! kill -0 $ssr_bob 2> /dev/null; then
+			wait $ssr_bob 2> /dev/null
+			echo "alice's signal for the process that was in slot $ssr_bob ended bob's there"
+			return 1
+		fi
+		sec_slot_stop $ssr_bob
+		ssr_round=$((ssr_round + 1))
+	done
+}
 # Taking the system down needs `write` on kernel.power (docs/power.md):
 # alice is refused (the program's status 1), whatever the name it runs
 # under.
@@ -1910,6 +1976,7 @@ t -t sec sec_mount sec_mount
 t -t sec,netfs sec_net sec_net
 t -t sec sec_tty sec_tty
 t -t sec sec_signal sec_signal
+t -t sec,signal sec_signal_slot_reuse sec_signal_slot_reuse
 t -t sec sec_escalate sec_escalate
 t -t sec sec_wildcard sec_wildcard
 t -t sec sec_power sec_power
