@@ -245,13 +245,19 @@ t -t mm mmap $SMOKES/mmap_smoke
 # file and relocated in place: its relocated tables, data, .bss and heap,
 # a forked child's writes its own, an exec of itself; from the image and
 # from /tmp, and a copy cut before its section headers exits 127 (its
-# relocations unreadable after the exec went through; bigimage_smoke.c).
+# relocations unreadable after the exec went through). Malformed mapped
+# segment offsets and file ranges are rejected before exec replaces the
+# image (bigimage_smoke.c).
 bigimage_run() {
 	$SMOKES/bigimage_smoke || return 1
 	cp $SMOKES/bigimage_smoke /tmp/bigimage_smoke && /tmp/bigimage_smoke \
-		&& /tmp/bigimage_smoke cut /tmp/bigimage_cut
+		&& /tmp/bigimage_smoke cut /tmp/bigimage_cut || return 1
+	cp /tmp/bigimage_smoke /tmp/bigimage_bad_offset \
+		&& /tmp/bigimage_smoke malformed-offset /tmp/bigimage_bad_offset || return 1
+	cp /tmp/bigimage_smoke /tmp/bigimage_bad_end \
+		&& /tmp/bigimage_smoke malformed-end /tmp/bigimage_bad_end
 	rc=$?
-	rm -f /tmp/bigimage_smoke /tmp/bigimage_cut
+	rm -f /tmp/bigimage_smoke /tmp/bigimage_cut /tmp/bigimage_bad_offset /tmp/bigimage_bad_end
 	return $rc
 }
 t -t mm,exec bigimage bigimage_run
