@@ -11,7 +11,10 @@ name: CI ports
 # once they are pushed, the replan job asks again for the ports over them,
 # which have a key only now and often need nothing (their dependency's
 # outputs unchanged). When the registry has everything, no port job starts
-# at all.
+# at all. A run that may not push (a pull request's) also keeps what it
+# builds in a cache only that pull request reads, so its next push builds
+# what changed since and no more (the cached jobs, docs/ports.md "Cache
+# keys").
 on:
   workflow_call:
     inputs:
@@ -29,9 +32,19 @@ env:
   # what it builds from job to job as artifacts instead: a job leaves its
   # pushes in MYOS_CI_STORE_OUT, uploads that, and the later jobs download
   # every such artifact into MYOS_CI_STORE, which scripts/ci-registry.sh
-  # asks where the registry has nothing. Never read by another run.
+  # asks where the registry has nothing. Never read by another run: what
+  # the pull request's next run takes is the cache below.
   MYOS_CI_STORE: target/ci-store
   MYOS_CI_STORE_OUT: target/ci-store-out
+  # The pull request's cache (actions/cache, scoped to the ref that saved
+  # it: a pull request's later runs read it, master's and another pull
+  # request's cannot). A job that built its piece saves it, one entry per
+  # piece under a key that names its input and output hashes
+  # (`ci-registry.sh keep`); the plan jobs list the keys into this file
+  # and ask it where the registry and the run's store have nothing, and a
+  # cached job restores each piece found into the run's store. Empty in a
+  # run that pushes to the registry, which asks for no cache and saves none.
+  MYOS_CI_CACHE_KEYS: ${{ !inputs.registry_push && 'target/ci-cache-keys' || '' }}
 
 defaults:
   run:
@@ -73,6 +86,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       ports: ${{ steps.plan.outputs.ports }}
+      cached: ${{ steps.plan.outputs.cached }}
       replan: ${{ steps.plan.outputs.replan }}
       sysroot: ${{ steps.plan.outputs.sysroot }}
       newlib: ${{ steps.plan.outputs.newlib }}
@@ -85,6 +99,41 @@ jobs:
         run: |
           chmod +x scripts/*.sh
           ./scripts/ci-ports-plan.sh
+
+  # What an earlier run of the same pull request built and kept: each
+  # piece the plan found in the pull request's cache is restored and handed
+  # on as the port jobs hand on what they build, so every later job of the
+  # run (and the build job) finds it in the run's store. On the runner, not
+  # in the container: there is nothing to run. An entry gone between the
+  # plan's list and here (evicted) fails the job, and a new run plans
+  # without it.
+  cached:
+    name: cached (${{ matrix.piece }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: plan
+    if: needs.plan.outputs.cached != '' && needs.plan.outputs.cached != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.cached) }}
+    steps:
+      - name: Restore from the pull request's cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ matrix.key }}
+          fail-on-cache-miss: true
+
+      - name: Hand it to this run's later jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-store-cached-${{ strategy.job-index }}
+          path: target/ci-store-keep
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
 
   sysroot:
     runs-on: ubuntu-latest
@@ -119,6 +168,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-sysroot-job.sh
+
+      # The piece this job was started for, from the run's store, under
+      # a key the pull request's next run finds (ci-registry.sh keep). A
+      # cache that takes none (the key is there, the service is not) is
+      # no failure: the next run builds the piece again.
+      - name: What to keep for the pull request's later runs
+        id: keep
+        if: ${{ !inputs.registry_push }}
+        run: ./scripts/ci-registry.sh keep "sysroot"
+
+      - name: Keep it in the pull request's cache
+        if: ${{ !inputs.registry_push && steps.keep.outputs.key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ steps.keep.outputs.key }}
 
       - name: Upload sysroot tarball
         if: steps.sysroot_build.outcome == 'success' && github.event_name != 'pull_request'
@@ -170,6 +236,19 @@ jobs:
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
         run: ./scripts/ci-newlib-job.sh
 
+      - name: What to keep for the pull request's later runs
+        id: keep
+        if: ${{ !inputs.registry_push }}
+        run: ./scripts/ci-registry.sh keep "newlib"
+
+      - name: Keep it in the pull request's cache
+        if: ${{ !inputs.registry_push && steps.keep.outputs.key != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ steps.keep.outputs.key }}
+
       - name: Hand what was built to this run's later jobs
         if: ${{ !inputs.registry_push }}
         uses: actions/upload-artifact@v7
@@ -189,13 +268,14 @@ jobs:
     # The port's own limit (PORT_TIMEOUT, docs/ports.md; WebKit's arches
     # take hours each).
     timeout-minutes: ${{ matrix.timeout }}
-    needs: [plan, wire-myos, sysroot, newlib]
+    needs: [plan, wire-myos, cached, sysroot, newlib]
     if: |
       always() &&
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.wire-myos.result == 'success' &&
       needs.plan.outputs.ports != '[]' &&
+      (needs.cached.result == 'success' || needs.cached.result == 'skipped') &&
       (needs.sysroot.result == 'success' || needs.sysroot.result == 'skipped') &&
       (needs.newlib.result == 'success' || needs.newlib.result == 'skipped')
     strategy:
@@ -238,11 +318,43 @@ jobs:
           path: target/ci-store
           merge-multiple: true
 
+      # In two steps, for the cache step between them: the port's key is
+      # known once what it builds against is in place, and the plan could
+      # not ask the pull request's cache for a port over one this run
+      # builds (scripts/ci-build-port.sh).
+      - name: Pull or build what ${{ matrix.port }} builds against
+        id: deps
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
+        run: ./scripts/ci-build-port.sh --deps "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+
+      - name: Restore the port from the pull request's cache
+        if: steps.deps.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ steps.deps.outputs.key }}
+
       - name: Build port (${{ matrix.port }})
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
-        run: ./scripts/ci-build-port.sh "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+        run: ./scripts/ci-build-port.sh --build "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+
+      - name: What to keep for the pull request's later runs
+        id: keep
+        if: ${{ !inputs.registry_push }}
+        run: ./scripts/ci-registry.sh keep "${{ matrix.port }}"
+
+      - name: Keep it in the pull request's cache
+        if: ${{ !inputs.registry_push && steps.keep.outputs.key != '' && steps.keep.outputs.key != steps.deps.outputs.key }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ steps.keep.outputs.key }}
 
       - name: Hand what was built to this run's later jobs
         if: ${{ !inputs.registry_push }}
@@ -264,18 +376,20 @@ jobs:
       image: ghcr.io/davide-matasci/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 5
-    needs: [plan, wire-myos, sysroot, newlib, ports]
+    needs: [plan, wire-myos, cached, sysroot, newlib, ports]
     if: |
       always() &&
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.wire-myos.result == 'success' &&
       needs.plan.outputs.replan == 'true' &&
+      (needs.cached.result == 'success' || needs.cached.result == 'skipped') &&
       (needs.ports.result == 'success' || needs.ports.result == 'skipped') &&
       (needs.sysroot.result == 'success' || needs.sysroot.result == 'skipped') &&
       (needs.newlib.result == 'success' || needs.newlib.result == 'skipped')
     outputs:
       ports_after: ${{ steps.plan.outputs.ports_after }}
+      cached_after: ${{ steps.plan.outputs.cached_after }}
     steps:
       - uses: actions/checkout@v6
       - name: Download what this run's earlier jobs built
@@ -294,6 +408,37 @@ jobs:
           chmod +x scripts/*.sh
           ./scripts/ci-ports-plan.sh after
 
+  # The same for the second stage: the pieces kept that have a key only
+  # now, the first stage's outputs known (a port over a changed one whose
+  # outputs came out as they were when the earlier run built on them).
+  cached-after:
+    name: cached-after (${{ matrix.piece }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: replan
+    if: needs.replan.outputs.cached_after != '' && needs.replan.outputs.cached_after != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.replan.outputs.cached_after) }}
+    steps:
+      - name: Restore from the pull request's cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ matrix.key }}
+          fail-on-cache-miss: true
+
+      - name: Hand it to this run's later jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-store-cached-after-${{ strategy.job-index }}
+          path: target/ci-store-keep
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
   # The ports the second stage's plan still lacks: the ones over a port the
   # first stage built whose outputs changed, and WebKitGTK's dependents
   # after its arch jobs, which a 45-minute job could not build itself.
@@ -305,12 +450,13 @@ jobs:
     # The port's own limit (PORT_TIMEOUT, docs/ports.md; WebKit's arches
     # take hours each).
     timeout-minutes: ${{ matrix.timeout }}
-    needs: [replan]
+    needs: [replan, cached-after]
     if: |
       always() &&
       !cancelled() &&
       needs.replan.result == 'success' &&
-      needs.replan.outputs.ports_after != '[]'
+      needs.replan.outputs.ports_after != '[]' &&
+      (needs.cached-after.result == 'success' || needs.cached-after.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -351,11 +497,43 @@ jobs:
           path: target/ci-store
           merge-multiple: true
 
+      # In two steps, for the cache step between them: the port's key is
+      # known once what it builds against is in place, and the plan could
+      # not ask the pull request's cache for a port over one this run
+      # builds (scripts/ci-build-port.sh).
+      - name: Pull or build what ${{ matrix.port }} builds against
+        id: deps
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
+        run: ./scripts/ci-build-port.sh --deps "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+
+      - name: Restore the port from the pull request's cache
+        if: steps.deps.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ steps.deps.outputs.key }}
+
       - name: Build port (${{ matrix.port }})
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYOS_CI_REGISTRY_PUSH: ${{ inputs.registry_push }}
-        run: ./scripts/ci-build-port.sh "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+        run: ./scripts/ci-build-port.sh --build "${{ matrix.port }}" "${{ matrix.script }}" "${{ matrix.needs_sysroot }}" "${{ matrix.deps }}"
+
+      - name: What to keep for the pull request's later runs
+        id: keep
+        if: ${{ !inputs.registry_push }}
+        run: ./scripts/ci-registry.sh keep "${{ matrix.port }}"
+
+      - name: Keep it in the pull request's cache
+        if: ${{ !inputs.registry_push && steps.keep.outputs.key != '' && steps.keep.outputs.key != steps.deps.outputs.key }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: target/ci-store-keep
+          key: ${{ steps.keep.outputs.key }}
 
       - name: Hand what was built to this run's later jobs
         if: ${{ !inputs.registry_push }}

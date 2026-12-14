@@ -2,7 +2,13 @@
 # CI helper for the ports job (not boot): pull a port's dependencies (and
 # build the ones the registry does not have), the optional sysroot, build
 # the port, push it to GHCR.
-# Args: PORT SCRIPT [NEEDS_SYSROOT] [DEPS]
+# Args: [--deps|--build] PORT SCRIPT [NEEDS_SYSROOT] [DEPS]
+# The job runs it in two steps, the dependencies (--deps) then the port
+# (--build), with a cache step between them: in a run that may not push,
+# --deps ends by asking the pull request's cache for the port (its key is
+# known now), the job's next step restores the entry found, and --build
+# takes it from there (ci-registry.sh cache-find, take; docs/ports.md
+# "Cache keys"). With neither, both, with no cache asked.
 # PORT names the registry package (a port's name, or `<name>:<arch>` for an
 # arch of a port built an arch at a time: the script builds that arch,
 # MYOS_<NAME>_ARCHES); DEPS is the space-separated PORT_DEPS of its
@@ -12,6 +18,11 @@
 set -euo pipefail
 chmod +x scripts/*.sh ports/*/*.sh toolchain/*/*.sh 2>/dev/null || true
 
+PHASE=all
+case "${1:-}" in
+  --deps) PHASE=deps; shift ;;
+  --build) PHASE=build; shift ;;
+esac
 PORT="${1:?port name}"
 SCRIPT="${2:?build script}"
 NEEDS_SYSROOT="${3:-0}"
@@ -20,7 +31,13 @@ if closure="$(./scripts/ports.sh --deps "${PORT%%:*}" 2>/dev/null)"; then
   DEPS="$closure"
 fi
 
-./scripts/ci-registry.sh pull newlib || true
+if [ "$PHASE" = build ]; then
+  # The --deps step before this one left newlib and the dependencies in
+  # place.
+  DEPS=""
+else
+  ./scripts/ci-registry.sh pull newlib || true
+fi
 # Each dependency in build order, so that it is keyed on the registry's
 # outputs of the ones before it, as every other job keys it.
 for dep in $DEPS; do
@@ -41,6 +58,11 @@ for dep in $DEPS; do
     fi
   fi
 done
+if [ "$PHASE" = deps ]; then
+  ./scripts/ci-registry.sh cache-find "$PORT" || true
+  exit 0
+fi
+./scripts/ci-registry.sh take || true
 ./scripts/ci-registry.sh pull "$PORT" || true
 if [ "$NEEDS_SYSROOT" = "1" ]; then
   if ls -d target/myos-sysroot-*.tar.zst > /dev/null 2>&1; then

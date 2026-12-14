@@ -18,6 +18,10 @@
 #   ./scripts/ci-registry.sh exists PORT    exit 0 when the registry has PORT at its hash
 #   ./scripts/ci-registry.sh plan PORT...   the ports the registry lacks, in order, each with `missing` or `undefined` (the CI plan)
 #   ./scripts/ci-registry.sh outputs PORT   PORT's output hash (recorded from its files when current)
+#   ./scripts/ci-registry.sh cache-list     the keys of the pull request's cache (to MYOS_CI_CACHE_KEYS)
+#   ./scripts/ci-registry.sh cache-find PIECE  the key of PIECE in the pull request's cache, for a job's restore step
+#   ./scripts/ci-registry.sh take           what that step restored, into the run's store
+#   ./scripts/ci-registry.sh keep PIECE     stage PIECE from the run's store for the pull request's cache
 # PORT is a port with a descriptor and a build script (`scripts/ports.sh
 # --list`: its stamp and PORT_OUTPUTS are cached, keyed by its
 # myos_<name>_version_hash), or one of the pieces cached the same way:
@@ -38,6 +42,10 @@
 #                             takes none: the job hands the directory to
 #                             the run's later jobs, in whose MYOS_CI_STORE
 #                             it lands (workflow artifacts, ci-ports.yml)
+#   MYOS_CI_CACHE_KEYS        a file of the keys of the pull request's
+#                             cache (`cache-list` writes it, relative to
+#                             the checkout): what the plan asks where the
+#                             registry and the run's store have nothing
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -62,7 +70,7 @@ ORAS_OUTPUTS_ANNOTATION="org.myos.ci.outputs"
 ALL_PORTS="$(myos_port_build_order all | tr '\n' ' ')linux-compat kernels"
 
 usage() {
-  echo "usage: $0 pull|push|current|exists|outputs PORT | plan PORT... | login" >&2
+  echo "usage: $0 pull|push|current|exists|outputs|cache-find|keep PORT | plan PORT... | login | cache-list | take" >&2
   echo "  PORT: $ALL_PORTS all" >&2
   exit 2
 }
@@ -302,6 +310,176 @@ store_push() (
   fi
   rm -f "$list"
   echo "registry push ${port} ${hash} (to the run's store)"
+)
+
+# The pull request's cache: the run's store ends with its run, so a job
+# of a run that may not push also saves the piece it was started for with
+# actions/cache (ci-ports.yml), which only the later runs of the same pull
+# request can read (a cache is scoped to the ref that saved it; master's
+# runs save none and ask for none). An entry is the piece's files of the
+# store, alone in CACHE_KEEP_DIR, and its key says all the plan needs with
+# no download: `ci-store-v1-<piece>-<input hash>`, then for a piece with an
+# output hash `.` and its record, the words joined by `_` and their `=` a
+# `-` (`<hash>_compile-<hash>`). The `v1` is the layout's: an entry is
+# found again only under the same path, so a change to either is a new
+# prefix.
+CACHE_PREFIX="ci-store-v1-"
+CACHE_KEEP_DIR="target/ci-store-keep"
+
+cache_key_base() {
+  printf '%s%s-%s' "$CACHE_PREFIX" "$(lower "$1" | tr : -)" "$2"
+}
+
+# The cache's key of PIECE at input hash HASH among the listed ones
+# (MYOS_CI_CACHE_KEYS, sorted: of two builds of one piece, every plan takes
+# the first by name, as the store does); 1 when there is none.
+cache_find() (
+  list="$(store_dir "${MYOS_CI_CACHE_KEYS:-}")" || return 1
+  [ -f "$list" ] || return 1
+  base="$(cache_key_base "$1" "$2")"
+  while IFS= read -r key; do
+    if has_outputs_key "$1"; then
+      case "$key" in "$base".?*) ;; *) continue ;; esac
+    else
+      [ "$key" = "$base" ] || continue
+    fi
+    printf '%s' "$key"
+    return 0
+  done <"$list"
+  return 1
+)
+
+# The output hash record in KEY, the cache's key of PIECE at HASH.
+cache_key_outputs() (
+  base="$(cache_key_base "$1" "$2")"
+  printf '%s' "${3#"$base".}" | tr '_-' ' ='
+)
+
+# The keys the earlier runs of this pull request (of this ref) saved, sorted,
+# into MYOS_CI_CACHE_KEYS. GitHub's list of the ref's caches: it needs a
+# token that reads Actions (`actions: read`); without an answer the file is
+# empty, and the run builds what the registry lacks as if nothing was kept.
+cmd_cache_list() (
+  list="$(store_dir "${MYOS_CI_CACHE_KEYS:-}")" || {
+    echo "error: cache-list: MYOS_CI_CACHE_KEYS is not set" >&2
+    return 2
+  }
+  mkdir -p "$(dirname "$list")"
+  : >"$list"
+  token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  if [ -z "$token" ] || [ -z "${GITHUB_REF:-}" ]; then
+    echo "cache list: no token or no ref; nothing asked"
+    return 0
+  fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/myos-ci-cache.XXXXXX")"
+  page=1
+  while :; do
+    if ! curl -fsS --retry 3 -G \
+      -H "Authorization: Bearer ${token}" \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      --data-urlencode "ref=${GITHUB_REF}" \
+      --data-urlencode "key=${CACHE_PREFIX}" \
+      -d per_page=100 -d "page=${page}" \
+      "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:-davide-matasci/myos}/actions/caches" >"$tmp"; then
+      echo "cache list: the request failed; nothing of the cache is used"
+      : >"$list"
+      break
+    fi
+    # The keys of this page; an empty page ends the list.
+    keys="$(python3 -c 'import json, sys
+for c in json.load(open(sys.argv[1])).get("actions_caches", []):
+    if c.get("key", "").startswith(sys.argv[2]): print(c["key"])' "$tmp" "$CACHE_PREFIX")" || keys=""
+    [ -n "$keys" ] || break
+    printf '%s\n' "$keys" >>"$list"
+    page=$((page + 1))
+  done
+  rm -f "$tmp"
+  LC_ALL=C sort -u -o "$list" "$list"
+  echo "cache list: $(wc -l <"$list" | tr -d ' ') pieces kept for ${GITHUB_REF}"
+)
+
+# A port job's own question, its dependencies in place (ci-build-port.sh):
+# the plan asks the cache for every piece with a key, and a port over one
+# this run builds has a key only inside its job. `key=<the entry's key>` to
+# $GITHUB_OUTPUT (stdout when unset) when the cache has PIECE at its input
+# hash and the run's store has not: the job's next step restores the entry
+# (into CACHE_KEEP_DIR) and `take` moves it to the store.
+cmd_cache_find() (
+  piece="$1"
+  [ -n "${MYOS_CI_CACHE_KEYS:-}" ] || return 0
+  if ! hash="$(port_hash "$piece")"; then
+    echo "cache miss ${piece}: its key is undefined"
+    return 0
+  fi
+  if store_find "$piece" "$hash" >/dev/null; then
+    echo "cache not asked for ${piece}: in the run's store ${hash}"
+    return 0
+  fi
+  cmd_cache_list
+  if ! key="$(cache_find "$piece" "$hash")"; then
+    echo "cache miss ${piece} ${hash}"
+    return 0
+  fi
+  printf 'key=%s\n' "$key" >>"${GITHUB_OUTPUT:-/dev/stdout}"
+  echo "cache hit ${piece} ${hash}"
+)
+
+# The entry a job's restore step left in CACHE_KEEP_DIR, into the run's
+# store: where the job's pull finds it and its upload hands it on, as if
+# built here.
+cmd_take() (
+  dir="$ROOT/$CACHE_KEEP_DIR"
+  out="$(store_dir "${MYOS_CI_STORE_OUT:-}")" || return 0
+  [ -d "$dir" ] || return 0
+  mkdir -p "$out"
+  for f in "$dir"/*.outputs "$dir"/*.tar.zst; do
+    [ -f "$f" ] || continue
+    mv -f "$f" "$out/"
+    echo "cache take ${f##*/}"
+  done
+  rm -rf "$dir"
+)
+
+# Stage PIECE for the pull request's cache: its files of the run's store,
+# alone in CACHE_KEEP_DIR, and `key=<the entry's key>` to $GITHUB_OUTPUT
+# (stdout when unset), for the job's save step. Nothing, and no key, when
+# the store has no PIECE at its input hash (the registry had it). Whichever
+# job of the run built it: a port another job built first, as a dependency
+# the registry lacked, is kept by its own job, which found it in the store.
+cmd_keep() (
+  piece="$1"
+  if ! hash="$(port_hash "$piece")"; then
+    echo "cache skip ${piece}: its key is undefined"
+    return 0
+  fi
+  if ! file="$(store_find "$piece" "$hash")"; then
+    echo "cache skip ${piece}: not in the run's store ${hash}"
+    return 0
+  fi
+  key="$(cache_key_base "$piece" "$hash")"
+  if has_outputs_key "$piece"; then
+    if ! outputs="$(store_outputs "$file")"; then
+      echo "cache skip ${piece}: no output hash beside ${file##*/}"
+      return 0
+    fi
+    # What the key's encoding gives back as it was (cache_key_outputs).
+    case "$outputs" in
+      ''|*[!0-9a-z=\ ]*)
+        echo "cache skip ${piece}: an output hash record the key cannot carry"
+        return 0 ;;
+    esac
+    key="$key.$(printf '%s' "$outputs" | tr ' =' '_-')"
+  fi
+  dir="$ROOT/$CACHE_KEEP_DIR"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  for f in "$file" "${file%.tar.zst}.outputs"; do
+    [ -f "$f" ] || continue
+    ln "$f" "$dir/" 2>/dev/null || cp "$f" "$dir/"
+  done
+  printf 'key=%s\n' "$key" >>"${GITHUB_OUTPUT:-/dev/stdout}"
+  echo "cache keep ${piece} ${hash}"
 )
 
 ensure_oras() {
@@ -684,9 +862,14 @@ cmd_push() (
 # under, and `undefined` for one whose dependency the registry lacks: it has
 # no key until that dependency is pushed, and may be a hit then, the
 # dependency's outputs unchanged (the plan's second stage asks again,
-# scripts/ci-ports-plan.sh).
+# scripts/ci-ports-plan.sh). A piece neither has, but an earlier run of the
+# same pull request kept (MYOS_CI_CACHE_KEYS), is no miss: its line is
+# `<piece> cached <key>`, the cache entry a job of the run restores into
+# the run's store before any port job starts (ci-ports.yml), and its output
+# hash, which the key carries, serves the ports after it like the others.
 cmd_plan() (
   misses=""
+  cached=""
   undefined=" "
   # One answer per piece and key for the whole plan (myos_piece_output_record).
   MYOS_DEP_HASH_MISSES="$(mktemp -d)"
@@ -715,6 +898,13 @@ cmd_plan() (
         if has_outputs_key "$piece" && outputs="$(store_outputs "$file")"; then
           cache_outputs "$piece" "$hash" "$outputs"
         fi
+      elif key="$(cache_find "$piece" "$hash")"; then
+        echo "registry has ${piece} ${hash} (in the pull request's cache)" >&2
+        if has_outputs_key "$piece"; then
+          cache_outputs "$piece" "$hash" "$(cache_key_outputs "$piece" "$hash" "$key")"
+        fi
+        cached="$cached$piece cached $key
+"
       else
         echo "registry lacks ${piece} ${hash}" >&2
         misses="$misses $port"
@@ -728,6 +918,7 @@ cmd_plan() (
       *) echo "$port missing" ;;
     esac
   done
+  printf '%s' "$cached"
 )
 
 # PORT's output hash per piece (`<piece> <hash>`): recorded from its files
@@ -786,6 +977,20 @@ case "$CMD" in
   outputs)
     [ -n "$PORT" ] || usage
     cmd_outputs "$PORT"
+    ;;
+  cache-list)
+    cmd_cache_list
+    ;;
+  cache-find)
+    [ -n "$PORT" ] || usage
+    cmd_cache_find "$PORT"
+    ;;
+  take)
+    cmd_take
+    ;;
+  keep)
+    [ -n "$PORT" ] || usage
+    cmd_keep "$PORT"
     ;;
   pull|push)
     [ -n "$PORT" ] || usage

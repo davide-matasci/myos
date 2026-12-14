@@ -42,6 +42,8 @@ permissions:
   contents: read
   pull-requests: read
   packages: read
+  # To list the caches a pull request's earlier runs saved (ci-ports.yml).
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -53,7 +55,9 @@ defaults:
 jobs:
   # Pull-request code may read existing registry caches but never receives a
   # token that can change them. Protected events publish through the separate
-  # ports-publish job below.
+  # ports-publish job below. What such a run builds it keeps in a cache of
+  # its own ref (actions/cache), which the token only has to list
+  # (`actions: read`).
   ports:
     if: >-
       (github.event_name == 'pull_request' &&
@@ -64,6 +68,7 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
+      actions: read
     uses: ./.github/workflows/ci-ports.yml
     with:
       registry_push: false

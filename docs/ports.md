@@ -299,10 +299,38 @@ the build job) downloads them all into `MYOS_CI_STORE`, where
 `ci-registry.sh` looks when the registry has nothing: the plan, the
 pulls and the dependents' keys go on as if the port had been pushed. Two
 jobs that each built the same missing dependency leave two files, named
-by their output hashes, and every job takes the first by name. Nothing
-outlives the run: a port the pull request changes is built again at each
-push to it, and once more by master's run after the merge, which is the
-build the registry keeps.
+by their output hashes, and every job takes the first by name. The store
+ends with its run.
+
+**What a pull request built, its next push finds in a cache of its own**:
+a job that built its piece (or found it in the store, built by another
+as a dependency) saves it with `actions/cache`, one entry per piece
+(`ci-registry.sh keep`). A cache belongs to the ref that saved it, so
+only the later runs of the same pull request read it: not master's,
+which builds what it publishes and asks for no cache, and not another
+pull request's. The entry's key is the record: `ci-store-v1-<piece>-<input
+hash>`, then the output hashes for a piece that has them, so the plan
+needs GitHub's list of the ref's caches and no download
+(`ci-registry.sh cache-list`, with `actions: read`). It asks that list
+where the registry and the run's store have nothing: a piece found there
+is no miss and gets no port job; a `cached` job restores its entry into
+the run's store (one job a piece: an entry is restored by a step, under a
+key the workflow must name), and every later job finds it there as if an
+earlier job had built it. The second stage asks again for the ports that
+have a key only then (`cached-after`), and a port job asks for its own
+port between its dependencies and its build (`ci-build-port.sh --deps`,
+`--build`): a port over one the run rebuilds, whose outputs came out as
+before, is restored, not built. So a push that leaves a port's key as it
+was (a doc or a test fixed on top of a toolchain change) builds nothing
+again, and one that changes a port builds it and what is over it whose
+key changed. What the cache does not spare: a dependency a port job
+builds itself (an arch of WebKitGTK started in the first stage over a
+port with no key yet builds that port, then finds its own in the cache),
+and master's build after the merge, which is the one the registry keeps.
+The entries count against the repository's cache quota (10 GB unless
+raised; GitHub drops the least recently used over it, and any entry a
+week after its last use), and `cleanup-pr-artifacts.yml` deletes a pull
+request's when it closes.
 
 ## What reads the descriptors
 

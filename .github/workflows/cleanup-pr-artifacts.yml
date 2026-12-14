@@ -47,6 +47,33 @@ jobs:
               }
             }
 
+  # The ports the pull request's runs built and kept for its next push
+  # (ci-ports.yml, docs/ports.md "Cache keys"): caches of its ref, which
+  # nothing else can read, and which count against the repository's cache
+  # quota until they expire, a week after their last use. A fork's token
+  # could not delete them.
+  caches:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete the ports the pull request kept
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: |
+          # A page at a time, the first again after each delete.
+          while :; do
+            ids="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" \
+              -f ref="$REF" -f key=ci-store- -F per_page=100 --jq '.actions_caches[].id')"
+            [ -n "$ids" ] || break
+            for id in $ids; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" > /dev/null
+              echo "deleted cache $id"
+            done
+          done
+
   # The pull request's own release (`ci:prerelease`, docs/packages.md,
   # "Publishing"): gone with the pull request or the label. A fork's
   # pull request has none, and its token could not delete one.

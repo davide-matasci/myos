@@ -186,8 +186,9 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   A pull request's jobs read those registry caches and push nothing to
   them (nor the CI image): only a push to master, the daily run and a
   dispatch of master do. What a pull request's run builds goes from job to
-  job as artifacts (`docs/ports.md`, "Cache keys") and is built again at
-  its next push.
+  job as artifacts and is kept in a cache only that pull request reads
+  (`actions/cache`; `docs/ports.md`, "Cache keys"): its next push builds
+  what changed since, and master builds it once more after the merge.
 - Pull requests boot **what the change needs**: the `plan` job
   (`scripts/ci-select.py`, `docs/testing.md` "In CI") selects the tests by
   tag from the changed paths (a port's directory its tests and its
