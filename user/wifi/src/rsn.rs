@@ -118,7 +118,15 @@ impl Rsn {
         if let Ok(Step::Installed(m)) = self.supplicant.input(pdu) {
             if let Some(k) = self.supplicant.keys() {
                 let (idx, key, rsc) = k.gtk;
-                self.groups[usize::from(idx)] = Some((key, rsc));
+                // The key this end already has, sent again (a message 3 or
+                // a group message 1 the access point repeats, or somebody
+                // replays): its receive counter stays where the frames
+                // have brought it. Set back to the message's, every
+                // broadcast frame since would be taken a second time.
+                match &mut self.groups[usize::from(idx)] {
+                    Some((old, last)) if *old == key => *last = (*last).max(rsc),
+                    slot => *slot = Some((key, rsc)),
+                }
             }
             send_eapol(radio, bssid, &m, Some(self));
         }
