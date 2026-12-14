@@ -163,6 +163,15 @@ pub fn fd_writable(fd: usize) -> bool {
     }
 }
 
+/// Whether file `fd` takes its writes at the end alone (see
+/// [`OpenFile::append_only`]).
+pub fn fd_append_only(fd: usize) -> bool {
+    match with_process_mut(|t| t.fds.get(fd).copied()) {
+        Some(FdEntry::File(id)) => open_file_append_only(id),
+        _ => false,
+    }
+}
+
 /// Make `fd` append-only (see [`OpenFile::append_only`]).
 pub fn fd_set_append_only(fd: usize) {
     let Some(FdEntry::File(id)) = with_process_mut(|t| t.fds.get(fd).copied()) else {

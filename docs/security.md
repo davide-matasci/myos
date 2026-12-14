@@ -123,7 +123,8 @@ is a deliberate grant, not checked again. A call on an fd's own file
 (`futimens`, `fdopendir`, `fstat`'s bits) checks the rights its opener's
 namespace had there; `ftruncate` needs an fd opened for writing. An fd a
 process could only `append` to takes every write at the end (`pwrite`'s
-offset is ignored on `O_APPEND`, as on Linux). To keep an fd from the
+offset is ignored on `O_APPEND`, as on Linux) and gives no shared
+writable mapping of the file, only a private one. To keep an fd from the
 programs it execs, a program marks it close-on-exec; libc's `opendir` and
 Rust's `std` do.
 

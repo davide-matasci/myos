@@ -36,6 +36,7 @@
 #include <string.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -607,6 +608,16 @@ static int append_only(const char *f) {
     check(pwrite(fd, "P", 1, 0) == 1, "pwrite on the append-only fd");
     check(ftruncate(fd, 0) < 0, "no ftruncate of an append-only fd");
     check(lseek(fd, 0, SEEK_SET) == 0 && write(fd, "W", 1) == 1, "write after lseek 0");
+    close(fd);
+    /* Nor is the file written through a mapping, which would be its
+     * pages themselves, the first one included. */
+    fd = open(f, O_RDWR | O_APPEND);
+    check(fd >= 0, "open O_RDWR|O_APPEND with the read and append rights");
+    void *map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(map == MAP_FAILED, "no shared writable mapping of an append-only fd");
+    if (map != MAP_FAILED) {
+        munmap(map, 4096);
+    }
     close(fd);
     check(open(f, O_WRONLY) < 0, "no open for writing");
     check(open(f, O_RDONLY | O_TRUNC) < 0, "no open with O_TRUNC");
