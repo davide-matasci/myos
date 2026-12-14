@@ -403,7 +403,20 @@ pub fn wait_for_interrupt_proof() {
     }
 }
 
-extern "x86-interrupt" fn breakpoint(_frame: InterruptStackFrame) {}
+extern "x86-interrupt" fn breakpoint(frame: InterruptStackFrame) {
+    validate_interrupt_return(&frame);
+}
+
+/// Validate the user part of an IDT frame before the handler's generated
+/// `iretq`. Kernel frames contain a kernel stack pointer and are unchanged.
+fn validate_interrupt_return(frame: &InterruptStackFrame) {
+    if frame.code_segment.0 & 3 == 3 {
+        super::user::validate_user_return(
+            frame.instruction_pointer.as_u64() as usize,
+            frame.stack_pointer.as_u64() as usize,
+        );
+    }
+}
 
 /// First LAPIC vector handed to devices (PCI MSI and MSI-X, I/O APIC
 /// pins, the IOMMU's own interrupt).
@@ -450,10 +463,11 @@ pub fn vectors() -> (u32, u32) {
 macro_rules! device_stubs {
     ($($n:literal)*) => {
         const DEVICE_STUBS: [extern "x86-interrupt" fn(InterruptStackFrame); DEVICE_VECTORS as usize] = [$({
-            extern "x86-interrupt" fn stub(_frame: InterruptStackFrame) {
+            extern "x86-interrupt" fn stub(frame: InterruptStackFrame) {
                 let vector = u32::from(DEVICE_VECTOR_BASE) + $n;
                 crate::irq::dispatch(vector);
                 crate::irqchip::root().complete(vector);
+                validate_interrupt_return(&frame);
             }
             stub
         }),*];
@@ -547,7 +561,9 @@ pub fn pci_msi_release(bus: u8, slot: u8, func: u8, vector: u8) -> bool {
     on
 }
 
-extern "x86-interrupt" fn spurious(_frame: InterruptStackFrame) {}
+extern "x86-interrupt" fn spurious(frame: InterruptStackFrame) {
+    validate_interrupt_return(&frame);
+}
 
 fn read_cr2() -> u64 {
     let cr2: u64;
@@ -776,6 +792,7 @@ extern "C" fn x86_user_trap(vector: u64, code: u64, block: *mut u64) {
             resched_interrupt();
         }
         on_user_interrupt(&mut regs);
+        super::user::validate_user_return(regs.pc(), regs.sp());
         return;
     }
     let (rip, rsp) = (regs.pc() as u64, regs.sp() as u64);
@@ -785,6 +802,7 @@ extern "C" fn x86_user_trap(vector: u64, code: u64, block: *mut u64) {
             let cr2 = read_cr2();
             let pf = PageFaultErrorCode::from_bits_truncate(code);
             if crate::user::fault_in(cr2 as usize, pf_access(pf)) {
+                super::user::validate_user_return(regs.pc(), regs.sp());
                 return;
             }
             let si = segv_code(cr2 as usize, pf.contains(PageFaultErrorCode::PROTECTION_VIOLATION));
@@ -814,6 +832,7 @@ extern "C" fn x86_user_trap(vector: u64, code: u64, block: *mut u64) {
             }
         }
     }
+    super::user::validate_user_return(regs.pc(), regs.sp());
 }
 
 /// The `si_code` of an FP exception from its unmasked status bits (x87 and
@@ -990,10 +1009,11 @@ fn flush_tlb_local() {
     }
 }
 
-extern "x86-interrupt" fn ipi_tlb(_frame: InterruptStackFrame) {
+extern "x86-interrupt" fn ipi_tlb(frame: InterruptStackFrame) {
     flush_tlb_local();
     crate::smp::tlb_ipi_ack();
     lapic_w(EOI, 0);
+    validate_interrupt_return(&frame);
 }
 
 /// The reschedule IPI: from the kernel here, from ring 3 through
