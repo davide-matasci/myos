@@ -20,15 +20,20 @@
  *         changes the child's dispositions and not its parent's, over
  *         thousands of forks.
  *
- * `sigexec_smoke script-args SCRIPT` is another matter, an exec that is
- * refused: SCRIPT (a `#!` script that exits 0) run with as many arguments
- * as exec takes has two too many once its interpreter and its path are in
- * front of them. The kernel says no while the caller still has its image,
- * so the child that called execv is there to see it return and exits with
- * a status nothing else gives (EXEC_RETURNED). An exec that went through
+ * `sigexec_smoke script-args SCRIPT` is another matter, what an exec takes
+ * and an exec that is refused. Its limit is on the bytes of the arguments
+ * and the environment together, their NULs included, and on nothing else:
+ * thousands of short arguments and a long one that fill it to the byte
+ * are taken by a program, which this one execs itself as to look at what
+ * came through (`sigexec_smoke exec-args ...`: every argument, and the
+ * same number of bytes; their pointers reach below the part of the stack
+ * an exec maps beforehand). SCRIPT (a `#!` script that exits 0) run with
+ * the same arguments has too many once its interpreter is in front of
+ * them. The kernel says no while the caller still has its image, so the
+ * child that called execv is there to see it return and exits with a
+ * status nothing else gives (EXEC_RETURNED). An exec that went through
  * would exit 0, and one that failed after the caller's image was gone 127
- * or by a signal. The same arguments to a program, which adds none, are
- * taken: the count alone is not what is refused.
+ * or by a signal.
  *
  * Prints [ OK ] sigexec, or [ FAIL ] sigexec: <case>: <what happened>.
  */
@@ -239,23 +244,57 @@ static void child_sigaction_stays_in_child(void) {
     }
 }
 
-/* What exec takes at most, argv[0] included (the kernel's MAX_ARGC). */
-#define EXEC_MAX_ARGC 1024
+/* What exec takes at most: the bytes of the arguments and the environment
+ * together, NULs included (the kernel's MAX_EXEC_STRINGS, ARG_MAX). */
+#define EXEC_MAX_BYTES (128 * 1024)
+/* The short arguments of a full exec: with a pointer each, more than the
+ * 256 KiB at the top of the stack that an exec maps beforehand. */
+#define EXEC_SHORT_ARGS 20000
+/* The argument that has this program look at the ones after it. */
+#define EXEC_ARGS_MODE "exec-args"
 /* The status of a child whose execv returned. */
 #define EXEC_RETURNED 42
 
-/* Fork a child that execs `path` with EXEC_MAX_ARGC arguments, and give
- * its wait status: EXEC_RETURNED when execv came back to it. */
-static int exec_full(const char *path, int *st) {
-    static char *args[EXEC_MAX_ARGC + 1];
-    static char one[] = "a";
-    pid_t pid;
-    int i;
-    args[0] = (char *)path;
-    for (i = 1; i < EXEC_MAX_ARGC; i++) {
-        args[i] = one;
+extern char **environ;
+
+/* The bytes of the environment as an exec counts them. */
+static size_t env_bytes(void) {
+    size_t n = 0;
+    char **e;
+    for (e = environ; e != NULL && *e != NULL; e++) {
+        n += strlen(*e) + 1;
     }
-    args[EXEC_MAX_ARGC] = NULL;
+    return n;
+}
+
+/* Fork a child that execs `path` with as many bytes of arguments as exec
+ * takes with this environment (after `mode`, when not NULL: EXEC_SHORT_ARGS
+ * of one letter and a long one for the rest), and give its wait status:
+ * EXEC_RETURNED when execv came back to it. */
+static int exec_full(const char *path, const char *mode, int *st) {
+    static char *args[EXEC_SHORT_ARGS + 4];
+    static char one[] = "a";
+    static char rest[EXEC_MAX_BYTES];
+    size_t used = env_bytes() + strlen(path) + 1;
+    pid_t pid;
+    int n = 0;
+    int i;
+    args[n++] = (char *)path;
+    if (mode != NULL) {
+        args[n++] = (char *)mode;
+        used += strlen(mode) + 1;
+    }
+    for (i = 0; i < EXEC_SHORT_ARGS; i++) {
+        args[n++] = one;
+        used += sizeof one;
+    }
+    if (used >= EXEC_MAX_BYTES) {
+        return -1;
+    }
+    memset(rest, 'b', EXEC_MAX_BYTES - used - 1);
+    rest[EXEC_MAX_BYTES - used - 1] = '\0';
+    args[n++] = rest;
+    args[n] = NULL;
     fflush(stdout);
     pid = fork();
     if (pid < 0) {
@@ -268,13 +307,36 @@ static int exec_full(const char *path, int *st) {
     return waitpid(pid, st, 0) == pid ? 0 : -1;
 }
 
-static int script_args(const char *script) {
+/* What exec_full's child becomes with EXEC_ARGS_MODE: 0 when every
+ * argument came through, as many bytes as an exec takes. */
+static int exec_args(int argc, char **argv) {
+    size_t bytes = env_bytes();
+    int i;
+    if (argc != EXEC_SHORT_ARGS + 3 || argv[argc] != NULL) {
+        printf("[ FAIL ] sigexec: exec-args: %d arguments of %d\n", argc, EXEC_SHORT_ARGS + 3);
+        return 1;
+    }
+    for (i = 0; i < argc; i++) {
+        bytes += strlen(argv[i]) + 1;
+        if (i >= 2 && i < argc - 1 && strcmp(argv[i], "a") != 0) {
+            printf("[ FAIL ] sigexec: exec-args: argument %d is not the one passed\n", i);
+            return 1;
+        }
+    }
+    if (bytes != EXEC_MAX_BYTES || strspn(argv[argc - 1], "b") != strlen(argv[argc - 1])) {
+        printf("[ FAIL ] sigexec: exec-args: %lu bytes of %d\n", (unsigned long)bytes, EXEC_MAX_BYTES);
+        return 1;
+    }
+    return 0;
+}
+
+static int script_args(const char *self, const char *script) {
     int st = 0;
-    if (exec_full("/bin/sbase/true", &st) != 0) {
+    if (exec_full(self, EXEC_ARGS_MODE, &st) != 0) {
         fail("script-args", "fork or wait failed", 0);
     } else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
         fail("script-args", "a program was not run with the arguments exec takes", st);
-    } else if (exec_full(script, &st) != 0) {
+    } else if (exec_full(script, NULL, &st) != 0) {
         fail("script-args", "fork or wait failed", 0);
     } else if (!WIFEXITED(st) || WEXITSTATUS(st) != EXEC_RETURNED) {
         fail("script-args", "the exec of the script did not return to its caller", st);
@@ -289,7 +351,10 @@ static int script_args(const char *script) {
 int main(int argc, char **argv) {
     struct sigaction sa, old;
     if (argc == 3 && strcmp(argv[1], "script-args") == 0) {
-        return script_args(argv[2]);
+        return script_args(argv[0], argv[2]);
+    }
+    if (argc > 1 && strcmp(argv[1], EXEC_ARGS_MODE) == 0) {
+        return exec_args(argc, argv);
     }
     memset(&sa, 0, sizeof sa);
     sigemptyset(&sa.sa_mask);

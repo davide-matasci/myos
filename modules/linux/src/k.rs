@@ -50,8 +50,6 @@ pub mod user {
     use super::*;
 
     pub const PAGE: usize = myos_abi::MYOS_PAGE;
-    pub const MAX_ARGC: usize = myos_abi::MYOS_MAX_ARGC;
-    pub const MAX_ENVC: usize = myos_abi::MYOS_MAX_ENVC;
     pub const MAX_EXEC_STRINGS: usize = myos_abi::MYOS_MAX_EXEC_STRINGS;
 
     /// The saved user registers of the syscall being handled (the kernel's

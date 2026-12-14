@@ -552,14 +552,14 @@ pub struct ModuleConsoleOps {
 // ---- ABI 13: personalities (the Linux layer is a module) --------------------
 
 /// Task slots (pids / tids are slot indexes), the user page size and the
-/// native exec limits, for modules that keep per-task state or build execs.
+/// native exec limit (the bytes of the arguments and the environment
+/// together, NULs included, whatever their number), for modules that keep
+/// per-task state or build execs.
 pub const MYOS_MAX_TASKS: usize = 512;
 /// Fds per process (`toolchain/newlib/libgloss/myos/myos_syscalls.h`'s
 /// `MYOS_MAX_FDS` says the same).
 pub const MYOS_MAX_FDS: usize = 256;
 pub const MYOS_PAGE: usize = 4096;
-pub const MYOS_MAX_ARGC: usize = 1024;
-pub const MYOS_MAX_ENVC: usize = 1024;
 pub const MYOS_MAX_EXEC_STRINGS: usize = 128 * 1024;
 /// Linux's `PATH_MAX`: a path is at most `MYOS_PATH_MAX - 1` bytes (with
 /// its NUL, `MYOS_PATH_MAX`), counted on the whole absolute path it comes

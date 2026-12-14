@@ -61,22 +61,26 @@ const MAX_RELOAD_PAGES: usize = 40;
 const USER_EXEC_RELOAD_PAGES: usize = 36;
 /// Longest path a syscall takes or resolves (`fs::vfs::PATH_MAX`).
 const MAX_PATH: usize = fs::vfs::PATH_MAX;
-/// exec argument and environment limits: at most this many strings each, and
-/// this many bytes for all of them together (NULs included), which also bounds
-/// what the new image's stack gives up to them.
-pub(crate) const MAX_ARGC: usize = 1024;
-pub(crate) const MAX_ENVC: usize = 1024;
+/// exec's limit on the arguments and the environment: this many bytes for
+/// all their strings together, NULs included (`ARG_MAX`, what
+/// `sysconf(_SC_ARG_MAX)` answers and `xargs` fills a command line to).
+/// Their number has no limit of its own: a string is one byte at least, its
+/// NUL, so there are never more strings than bytes.
 pub(crate) const MAX_EXEC_STRINGS: usize = 128 * 1024;
+/// The most of the new image's stack the arguments and the environment take
+/// (`build_argv_stack`): the strings, a pointer for each (every string
+/// empty: [`MAX_EXEC_STRINGS`] of them), the program's path, and a page for
+/// argc, the NULLs, the auxv and the gaps.
+const EXEC_STACK_MAX: usize = MAX_EXEC_STRINGS * (1 + core::mem::size_of::<usize>()) + MAX_PATH + PAGE;
 /// The pages at the top of the main thread's stack an exec maps: room for
-/// the arguments and the environment (`MAX_EXEC_STRINGS` and their
-/// pointers), which are written before the address space is the current
-/// one. The pages below get their frames on first touch (`fault_in`), down
-/// to `USER_STACK_PAGES`.
+/// the arguments and the environment of all but an exec of very many
+/// strings, which are written before the address space is the current one
+/// (`build_argv_stack` maps what more it needs). The pages below get their
+/// frames on first touch (`fault_in`), down to `USER_STACK_PAGES`.
 pub(crate) const STACK_MAPPED_PAGES: usize = 64;
-const _: () = assert!(
-    STACK_MAPPED_PAGES <= USER_STACK_PAGES
-        && MAX_EXEC_STRINGS + (MAX_ARGC + MAX_ENVC + 64) * 8 + PAGE <= STACK_MAPPED_PAGES * PAGE
-);
+// The largest arguments leave the program three quarters of its stack, as
+// Linux's limit does.
+const _: () = assert!(STACK_MAPPED_PAGES <= USER_STACK_PAGES && EXEC_STACK_MAX <= USER_STACK_PAGES * PAGE / 4);
 /// How far below `stack_off` plus the stack's size its mapped top starts.
 pub(crate) const STACK_UNMAPPED_PAGES: usize = USER_STACK_PAGES - STACK_MAPPED_PAGES;
 const SYSERR: usize = usize::MAX;

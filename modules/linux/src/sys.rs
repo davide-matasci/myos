@@ -91,9 +91,10 @@ fn user_cstr(ptr: usize, max: usize) -> Result<Vec<u8>, usize> {
     }
 }
 
-/// A NULL-terminated array of strings (`argv` / `envp`), at most `max_n`,
-/// each within the native exec limit on all strings together.
-fn user_str_array(ptr: usize, max_n: usize) -> Result<Vec<Vec<u8>>, usize> {
+/// A NULL-terminated array of strings (`argv` / `envp`). Each string comes
+/// out of `budget` with its NUL: what is left of the native exec limit on
+/// all the strings together, which bounds their number too (`E2BIG`).
+fn user_str_array(ptr: usize, budget: &mut usize) -> Result<Vec<Vec<u8>>, usize> {
     let mut out = Vec::new();
     if ptr == 0 {
         return Ok(out);
@@ -103,10 +104,8 @@ fn user_str_array(ptr: usize, max_n: usize) -> Result<Vec<Vec<u8>>, usize> {
         if p == 0 {
             return Ok(out);
         }
-        if out.len() == max_n {
-            return Err(E2BIG);
-        }
-        let s = user_cstr(p, user::MAX_EXEC_STRINGS).map_err(|e| if e == ENAMETOOLONG { E2BIG } else { e })?;
+        let s = user_cstr(p, *budget).map_err(|e| if e == ENAMETOOLONG { E2BIG } else { e })?;
+        *budget = budget.checked_sub(s.len() + 1).ok_or(E2BIG)?;
         out.push(s);
     }
 }
@@ -1872,16 +1871,14 @@ pub fn fork(regs: &SyscallRegs) -> R {
 pub fn execve(path: usize, argv: usize, envp: usize) -> R {
     const ENOEXEC: usize = 8;
     let p = path_at(AT_FDCWD, path)?;
-    let args = user_str_array(argv, user::MAX_ARGC)?;
-    let env = user_str_array(envp, user::MAX_ENVC)?;
+    // The native exec limit on the strings' total size (NULs included).
+    let mut budget = user::MAX_EXEC_STRINGS;
+    let args = user_str_array(argv, &mut budget)?;
+    let env = user_str_array(envp, &mut budget)?;
     let real = real_path(&p)?;
     // A `#!` script is the kernel's: it checks `exec` on the script and its
     // domain rule, then runs the interpreter on it with the line's one
     // optional argument, as Linux does (the new image keeps the personality).
-    // The native exec limit on the strings' total size (NULs included).
-    if args.iter().chain(&env).map(|s| s.len() + 1).sum::<usize>() > user::MAX_EXEC_STRINGS {
-        return Err(E2BIG);
-    }
     let arg_refs: Vec<&[u8]> = args.iter().map(|s| s.as_slice()).collect();
     let env_refs: Vec<&[u8]> = env.iter().map(|s| s.as_slice()).collect();
     // A file that is there but did not run is not an executable.

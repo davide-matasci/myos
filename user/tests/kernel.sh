@@ -40,8 +40,10 @@ exec_script() {
 }
 t -t exec,smoke exec_script exec_script
 
-# A script run with as many arguments as exec takes has two too many once
-# its interpreter and its path are in front of them. The exec is refused
+# What an exec takes is bytes, the arguments' and the environment's with
+# their NULs, whatever their number (issue #813): 20000 short arguments and
+# a long one that fill the limit reach a program whole. A script run with
+# them has too many once its interpreter is in front. The exec is refused
 # while the caller still has its image: it used to fail after the
 # interpreter's was in, and return there. The caller is a program that
 # calls execv itself and says that it returned (sigexec_smoke.c): a shell

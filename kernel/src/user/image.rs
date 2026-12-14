@@ -478,13 +478,41 @@ impl AuxV {
     }
 }
 
-/// Whether [`build_argv_stack`] takes these arguments and this environment
-/// (their number and their bytes). `exec` asks while its caller still has
-/// an image to be told no in: a script's interpreter and path are added to
-/// what the caller gave, after that was checked.
+/// Whether [`build_argv_stack`] takes these arguments and this environment:
+/// their bytes, NULs included, whatever their number (`MAX_EXEC_STRINGS`).
+/// `exec` asks while its caller still has an image to be told no in: a
+/// script's interpreter and path are added to what the caller gave, after
+/// that was checked.
 pub(super) fn argv_fits(args: &[&[u8]], env: &[&[u8]]) -> bool {
     let total: usize = args.iter().chain(env).map(|s| s.len() + 1).sum();
-    args.len() <= MAX_ARGC && env.len() <= MAX_ENVC && total <= MAX_EXEC_STRINGS
+    total <= MAX_EXEC_STRINGS
+}
+
+/// Give the stack's pages from the one `low` is in up to the top an exec
+/// maps (`STACK_MAPPED_PAGES` below `stack_top`) their frames, zeroed: what
+/// thousands of arguments, with a pointer each, take beyond that top.
+/// Nothing pages them in for [`build_argv_stack`], which writes through an
+/// address space that may not be the current one yet. False when memory
+/// runs out.
+fn map_stack_from(aspace: u64, stack_top: usize, low: usize) -> bool {
+    let mapped = stack_top - STACK_MAPPED_PAGES * PAGE;
+    let mut fresh = false;
+    let mut va = low & !(PAGE - 1);
+    while va < mapped {
+        if virt_to_phys(aspace, va as u64).is_none() {
+            let Some(frame) = mm::try_alloc_frame_user(4) else {
+                return false;
+            };
+            map_user_stack_page(aspace, va as u64, frame);
+            fresh = true;
+        }
+        va += PAGE;
+    }
+    // riscv64 may keep a missing translation.
+    if fresh {
+        flush_user_tlb();
+    }
+    true
 }
 
 /// SysV-style user stack at process entry (`rsp % 16 == 0`):
@@ -512,13 +540,23 @@ pub(super) fn build_argv_stack(
     let stack_top = (user_base + stack_off + (USER_STACK_PAGES * PAGE) as u64) as usize;
     let stack_bot = (user_base + stack_off) as usize;
     // Leave bytes below stack_top: argv strings must not end at stack_top (unmapped).
-    let mut sp = stack_top.checked_sub(64)?.checked_sub(total)?.checked_sub(execfn.len() + 1)?;
-    if sp < stack_bot {
+    let strings = stack_top.checked_sub(64)?.checked_sub(total)?.checked_sub(execfn.len() + 1)?;
+    // argc + argv + NULL + envp + NULL + auxv pairs + AT_NULL (type,val).
+    let words = 1 + args.len() + 1 + env.len() + 1 + 2 * (aux.len() + usize::from(!execfn.is_empty())) + 2;
+    // Gap so the argv pointer table cannot overlap the copied strings (x86 std
+    // `_start` reads argv[] immediately; a tight layout can alias string bytes).
+    //
+    // Linux/SysV AMD64: %rsp ≡ 0 (mod 16) at _start. crt0/`call` then yields
+    // callee %rsp ≡ 8. fe50282 forced ≡8 with an extra `sp -= 8`, which inverted
+    // every frame (oksh pipe #GP) and required a matching dummy `push` in the
+    // Rust PAL; keep ≡0 here and leave PAL without that pad.
+    let argc_sp = strings.checked_sub(16)?.checked_sub(words * core::mem::size_of::<usize>())? & !15;
+    if argc_sp < stack_bot || !map_stack_from(aspace, stack_top, argc_sp) {
         return None;
     }
-    // Each string with its NUL, one after the other from `sp` up; returns
-    // where each landed.
-    let mut at = sp;
+    // Each string with its NUL, one after the other from `strings` up;
+    // returns where each landed.
+    let mut at = strings;
     let mut put_strings = |list: &[&[u8]]| -> Option<Vec<usize>> {
         let mut ptrs = Vec::with_capacity(list.len());
         for item in list {
@@ -534,28 +572,7 @@ pub(super) fn build_argv_stack(
     let env_ptrs = put_strings(env)?;
     let execfn_ptr = if execfn.is_empty() { None } else { Some(put_strings(&[execfn])?[0]) };
     let aux_execfn = execfn_ptr.map(|p| (AT_EXECFN, p));
-    // Gap so the argv pointer table cannot overlap the copied strings (x86 std
-    // `_start` reads argv[] immediately; a tight layout can alias string bytes).
-    sp = sp.checked_sub(16)?;
-    if sp < stack_bot {
-        return None;
-    }
-    // argc + argv + NULL + envp + NULL + auxv pairs + AT_NULL (type,val).
-    let words = 1 + args.len() + 1 + env.len() + 1 + 2 * (aux.len() + aux_execfn.iter().len()) + 2;
-    sp = sp.checked_sub(words * core::mem::size_of::<usize>())?;
-    // Linux/SysV AMD64: %rsp ≡ 0 (mod 16) at _start. crt0/`call` then yields
-    // callee %rsp ≡ 8. fe50282 forced ≡8 with an extra `sp -= 8`, which inverted
-    // every frame (oksh pipe #GP) and required a matching dummy `push` in the
-    // Rust PAL; keep ≡0 here and leave PAL without that pad.
-    let pad = sp & 15;
-    if pad != 0 {
-        sp = sp.checked_sub(pad)?;
-    }
-    debug_assert_eq!(sp & 15, 0);
-    if sp < stack_bot {
-        return None;
-    }
-    let argc_sp = sp;
+    let mut sp = argc_sp;
     if !write_user_usize(aspace, sp, args.len()) {
         return None;
     }

@@ -635,11 +635,8 @@ long myos_listdirat(int dirfd, const char *path, char *buf, size_t cap, int flag
 
 /* ---- exec ---------------------------------------------------------------- */
 
-/* Kernel exec limits (kernel/src/user/mod.rs MAX_ARGC, MAX_ENVC,
- * MAX_EXEC_STRINGS): the counts, and the bytes of all strings with their
- * NULs. */
-#define MYOS_MAX_ARGC 1024
-#define MYOS_MAX_ENVC 1024
+/* The kernel's exec limit (kernel/src/user/mod.rs MAX_EXEC_STRINGS, ARG_MAX):
+ * the bytes of all strings with their NULs, whatever their number. */
 #define MYOS_MAX_EXEC_STRINGS (128 * 1024)
 
 /* The native exec block: argc, (pointer, length) per argument, envc, the
@@ -658,7 +655,7 @@ static unsigned long *exec_pack(char *const argv[], char *const envp[]) {
     for (; envp != NULL && envp[envc] != NULL; envc++) {
         bytes += strlen(envp[envc]) + 1;
     }
-    if (argc > MYOS_MAX_ARGC || envc > MYOS_MAX_ENVC || bytes > MYOS_MAX_EXEC_STRINGS) {
+    if (bytes > MYOS_MAX_EXEC_STRINGS) {
         errno = E2BIG;
         return NULL;
     }

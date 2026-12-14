@@ -1231,8 +1231,8 @@ fn exec_path_depth(
     if mapped.is_none() && elf::image_span(bytes).is_ok_and(|s| s.span.div_ceil(PAGE) > MAX_ELF_PAGES) {
         return None;
     }
-    // More arguments than the new image's stack takes: a script's
-    // interpreter and path came on top of what the caller was allowed.
+    // More bytes of arguments than an exec takes: a script's interpreter
+    // and path came on top of what the caller was allowed.
     if !argv_fits(arg_refs, env_refs) {
         return None;
     }
@@ -1454,7 +1454,8 @@ fn exec_path_depth(
 }
 
 /// Copy the native exec argument block `[argc, (ptr,len)…, envc, (ptr,len)…]`
-/// in from the caller (see [`MAX_ARGC`], [`MAX_ENVC`], [`MAX_EXEC_STRINGS`]).
+/// in from the caller: strings of [`MAX_EXEC_STRINGS`] bytes together at
+/// most, which bounds their number too (each takes a byte at least).
 pub(super) fn copy_user_exec_pack(args_ptr: usize) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>), ()> {
     if args_ptr == 0 {
         return Ok((Vec::new(), Vec::new()));
@@ -1463,13 +1464,13 @@ pub(super) fn copy_user_exec_pack(args_ptr: usize) -> Result<(Vec<Vec<u8>>, Vec<
     let word = core::mem::size_of::<usize>();
     let mut off = args_ptr;
     let mut budget = MAX_EXEC_STRINGS;
-    let mut list = |max: usize, off: &mut usize| -> Result<Vec<Vec<u8>>, ()> {
+    let mut list = |off: &mut usize| -> Result<Vec<Vec<u8>>, ()> {
         if !user_range_ok(*off, word) {
             return Err(());
         }
         let count = read_user_usize(aspace, *off).ok_or(())?;
         *off += word;
-        if count > max || !user_range_ok(*off, count * 2 * word) {
+        if count > budget || !user_range_ok(*off, count * 2 * word) {
             return Err(());
         }
         let mut out = Vec::with_capacity(count);
@@ -1490,8 +1491,8 @@ pub(super) fn copy_user_exec_pack(args_ptr: usize) -> Result<(Vec<Vec<u8>>, Vec<
         }
         Ok(out)
     };
-    let args = list(MAX_ARGC, &mut off)?;
-    let env = list(MAX_ENVC, &mut off)?;
+    let args = list(&mut off)?;
+    let env = list(&mut off)?;
     Ok((args, env))
 }
 

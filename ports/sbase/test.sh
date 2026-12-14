@@ -111,15 +111,19 @@ sbase_printf() {
 }
 t sbase_printf sbase_printf
 # xargs fills a command line to what an exec takes: sysconf(_SC_ARG_MAX),
-# the kernel's limit (libgloss; with no answer xargs has no room for one
-# argument). 1000 numbers are one echo (an exec takes 1024 arguments,
-# whatever their size: issue #813); -n and -P run several at once
-# (ports/libressl/build.sh compiles with them on myos).
+# the kernel's limit on the bytes (libgloss; with no answer xargs has no
+# room for one argument), whatever the number of arguments (an exec took
+# 1024 at most: issue #813). 2000 numbers are one echo, and 3000 words of
+# more bytes than one takes all come out of two, the first one full; -n and
+# -P run several at once (ports/libressl/build.sh compiles with them on
+# myos).
 sbase_xargs() {
-	one=$(seq 1000 | xargs echo | wc -l)
+	one=$(seq 2000 | xargs echo | wc -l)
+	pad=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+	full=$(seq 3000 | sed "s/^/$pad/" | xargs echo | wc -w)
 	many=$(seq 8 | xargs -n 2 -P 4 echo | wc -l)
 	nul=$(printf 'a b\0c\0' | xargs -0 -n 1 echo | wc -l)
-	echo "xargs: $one $many $nul lines"
-	[ "$one" -eq 1 ] && [ "$many" -eq 4 ] && [ "$nul" -eq 2 ]
+	echo "xargs: $one $many $nul lines, $full words"
+	[ "$one" -eq 1 ] && [ "$full" -eq 3000 ] && [ "$many" -eq 4 ] && [ "$nul" -eq 2 ]
 }
 t -t smoke sbase_xargs sbase_xargs

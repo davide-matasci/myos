@@ -510,8 +510,9 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
     `utimensat`, `futimens` and `utimes` work there and fail with `EROFS`
     elsewhere.
 - **The native limits apply:**
-  - exec: up to 1024 arguments and 1024 environment strings, at most
-    128 KiB together.
+  - exec: at most 128 KiB of arguments and environment strings together,
+    counting each string's NUL (`ARG_MAX`, what `sysconf(_SC_ARG_MAX)`
+    answers), whatever their number.
   - A dynamically linked PIE program (most of Alpine's) is mapped from its
     file like a shared object, so only the mmap window bounds its size.
   - Any other program is read whole: a file of at most 16 MiB from a
@@ -528,7 +529,8 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   - A 256 MiB `brk` heap.
   - An 8 MiB stack for the main thread (as Linux's default limit; a
     thread's is what `pthread_create` was asked for). Its top 256 KiB is
-    mapped at exec, the rest a page at a time as it is touched.
+    mapped at exec (more for thousands of arguments, which take a pointer
+    each there), the rest a page at a time as it is touched.
   - 256 fds per process, 2048 open file descriptions in the system, 512
     tasks in total, 64 pipes (and 24 named FIFOs) of 64 KiB each.
   - `/tmp` files of at most 128 MiB each (a write or truncate past that
