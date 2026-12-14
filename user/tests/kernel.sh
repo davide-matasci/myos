@@ -103,6 +103,11 @@ path_max() {
 			esac
 		done
 	done
+	# Twice, for $OLDPWD: the shell exports it, and the tests run in this
+	# shell, so one cd would leave the 4000 bytes of $d in the environment
+	# of every program a later test runs (sbase's xargs then fills a
+	# command line past what an exec takes: issue #885).
+	cd /
 	cd /
 	rm -r /tmp/pathmax || { echo "rm -r failed"; ok=0; }
 	[ $ok = 1 ]

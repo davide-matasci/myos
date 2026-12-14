@@ -114,9 +114,10 @@ t sbase_printf sbase_printf
 # the kernel's limit on the bytes (libgloss; with no answer xargs has no
 # room for one argument), whatever the number of arguments (an exec took
 # 1024 at most: issue #813). 2000 numbers are one echo, and 3000 words of
-# more bytes than one takes all come out of two, the first one full; -n and
-# -P run several at once (ports/libressl/build.sh compiles with them on
-# myos).
+# more bytes than one takes all come out of two, the first one full (xargs
+# leaves the environment 4096 bytes of the limit, whatever its size: issue
+# #885); -n and -P run several at once (ports/libressl/build.sh compiles
+# with them on myos).
 sbase_xargs() {
 	one=$(seq 2000 | xargs echo | wc -l)
 	pad=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
