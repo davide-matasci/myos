@@ -1,7 +1,7 @@
 //! The daemon's socket: `/net/unix` (`docs/sockets-unix.md`), a listener
 //! named [`NAME`] and the connections of `wifi` commands to it.
 
-use myos_user::{close, open_flags, poll, read, write_fd, PollFd, O_RDWR, POLLIN};
+use myos_user::{close, open, open_flags, poll, read, write_fd, PollFd, O_RDWR, POLLIN};
 
 pub const NAME: &[u8] = b"wifid";
 
@@ -44,6 +44,15 @@ fn number(text: &[u8]) -> Option<u32> {
     core::str::from_utf8(t).ok()?.parse().ok()
 }
 
+/// The daemon's uid, from its kernel security context.
+pub fn current_uid() -> Option<u32> {
+    let fd = open(b"/proc/self/ctx")?;
+    let mut buf = [0u8; 128];
+    let n = read(fd, &mut buf);
+    close(fd);
+    buf.get(..n)?.split(|&c| c == b' ').next().and_then(number)
+}
+
 impl Conv {
     /// Conversation `n`'s files.
     pub fn open(n: u32) -> Option<Conv> {
@@ -81,6 +90,16 @@ impl Conv {
         let k = read(fd, &mut buf);
         close(fd);
         buf.get(..k).and_then(number).and_then(Conv::open)
+    }
+
+    /// The uid that owns the other endpoint, authenticated by netfs.
+    pub fn peer_uid(&self) -> Option<u32> {
+        let mut p = [0u8; 48];
+        let fd = open(path(&mut p, self.n, b"peer"))?;
+        let mut buf = [0u8; 16];
+        let n = read(fd, &mut buf);
+        close(fd);
+        buf.get(..n).and_then(number)
     }
 
     /// Read into `buf`, waiting up to `timeout_ms` for the first byte; 0 at

@@ -31,6 +31,13 @@ on the hardware yet.
 | `wifi capture BSSID [SECONDS]` | print a WPA2 4-way handshake heard for BSSID |
 | `wifi crack CAPTURE WORDLIST [rules]` | try each passphrase in WORDLIST (with `rules`, common manglings too) against a captured handshake |
 
+`list`, `status` and `stats` only report the daemon's state, so any user
+with network rights may use them. `scan`, `connect`, `disconnect`,
+`monitor`, `inject` and `capture` operate the shared radio and are accepted
+only from the user that started the daemon; `/net/unix` supplies the
+authenticated peer uid for every connection. `crack` is offline and does
+not contact the daemon.
+
 - `daemon` takes the first radio it finds: an Intel one in `/dev/pci` (when
   no `NIC` is named), else a MediaTek one in `/dev/usb`, else a Broadcom
   one in `/dev/sdio`, else the simulated one on `NIC` (default
