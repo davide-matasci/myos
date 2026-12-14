@@ -710,20 +710,22 @@ gid_t Sysdeps<GetEgid>::operator()() {
 	return 0;
 }
 
-int Sysdeps<SetUid>::operator()(uid_t) {
-	return 0;
+// The set-id calls change nothing (libmyos, pwdgrp.c): they succeed for
+// the id the process has and are EPERM for any other.
+int Sysdeps<SetUid>::operator()(uid_t uid) {
+	return err(__myos_setuid(uid));
 }
 
-int Sysdeps<SetEuid>::operator()(uid_t) {
-	return 0;
+int Sysdeps<SetEuid>::operator()(uid_t euid) {
+	return err(__myos_setuid(euid));
 }
 
-int Sysdeps<SetGid>::operator()(gid_t) {
-	return 0;
+int Sysdeps<SetGid>::operator()(gid_t gid) {
+	return err(__myos_setgid(gid));
 }
 
-int Sysdeps<SetEgid>::operator()(gid_t) {
-	return 0;
+int Sysdeps<SetEgid>::operator()(gid_t egid) {
+	return err(__myos_setgid(egid));
 }
 
 int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *ret) {
@@ -731,8 +733,8 @@ int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *ret) {
 	return 0;
 }
 
-int Sysdeps<SetGroups>::operator()(size_t, const gid_t *) {
-	return 0;
+int Sysdeps<SetGroups>::operator()(size_t size, const gid_t *list) {
+	return err(__myos_setgroups(size, list));
 }
 
 int Sysdeps<GetLoginR>::operator()(char *name, size_t name_len) {

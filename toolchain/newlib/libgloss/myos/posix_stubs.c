@@ -23,6 +23,10 @@
 
 /* libmyos (proc.c): /proc/meminfo's three sizes, in KiB. */
 int __myos_meminfo(uint64_t *total, uint64_t *free, uint64_t *available);
+/* libmyos (pwdgrp.c): the set-id calls. */
+int __myos_setuid(uid_t uid);
+int __myos_setgid(gid_t gid);
+int __myos_setgroups(size_t n, const gid_t *list);
 
 static int myos_nosys(void) {
     errno = ENOSYS;
@@ -204,30 +208,31 @@ gid_t getgid(void) {
     return 0;
 }
 
+/* The set-id calls change nothing (libmyos, pwdgrp.c): they succeed for
+ * the id the process has and are EPERM for any other. There are no saved
+ * ids, so the effective ones are set as the real ones are. */
 int setuid(uid_t u) {
-    (void)u;
-    return 0;
+    return __myos_setuid(u);
 }
 
 int seteuid(uid_t u) {
-    (void)u;
-    return 0;
+    return __myos_setuid(u);
 }
 
 int setgid(gid_t g) {
-    (void)g;
-    return 0;
+    return __myos_setgid(g);
 }
 
 int setegid(gid_t g) {
-    (void)g;
-    return 0;
+    return __myos_setgid(g);
 }
 
 int setgroups(int n, const gid_t *l) {
-    (void)n;
-    (void)l;
-    return 0;
+    if (n < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return __myos_setgroups((size_t)n, l);
 }
 
 gid_t getegid(void) {

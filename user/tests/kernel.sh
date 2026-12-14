@@ -1979,6 +1979,15 @@ sec_escalate() {
 	fi
 	return 0
 }
+# The POSIX set-id calls change no user (a user is entered with its
+# password, sec_users): alice's setuid(0) is EPERM in both C libraries, as
+# is any id but her own, and she stays alice (libc_smoke.c, `setid`).
+sec_setid() {
+	for smoke in /bin/etc/libc_smoke /bin/etc/mlibc/libc_smoke; do
+		sec_as alice $smoke setid || return 1
+	done
+	[ "$(sec_as alice $SEC ctx)" = "2 alice shell" ]
+}
 # A domain written `*(self) {read}` grants read on the caller's OWN files
 # only, never another user's (regression: the `*` kind must not stand in for
 # the owner match).
@@ -2009,6 +2018,7 @@ t -t sec sec_tty sec_tty
 t -t sec sec_signal sec_signal
 t -t sec,signal sec_signal_slot_reuse sec_signal_slot_reuse
 t -t sec sec_escalate sec_escalate
+t -t sec sec_setid sec_setid
 t -t sec sec_wildcard sec_wildcard
 t -t sec sec_power sec_power
 t -t sec sec_ns sec_ns

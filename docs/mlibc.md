@@ -124,6 +124,10 @@ headers. What myos answers of it (`getrandom`, `getifaddrs`, `mount`,
   `pthread_setschedparam` and their `get` halves) know one policy,
   `SCHED_OTHER` at priority 0, and refuse another with `EINVAL`.
   `getresuid` and `getresgid` answer what `getuid` and `getgid` do.
+  `setuid`, `seteuid`, `setgid`, `setegid` and `setgroups` take the id
+  the process has and refuse another with `EPERM`, as with libgloss
+  (`docs/security.md`, "Users and passwords"); `setreuid`, `setresuid`
+  and their group halves are `ENOSYS`.
 - `getrlimit` reads `/proc/self/limits`; `setrlimit` takes a limit at or
   under the hard one, which changes nothing (no limit is enforced below
   its row), and refuses a higher one with `EPERM`.

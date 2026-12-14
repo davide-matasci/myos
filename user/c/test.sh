@@ -219,7 +219,9 @@ t -t sched,signal child $SMOKES/child_smoke
 # (issue #317), clock_getres; on mlibc, getauxval over the kernel's
 # auxiliary vector, getrlimit and the main thread's stack
 # (pthread_attr_get_np) from /proc/self; a 64 MiB malloc, from the brk
-# heap on newlib (libc_smoke.c).
+# heap on newlib; setuid, setgid and setgroups taking the ids the process
+# has and refusing any other (issue #863; sec_setid in kernel.sh runs
+# that part as another user) (libc_smoke.c).
 t -t smoke libc $SMOKES/libc_smoke
 # The *at calls: a directory fd and the cwd stand for their directory
 # whatever is renamed; fstat of an unlinked file; fdopendir (on mlibc,

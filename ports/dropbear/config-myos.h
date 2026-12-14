@@ -7,7 +7,7 @@
 /* Enable localoptions.h inclusion (configure normally defines this). */
 #define LOCALOPTIONS_H_EXISTS 1
 /* setresuid/setresgid: ports/dropbear/myos_shims.c (no saved set-ids on
- * myos; they set the effective ids). */
+ * myos; they take the ids the process has, as setuid and setgid do). */
 #define HAVE_SETRESUID 1
 #define HAVE_SETRESGID 1
 

@@ -162,6 +162,18 @@ nothing else becomes root, which has no password by default. Give root a
 password in the policy to require one at the console. A `login: none`
 user, such as `system`, is entered by nobody.
 
+`setuser` is the only way a process changes its user. POSIX's `setuid`,
+`seteuid`, `setgid`, `setegid`, `setgroups` and `initgroups` change
+nothing, in both C libraries (`toolchain/libmyos/pwdgrp.c`): they succeed
+for the id the process already has (a user's uid; the one group, root,
+gid 0) and fail with `EPERM` for any other. A ported program that gives
+up its rights with them (a daemon after it has bound its port, a server
+before it runs a user's command) learns that it kept them and fails
+closed, instead of running on as the user it was; a port that needs a
+real switch is patched to call `myos_setuser`, as ubase's `login` is.
+The Linux layer answers its programs differently (`docs/linux-compat.md`,
+issue #875).
+
 ## The default policy
 
 `etc/policy` is commented; in short:

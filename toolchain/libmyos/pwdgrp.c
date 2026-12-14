@@ -255,6 +255,52 @@ __myos_endpwent(void)
     pwd_pos = 0;
 }
 
+/* The set-id calls (setuid, seteuid, setgid, setegid, setgroups and
+ * initgroups in both libcs). A process's user is the kernel's and changes
+ * through myos_setuser alone (docs/security.md); its one group is root.
+ * Asking for the id the process has succeeds, as nothing is to change;
+ * any other id is EPERM, so that a program giving up its rights this way
+ * is not told it did while it runs on as the user it was. */
+int
+__myos_setuid(uid_t uid)
+{
+    if (uid != myos_ctx()) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+int
+__myos_setgid(gid_t gid)
+{
+    if (gid != grp_root.gr_gid) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+/* The supplementary groups: none, or the process's own group again (what
+ * a program dropping its rights sets beside setgid, and initgroups for a
+ * user of the one group). */
+int
+__myos_setgroups(size_t n, const gid_t *list)
+{
+    size_t i;
+    if (n != 0 && list == NULL) {
+        errno = EFAULT;
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        if (list[i] != grp_root.gr_gid) {
+            errno = EPERM;
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* One-entry group database (root), same contract as pwd for setgrent. */
 static int grp_pos = 0;
 

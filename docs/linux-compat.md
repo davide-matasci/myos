@@ -353,7 +353,9 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   the pid, session and group calls, `uname` (the node name is
   `/proc/sys/kernel/hostname`), `sysinfo`, `reboot` (`docs/power.md`),
   `prlimit64`. uid and gid are always 0: what a program may do is the
-  security policy's (`docs/security.md`). `prctl` accepts a few options;
+  security policy's (`docs/security.md`). `setuid` and `setgid` answer 0
+  and change nothing, whatever the id (issue #875: the native libcs
+  refuse an id the process has not). `prctl` accepts a few options;
   `PR_SET_PDEATHSIG` is per process, not per parent thread. No
   namespaces (`unshare`, `CLONE_NEW*` are `EINVAL`), no capabilities, no
   seccomp. `/proc/sys/kernel/overflowuid` and `overflowgid` read 65534.

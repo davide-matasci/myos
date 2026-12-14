@@ -26,18 +26,24 @@ void setusershell(void) {
 	g_shell_idx = 0;
 }
 
-/* --- set*id with a saved id: myos has no saved set-ids (every process is
- * root); sysoptions.h wants setresgid for DROPBEAR_SVR_DROP_PRIVS --- */
+/* --- set*id with a saved id: myos has no saved set-ids, and setuid and
+ * setgid take the id the process has alone (EPERM for another, libmyos's
+ * pwdgrp.c), so each of the three is that id or -1, "leave it";
+ * sysoptions.h wants setresgid for DROPBEAR_SVR_DROP_PRIVS --- */
 int setresuid(uid_t ruid, uid_t euid, uid_t suid) {
-	(void)ruid;
-	(void)suid;
-	return setuid(euid);
+	if ((ruid != (uid_t)-1 && setuid(ruid) < 0) || (euid != (uid_t)-1 && setuid(euid) < 0)
+		|| (suid != (uid_t)-1 && setuid(suid) < 0)) {
+		return -1;
+	}
+	return 0;
 }
 
 int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
-	(void)rgid;
-	(void)sgid;
-	return setgid(egid);
+	if ((rgid != (gid_t)-1 && setgid(rgid) < 0) || (egid != (gid_t)-1 && setgid(egid) < 0)
+		|| (sgid != (gid_t)-1 && setgid(sgid) < 0)) {
+		return -1;
+	}
+	return 0;
 }
 
 /* --- rlimit: dropbear only disables core dumps with it; myos has neither

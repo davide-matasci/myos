@@ -211,6 +211,9 @@ int __myos_forkpty(int *amaster, char *name, const struct termios *termp, const 
 /* ---- pwdgrp.c: the users of the security policy ----------------------- */
 uid_t __myos_getuid(void);
 uid_t __myos_geteuid(void);
+int __myos_setuid(uid_t uid);
+int __myos_setgid(gid_t gid);
+int __myos_setgroups(size_t n, const gid_t *list);
 int __myos_issetugid(void);
 char *__myos_getlogin(void);
 int __myos_getlogin_r(char *buf, size_t bufsize);

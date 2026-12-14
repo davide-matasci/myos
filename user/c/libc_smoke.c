@@ -11,7 +11,10 @@
  * (the page size, the entry, AT_SECURE 0), getrlimit and the main thread's
  * stack from pthread_attr_get_np; a 64 MiB malloc, which newlib takes from
  * the brk heap (256 MiB: an X server's screen-sized pixmaps); on mlibc,
- * readdir's d_type and d_ino, a symbolic link's own and not its target's.
+ * readdir's d_type and d_ino, a symbolic link's own and not its target's;
+ * the set-id calls, which take the ids the process has and refuse any
+ * other with EPERM (alone with the argument `setid`: the security tests
+ * run it as another user).
  * Prints one `[ OK ] libc` or a `[ FAIL ] libc ...` line; the boot test
  * reads the exit status. */
 #define _GNU_SOURCE /* CLOCK_BOOTTIME */
@@ -19,6 +22,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
+#include <grp.h>
 #include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -641,8 +645,71 @@ static int check_readdir(void) {
     return 0;
 }
 
-int main(void) {
-    if (check_getrandom() || check_vfork() || check_daemon() || check_netdb()
+/* The set-id calls change no user and no group (issue #863): they take
+ * the id the process has, and any other is EPERM, the caller's ids as they
+ * were. A program that gives up its rights with them must not be told it
+ * did (a process's user changes through myos_setuser, docs/security.md). */
+static int refused(int r) {
+    int e = errno;
+    errno = 0;
+    return r == -1 && e == EPERM;
+}
+
+static int check_setid(void) {
+    uid_t uid = getuid();
+    uid_t other = uid == 0 ? 1 : 0;
+    gid_t gid = getgid();
+    gid_t groups[2] = { gid, gid };
+    if (geteuid() != uid || getegid() != gid) {
+        return fail("the effective ids are not the real ones");
+    }
+    if (setuid(uid) != 0 || seteuid(uid) != 0 || setgid(gid) != 0 || setegid(gid) != 0) {
+        return fail("set-id to the ids the process has");
+    }
+    if (setgroups(0, NULL) != 0 || setgroups(2, groups) != 0) {
+        return fail("setgroups to the group the process has");
+    }
+    errno = 0;
+    if (!refused(setuid(other)) || !refused(seteuid(other))) {
+        return fail("setuid to another user");
+    }
+    if (!refused(setgid(gid + 1)) || !refused(setegid(gid + 1))) {
+        return fail("setgid to another group");
+    }
+    groups[1] = gid + 1;
+    if (!refused(setgroups(2, groups))) {
+        return fail("setgroups with another group");
+    }
+#ifdef __MLIBC_POSIX_OPTION
+    /* mlibc's initgroups reads /etc/group, which myos has not: it fails
+     * before it asks for anything. */
+    if (initgroups("root", gid + 1) == 0) {
+        return fail("initgroups with another group");
+    }
+    errno = 0;
+#else
+    if (initgroups("root", gid) != 0) {
+        return fail("initgroups with the group the process has");
+    }
+    if (!refused(initgroups("root", gid + 1))) {
+        return fail("initgroups with another group");
+    }
+#endif
+    if (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid) {
+        return fail("the ids changed");
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "setid") == 0) {
+        if (check_setid()) {
+            return 1;
+        }
+        printf("[ OK ] libc setid\n");
+        return 0;
+    }
+    if (check_setid() || check_getrandom() || check_vfork() || check_daemon() || check_netdb()
         || check_termios() || check_double() || check_long_double() || check_timers() || check_clocks()
         || check_auxv() || check_limits() || check_sysdeps() || check_memory() || check_big_malloc()
         || check_readdir()) {

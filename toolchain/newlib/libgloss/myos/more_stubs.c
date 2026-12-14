@@ -27,10 +27,14 @@ int vhangup(void) {
     return 0;
 }
 
+/* A user's groups are the one group, root, whoever the user: the list
+ * initgroups sets is `group` alone, which setgroups takes when it is the
+ * process's own (libmyos, pwdgrp.c) and refuses with EPERM otherwise. */
+int __myos_setgroups(size_t n, const gid_t *list);
+
 int initgroups(const char *user, gid_t group) {
     (void)user;
-    (void)group;
-    return 0;
+    return __myos_setgroups(1, &group);
 }
 
 /* popen and pclose: the command runs under /bin/sh with one end of a pipe

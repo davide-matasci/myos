@@ -96,6 +96,7 @@
 #define NGX_SMP  1
 
 /* myos has no superuser and no nobody: root (uid 0) is the user a master
- * started by root gives its workers (setuid changes nothing on myos). */
+ * started by root gives its workers (setuid takes the id the process has
+ * alone on myos, EPERM for another: docs/security.md). */
 #define NGX_USER  "root"
 #define NGX_GROUP  "root"

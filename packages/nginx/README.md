@@ -55,7 +55,10 @@ listening sockets, a shared-memory accept mutex (`MAP_SHARED |
 MAP_ANON`) and the channels the master talks to them over (`socketpair`,
 fds passed with `SCM_RIGHTS`). `listen` takes any address, 127.0.0.0/8 or
 the host's own (`docs/net.md`). The `user` directive defaults to
-root: myos has no superuser to give up, and `setuid` changes nothing.
+root: myos has no superuser to give up, and `setuid` takes only the id
+the process has (`docs/security.md`). With a `user` other than root, the
+workers of a master that root starts exit (`setuid(N) failed`, `EPERM`)
+instead of running as root under another name.
 
 ## Test
 
