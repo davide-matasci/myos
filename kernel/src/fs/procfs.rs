@@ -511,6 +511,8 @@ fn generated(name: &str) -> Option<alloc::string::String> {
         "self/stack" => crate::task::main_stack().map(|(lo, end)| alloc::format!("{lo:x}-{end:x}\n")),
         "sys/security/users" => Some(crate::sec::users_text()),
         "cpu" => Some(cpu_text()),
+        // The random number generator's sources and folds (`docs/random.md`).
+        "rng" => Some(crate::rng::text()),
         // The IOMMU's units, domains and refused DMAs (`docs/iommu.md`).
         "iommu" => Some(crate::iommu::text()),
         // What limine.conf's `cmdline:` gave this boot (`slot=a`: the boot
@@ -634,7 +636,7 @@ fn list_root(buf: &mut [u8]) -> usize {
     // Dynamic nodes all live under `acpi/` (see `list_acpi`).
     const FIXED: &[&[u8]] = &[
         b"mounts", b"cpuinfo", b"meminfo", b"interrupts", b"modules", b"platform", b"iommu", b"pci", b"acpi", b"self",
-        b"sys", b"cpu", b"partitions", b"cmdline", b"boot",
+        b"sys", b"cpu", b"partitions", b"cmdline", b"boot", b"rng",
     ];
     let mut off = 0usize;
     for name in FIXED {
@@ -773,6 +775,7 @@ pub fn stat(name: &str) -> Option<StatInfo> {
                 "self/statm" => 85,
                 "sys/security/users" => 95,
                 "cpu" => 96,
+                "rng" => 84,
                 "iommu" => 80,
                 "cmdline" => 98,
                 "partitions" => 97,

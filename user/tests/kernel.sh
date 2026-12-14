@@ -650,6 +650,35 @@ platform() {
 }
 t -t smoke platform platform
 
+# The random number generator (docs/random.md): /proc/rng names what
+# reached its key. The counters and the timer always do; a PC's CPU has
+# RDSEED or RDRAND (QEMU's `max`, and every host CPU CI runs on), and the
+# device tree of QEMU's other boards carries a seed (a Raspberry Pi's may
+# not). The key is folded on a time basis: 64 timer samples, under a
+# second of a busy CPU, make the next read fold them in, so the count of
+# folds goes up while this loop reads (it used to move once in 64 MiB of
+# output: the key a boot started with was the key it kept).
+rng() {
+	cat /proc/rng
+	grep -q '^sources counters timer' /proc/rng || return 1
+	if grep -q '^intc apic ' /proc/platform; then
+		grep -Eq '^sources .* rd(seed|rand)$' /proc/rng || return 1
+	elif ! grep -q '^model Raspberry Pi' /proc/platform; then
+		grep -Eq '^sources .* dt-seed( |$)' /proc/rng || return 1
+	fi
+	{ read -r _ && read -r _ f0; } < /proc/rng
+	read -r _ u0 < /proc/cpu
+	f1=$f0 u1=$u0
+	while [ "$f1" -eq "$f0" ] && [ $((u1 - u0)) -lt 20000 ]; do
+		dd if=/dev/urandom of=/dev/null bs=16 count=1 2> /dev/null || return 1
+		{ read -r _ && read -r _ f1; } < /proc/rng
+		read -r _ u1 < /proc/cpu
+	done
+	echo "folds $f0 -> $f1 in $((u1 - u0)) ms"
+	[ "$f1" -gt "$f0" ]
+}
+t -t smoke rng rng
+
 # The firmware's AML on a PC (the acpi module's interpreter,
 # docs/platform.md "AML"): it ran to its end, found the PCI root
 # bridge's interrupt routes (_PRT, handed to the kernel for INTx) and

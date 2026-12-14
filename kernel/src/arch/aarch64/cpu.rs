@@ -74,6 +74,52 @@ pub fn cycle_counter() -> u64 {
     cnt
 }
 
+/// The CPU has FEAT_RNG, the RNDR and RNDRRS registers
+/// (`ID_AA64ISAR0_EL1.RNDR`, bits 63:60).
+fn has_rndr() -> bool {
+    let isar0: u64;
+    unsafe {
+        core::arch::asm!("mrs {}, id_aa64isar0_el1", out(reg) isar0, options(nomem, nostack, preserves_flags));
+    }
+    isar0 >> 60 != 0
+}
+
+/// The name of the CPU's random number generator (`/proc/rng`), if any.
+pub fn hw_random_name() -> Option<&'static str> {
+    has_rndr().then_some("rndr")
+}
+
+/// 64 bits from the CPU's random number generator, one input of the
+/// kernel's (`rng.rs`): RNDRRS, whose DRBG is reseeded from the entropy
+/// source for this read, else RNDR. `None` without FEAT_RNG, or when
+/// neither has a value after a few tries (a read that fails sets the Z
+/// flag and returns zero). The registers are named by their encoding: the
+/// assembler knows their names only with the feature enabled.
+pub fn hw_random() -> Option<u64> {
+    if !has_rndr() {
+        return None;
+    }
+    for _ in 0..4 {
+        let (v, ok): (u64, u64);
+        // RNDRRS
+        unsafe {
+            core::arch::asm!("mrs {v}, s3_3_c2_c4_1", "cset {ok}, ne", v = out(reg) v, ok = out(reg) ok, options(nomem, nostack));
+        }
+        if ok != 0 {
+            return Some(v);
+        }
+        let (v, ok): (u64, u64);
+        // RNDR
+        unsafe {
+            core::arch::asm!("mrs {v}, s3_3_c2_c4_0", "cset {ok}, ne", v = out(reg) v, ok = out(reg) ok, options(nomem, nostack));
+        }
+        if ok != 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
 /// The hardware id of this CPU (`MPIDR_EL1` affinity fields).
 pub fn hw_cpu_id() -> Option<u64> {
     let mpidr: u64;

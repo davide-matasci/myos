@@ -19,6 +19,7 @@ read-only for now; control files are issue #291. The code is
 /proc/self/stack                    its main thread's stack, `lo-end` in hex
 /proc/cpu                           the uptime and each CPU's idle time
 /proc/meminfo                       RAM and the allocator's counters
+/proc/rng                           the random number generator's sources and folds (docs/random.md)
 /proc/boot/kernel, initramfs        the files this boot came from (get-myos --install --local)
 /proc/boot/tests                    the tests module, on the build's disks (docs/testing.md)
 /proc/boot/partuuid                 the GPT partition it booted from (mount -a: /boot)

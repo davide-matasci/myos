@@ -41,7 +41,7 @@ starts the modules and `init`.
 | `signal.rs`, `evfd.rs`, `pipe.rs` | Signals (`docs/signals.md`), event fds (`docs/events.md`), pipes |
 | `sec/` | The security policy (`docs/security.md`) |
 | `modules/`, `personality.rs` | The module loader and its `KernelApi`, foreign syscall personalities (`docs/modules.md`) |
-| `power.rs`, `rng.rs`, `time.rs`, `smp.rs` | Power-off and reboot (`docs/power.md`), the CSPRNG, the RTC, multi-core bring-up |
+| `power.rs`, `rng.rs`, `time.rs`, `smp.rs` | Power-off and reboot (`docs/power.md`), the CSPRNG (`docs/random.md`), the RTC, multi-core bring-up |
 
 ## Modules
 

@@ -196,6 +196,8 @@ pub(crate) fn kernel_main() -> ! {
     fs::init_limine();
     rng::init();
     console::status_ok("urandom");
+    // What the generator's key was made from (`/proc/rng`, docs/random.md).
+    console::status_info(&alloc::format!("rng: {}", rng::sources()));
     // Every driver and filesystem is a module, loaded from the initramfs in
     // the order of /lib/modules/boot.list (console, hello, pci_enum, acpi,
     // virtio_blk, nvme, xhci, usb_hub, usb_storage, usb_hid, usbdev,

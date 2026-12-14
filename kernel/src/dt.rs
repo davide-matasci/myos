@@ -695,6 +695,17 @@ pub fn aia_count(compat: &str, name: &str) -> Option<u32> {
     prop(node, name)?.get(0)
 }
 
+/// A seed the firmware left in `/chosen` for the random number generator
+/// (`rng.rs`): `rng-seed` (QEMU's virt machines make 32 bytes per boot,
+/// U-Boot takes them from the board's generator) or `kaslr-seed` (8 bytes,
+/// which this kernel has no other use for). `None` for one that is absent
+/// or all zero, as a loader leaves a seed it used. The tree is not shown
+/// to userspace, so the seed stays where it is.
+pub fn chosen_seed(name: &str) -> Option<&'static [u8]> {
+    let seed = get()?.find_node("/chosen")?.property(name)?.value;
+    seed.iter().any(|b| *b != 0).then_some(seed)
+}
+
 /// `timebase-frequency` of the CPUs (riscv64: the `time` CSR rate).
 pub fn timebase_frequency() -> Option<u64> {
     let cpus = get()?.find_node("/cpus")?;

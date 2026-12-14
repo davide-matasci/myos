@@ -32,5 +32,6 @@ Plain HTTP still works: `http 1.2.3.4 80 /` or `http http://example.com/`.
   break before growing it (libgloss `_sbrk`), so neither overwrites the
   other.
 - **Entropy.** libgloss's `getentropy()` reads the kernel's `getrandom`,
-  which LibreSSL and newlib's `arc4random` draw from.
+  which LibreSSL and newlib's `arc4random` draw from (`docs/random.md`:
+  what the kernel's generator is seeded from).
 - **DNS.** `dns` and `http` share one resolver, `user/lib/src/dns.rs`.

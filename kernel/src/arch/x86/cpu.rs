@@ -76,6 +76,67 @@ pub fn cycle_counter() -> u64 {
     (lo as u64) | ((hi as u64) << 32)
 }
 
+/// Which of the CPU's random number instructions CPUID has: RDSEED (its
+/// conditioned entropy source, CPUID.07H:EBX[18]) and RDRAND (the DRBG
+/// that source seeds, CPUID.01H:ECX[30]).
+fn hw_random_insns() -> (bool, bool) {
+    static INSNS: spin::Once<(bool, bool)> = spin::Once::new();
+    *INSNS.call_once(|| {
+        let rdseed = cpuid(0, 0).0 >= 7 && cpuid(7, 0).1 & (1 << 18) != 0;
+        let rdrand = cpuid(1, 0).2 & (1 << 30) != 0;
+        (rdseed, rdrand)
+    })
+}
+
+/// The name of the CPU's random number generator (`/proc/rng`), if any.
+pub fn hw_random_name() -> Option<&'static str> {
+    match hw_random_insns() {
+        (true, _) => Some("rdseed"),
+        (false, true) => Some("rdrand"),
+        (false, false) => None,
+    }
+}
+
+/// One RDSEED. The carry flag says whether the register holds a value.
+fn rdseed() -> Option<u64> {
+    let (v, ok): (u64, u8);
+    unsafe {
+        core::arch::asm!("rdseed {v}", "setc {ok}", v = out(reg) v, ok = out(reg_byte) ok, options(nomem, nostack));
+    }
+    (ok != 0).then_some(v)
+}
+
+/// One RDRAND, the same way.
+fn rdrand() -> Option<u64> {
+    let (v, ok): (u64, u8);
+    unsafe {
+        core::arch::asm!("rdrand {v}", "setc {ok}", v = out(reg) v, ok = out(reg_byte) ok, options(nomem, nostack));
+    }
+    (ok != 0).then_some(v)
+}
+
+/// 64 bits from the CPU's random number generator, one input of the
+/// kernel's (`rng.rs`): RDSEED, else RDRAND (RDSEED runs dry under load),
+/// each tried ten times as Intel's guide asks. `None` without either, or
+/// when neither has a value. All ones and zero are what a broken one
+/// answers with the carry set (AMD's before a microcode fix, or after a
+/// resume): not taken.
+pub fn hw_random() -> Option<u64> {
+    let (has_rdseed, has_rdrand) = hw_random_insns();
+    for (has, read) in [(has_rdseed, rdseed as fn() -> Option<u64>), (has_rdrand, rdrand)] {
+        if !has {
+            continue;
+        }
+        for _ in 0..10 {
+            match read() {
+                Some(v) if v != 0 && v != u64::MAX => return Some(v),
+                _ => core::hint::spin_loop(),
+            }
+        }
+    }
+    None
+}
+
 /// `cpuid` leaf `leaf`, subleaf `sub`: `(eax, ebx, ecx, edx)`.
 pub fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
     let (eax, ebx, ecx, edx): (u32, u32, u32, u32);

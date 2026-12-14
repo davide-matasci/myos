@@ -1,19 +1,25 @@
 //! Kernel CSPRNG: ChaCha20 stream cipher as a DRBG, `/dev/urandom` + `/dev/random`.
 //!
-//! Modular design (Linux-shaped, simplified for phase-1):
+//! Modular design (Linux-shaped, simplified for phase-1; `docs/random.md`):
 //! - [`rng::fill`]: pull `n` bytes from the ChaCha20 keystream; blocks are
-//!   never reused (counter advances), state is re-keyed (backwards secrecy)
-//!   periodically after output.
-//! - Seeding: a mix of arch-entropy sources gathered at [`rng::init`] and
-//!   continuously stirred by timer ticks ([`rng::stir_tick`]) — RDTSC/perf
-//!   counter jitter, RTC via [`crate::time`], heap/allocator addresses, and
-//!   per-CPU cycle deltas. Every source is hashed through the ChaCha block
-//!   function; no single source is trusted alone.
+//!   never reused (counter advances), and the key is replaced by keystream
+//!   of its own (backwards secrecy) at every fold.
+//! - Seeding: no single source is trusted alone. [`rng::init`] folds in the
+//!   boot counters (cycle counter, RTC via [`crate::time`], addresses), the
+//!   seed the firmware left in the device tree (`/chosen`'s `rng-seed`) and
+//!   the CPU's random number generator where it has one (RDSEED or RDRAND,
+//!   RNDR: [`crate::arch::hw_random`]). Timer ticks keep sampling the cycle
+//!   counter's jitter into the stir pool ([`rng::stir_tick`]).
+//! - Folding: the first [`rng::fill`] after [`FOLD_SAMPLES`] new samples
+//!   folds the stir pool, the counters and fresh words of the CPU's
+//!   generator into the key, so the key a boot starts with is not the key
+//!   it keeps.
 //! - `/dev/urandom` + `/dev/random` expose the same pool (phase-1: no
 //!   blocking distinction; Linux's `random(4)` semantics shrink to that for
-//!   a single-user kernel).
+//!   a single-user kernel). `/proc/rng` names the sources and counts the
+//!   folds.
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 /// ChaCha20 block function: 64-byte keystream block from a 32-byte key,
@@ -21,26 +27,43 @@ use spin::Mutex;
 /// here — full 20 rounds, `chacha20_block`-compatible layout).
 const KEY_WORDS: usize = 8;
 const BLOCK_BYTES: usize = 64;
-const RESEED_INTERVAL: u64 = 1 << 20; // blocks before forced re-mix
+const RESEED_INTERVAL: u64 = 1 << 20; // blocks before a fold whatever the samples
+/// Timer samples that make the next `fill` fold the stir pool into the key:
+/// two thirds of a second of one busy CPU's ticks, up to a minute of an
+/// idle machine's (a halted CPU ticks about once a second,
+/// `docs/scheduler.md`). Not fewer: whoever learned a key could follow a
+/// fold of one or two samples by trying their few unknown bits against the
+/// output, fold after fold; 64 samples at once are out of reach.
+const FOLD_SAMPLES: u64 = 64;
+const STIR_WORDS: usize = 16;
 
 struct Rng {
     key: [u32; KEY_WORDS],
     counter: u64,
     nonce: u32,
-    /// Bytes generated since last re-mix (drives periodic re-keying).
+    /// Blocks generated since the last fold.
     since_mix: u64,
-    /// Stir entropy accumulated but not yet mixed in.
-    stir: [u32; 16],
-    stir_i: usize,
+    /// `STIRS` at the last fold: the samples since are the next one's.
+    mixed_at: u64,
     initialized: bool,
 }
 
 static RNG: Mutex<Rng> = Mutex::new(Rng::new());
 
+/// The stir pool: the timer's samples since the last fold. Atomics, not
+/// under the generator's lock: a tick never waits for a `fill`, and none is
+/// lost to one that holds the lock for a long read.
+static STIR: [AtomicU32; STIR_WORDS] = [const { AtomicU32::new(0) }; STIR_WORDS];
+
 /// Bytes handed out (also an address-space entropy sample via addr_of!).
 static BYTES_OUT: AtomicUsize = AtomicUsize::new(0);
 /// Monotonic stir counter (also an entropy input).
 static STIRS: AtomicU64 = AtomicU64::new(0);
+/// Folds since boot, and which of the optional sources gave something
+/// (`/proc/rng`).
+static FOLDS: AtomicU64 = AtomicU64::new(0);
+static DT_SEEDED: AtomicBool = AtomicBool::new(false);
+static HW_SEEDED: AtomicBool = AtomicBool::new(false);
 
 impl Rng {
     const fn new() -> Self {
@@ -49,8 +72,7 @@ impl Rng {
             counter: 0,
             nonce: 0,
             since_mix: 0,
-            stir: [0; 16],
-            stir_i: 0,
+            mixed_at: 0,
             initialized: false,
         }
     }
@@ -96,37 +118,68 @@ impl Rng {
         }
     }
 
-    /// Fold 16 words of fresh entropy into the key (one ChaCha round as the
-    /// mixer — a hash function would do; this keeps the module dependency-free).
-    fn mix(&mut self) {
+    /// Fold up to a key's worth of entropy into the key: XOR the words in,
+    /// then replace the key and the nonce by keystream of the result (the
+    /// ChaCha block as the mixer — a hash function would do; this keeps the
+    /// module dependency-free). Every bit of the old key and of the words
+    /// reaches the new key, no later input can cancel an earlier one, and
+    /// the old key cannot be computed from the new.
+    fn absorb(&mut self, words: &[u32]) {
+        for (k, w) in self.key.iter_mut().zip(words) {
+            *k ^= *w;
+        }
         let mut out = [0u8; BLOCK_BYTES];
-        self.block(STIRS.load(Ordering::Relaxed) | 1, &mut out);
-        let mut words = [0u32; 16];
-        for (i, w) in words.iter_mut().enumerate() {
-            let b = &out[i * 4..i * 4 + 4];
-            *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        self.block(self.counter, &mut out);
+        self.counter = self.counter.wrapping_add(1);
+        let word = |i: usize| u32::from_le_bytes([out[i * 4], out[i * 4 + 1], out[i * 4 + 2], out[i * 4 + 3]]);
+        for (i, k) in self.key.iter_mut().enumerate() {
+            *k = word(i);
         }
-        for i in 0..KEY_WORDS {
-            self.key[i] ^= self.stir[i].wrapping_add(words[i]);
-        }
-        for i in 0..8 {
-            self.key[i] ^= words[8 + i];
-        }
-        self.nonce = self.nonce.wrapping_add(words[15] | 1);
-        self.counter = self.counter.wrapping_add(words[14] as u64 | (1 << 33));
-        self.since_mix = 0;
-        self.stir = [0; 16];
-        self.stir_i = 0;
-        self.initialized = true;
+        self.nonce = word(KEY_WORDS);
     }
 
-    /// Push one entropy word into the stir pool.
-    fn push(&mut self, w: u32) {
-        // Rotate/accumulate: every word changes the pool.
-        self.stir[self.stir_i] = self.stir[self.stir_i]
-            .rotate_left(7)
-            .wrapping_add(w ^ (STIRS.load(Ordering::Relaxed) as u32));
-        self.stir_i = (self.stir_i + 1) % 16;
+    /// The first fold, with what only a boot has: the firmware's seed.
+    fn seed(&mut self) {
+        for name in ["rng-seed", "kaslr-seed"] {
+            let Some(seed) = crate::dt::chosen_seed(name) else {
+                continue;
+            };
+            for chunk in seed.chunks(KEY_WORDS * 4) {
+                let mut words = [0u32; KEY_WORDS];
+                for (i, b) in chunk.iter().enumerate() {
+                    words[i / 4] |= u32::from(*b) << (i % 4 * 8);
+                }
+                self.absorb(&words);
+            }
+            DT_SEEDED.store(true, Ordering::Relaxed);
+        }
+        self.mix();
+    }
+
+    /// A fold: the stir pool, the counters and, where the CPU has a random
+    /// number generator, 256 bits of it go into the key.
+    fn mix(&mut self) {
+        let mut stir = [0u32; STIR_WORDS];
+        for (w, slot) in stir.iter_mut().zip(&STIR) {
+            *w = slot.swap(0, Ordering::Relaxed);
+        }
+        self.mixed_at = STIRS.load(Ordering::Relaxed);
+        for words in stir.chunks_exact(KEY_WORDS) {
+            self.absorb(words);
+        }
+        self.absorb(&arch_entropy_words());
+        if let Some(words) = hw_words() {
+            self.absorb(&words);
+            HW_SEEDED.store(true, Ordering::Relaxed);
+        }
+        self.since_mix = 0;
+        self.initialized = true;
+        FOLDS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A fold is due: enough new samples (the time basis), or enough output.
+    fn fold_due(&self) -> bool {
+        STIRS.load(Ordering::Relaxed).wrapping_sub(self.mixed_at) >= FOLD_SAMPLES || self.since_mix >= RESEED_INTERVAL
     }
 }
 
@@ -143,35 +196,48 @@ fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
 
 /// Arch boot entropy: cycle counter / address-space layout / RTC.
 ///
-/// Kept per-arch tiny and additive; new sources are appended in `init`.
+/// Kept per-arch tiny and additive: few bits each on a machine that boots
+/// the same way every time, so one input among the others, never the seed.
 #[allow(unused_assignments)]
-fn arch_entropy_words() -> [u32; 16] {
-    let mut w = [0u32; 16];
+fn arch_entropy_words() -> [u32; KEY_WORDS] {
+    let mut w = [0u32; KEY_WORDS];
     let mut i = 0usize;
     let cyc = crate::arch::cycle_counter();
-    w[i % 16] ^= cyc as u32;
+    w[i % KEY_WORDS] ^= cyc as u32;
     i += 1;
-    w[i % 16] ^= (cyc >> 32) as u32;
+    w[i % KEY_WORDS] ^= (cyc >> 32) as u32;
     i += 1;
     // Address-space layout (heap/bss/stack addresses differ per boot and
     // per build;Limine places the kernel at a fixed base but the heap bump
     // pointer lands on used frames).
-    w[i % 16] ^= core::ptr::addr_of!(BYTES_OUT) as *const () as u32;
+    w[i % KEY_WORDS] ^= core::ptr::addr_of!(BYTES_OUT) as *const () as u32;
     i += 1;
     let t = crate::time::ticks();
-    w[i % 16] ^= t as u32;
+    w[i % KEY_WORDS] ^= t as u32;
     i += 1;
-    w[i % 16] ^= (t >> 32) as u32;
+    w[i % KEY_WORDS] ^= (t >> 32) as u32;
     i += 1;
     if let Some(sec) = crate::time::unix_seconds() {
-        w[i % 16] ^= sec as u32;
+        w[i % KEY_WORDS] ^= sec as u32;
         i += 1;
-        w[i % 16] ^= (sec as u64 >> 32) as u32;
+        w[i % KEY_WORDS] ^= (sec as u64 >> 32) as u32;
         i += 1;
     }
     // cpu id / smp state
-    w[i % 16] ^= crate::smp::cpu_id() as u32 | 0x5bd1_e995;
+    w[i % KEY_WORDS] ^= crate::smp::cpu_id() as u32 | 0x5bd1_e995;
     w
+}
+
+/// 256 bits of the CPU's random number generator (`arch::hw_random`), or
+/// nothing: a CPU without one, or one that has nothing to give just now.
+fn hw_words() -> Option<[u32; KEY_WORDS]> {
+    let mut w = [0u32; KEY_WORDS];
+    for pair in w.chunks_exact_mut(2) {
+        let v = crate::arch::hw_random()?;
+        pair[0] = v as u32;
+        pair[1] = (v >> 32) as u32;
+    }
+    Some(w)
 }
 
 /// Initialize + seed the pool. Called once from kernel init (BSP).
@@ -180,48 +246,40 @@ pub fn init() {
     if rng.initialized {
         return;
     }
-    let words = arch_entropy_words();
-    for w in words {
-        rng.push(w);
-    }
-    rng.mix();
+    rng.seed();
     // One extra mix over freshly sampled post-init state (timer tick drift).
-    for w in arch_entropy_words() {
-        rng.push(w);
-    }
     rng.mix();
 }
 
 /// Stir the pool with fresh timer/cycle jitter. Cheap enough to call from
 /// the timer tick path (a couple of cycles + adds, no mixing).
 pub fn stir_tick() {
-    // IRQ context: never block on the pool lock. If a CPU holds it (init /
-    // fill), this tick simply skips stirring — entropy comes on later ticks.
-    let Some(mut rng) = RNG.try_lock() else {
-        STIRS.fetch_add(1, Ordering::Relaxed);
-        return;
-    };
+    // IRQ context: no lock. Rotate/accumulate, so every sample changes its
+    // word; the load and the store are two steps, and two CPUs on one word
+    // at once lose one of their two samples, nothing else.
+    let n = STIRS.fetch_add(1, Ordering::Relaxed);
+    let slot = &STIR[n as usize % STIR_WORDS];
     let jit = crate::arch::cycle_counter() as u32;
-    rng.push(jit);
-    STIRS.fetch_add(1, Ordering::Relaxed);
+    slot.store(slot.load(Ordering::Relaxed).rotate_left(7).wrapping_add(jit ^ n as u32), Ordering::Relaxed);
 }
 
 /// Fill `out` with cryptographically-stirred random bytes.
 ///
 /// Never fails once [`init`] has run; before init it self-seeds (safe for
-/// early callers). The keystream counter guarantees no block reuse; every
-/// `RESEED_INTERVAL` blocks the pool is re-mixed with fresh jitter so
+/// early callers). The keystream counter guarantees no block reuse; when a
+/// fold is due ([`FOLD_SAMPLES`] new timer samples, or `RESEED_INTERVAL`
+/// blocks) the key is folded with fresh entropy before the next block, so
 /// future output stays forward-secure against a snapshot of the key.
 pub fn fill(out: &mut [u8]) {
     let mut rng = RNG.lock();
     if !rng.initialized {
-        for w in arch_entropy_words() {
-            rng.push(w);
-        }
-        rng.mix();
+        rng.seed();
     }
     let mut idx = 0usize;
     while idx < out.len() {
+        if rng.fold_due() {
+            rng.mix();
+        }
         let mut block = [0u8; BLOCK_BYTES];
         rng.block(rng.counter, &mut block);
         rng.counter = rng.counter.wrapping_add(1);
@@ -229,14 +287,26 @@ pub fn fill(out: &mut [u8]) {
         let n = (out.len() - idx).min(BLOCK_BYTES);
         out[idx..idx + n].copy_from_slice(&block[..n]);
         idx += n;
-        if rng.since_mix >= RESEED_INTERVAL {
-            // Re-key with current jitter before generating more.
-            for w in arch_entropy_words() {
-                rng.push(w);
-            }
-            rng.mix();
-        }
     }
     BYTES_OUT.fetch_add(out.len(), Ordering::Relaxed);
 }
 
+/// The sources that reached the key, in words: the counters and the timer
+/// always, the device tree's seed and the CPU's generator when they gave
+/// something.
+pub fn sources() -> alloc::string::String {
+    let mut out = alloc::string::String::from("counters timer");
+    if DT_SEEDED.load(Ordering::Relaxed) {
+        out.push_str(" dt-seed");
+    }
+    if let Some(name) = crate::arch::hw_random_name().filter(|_| HW_SEEDED.load(Ordering::Relaxed)) {
+        out.push(' ');
+        out.push_str(name);
+    }
+    out
+}
+
+/// `/proc/rng`: the sources and the folds since boot (`docs/random.md`).
+pub fn text() -> alloc::string::String {
+    alloc::format!("sources {}\nfolds {}\n", sources(), FOLDS.load(Ordering::Relaxed))
+}

@@ -81,6 +81,19 @@ pub fn cycle_counter() -> u64 {
     cyc
 }
 
+/// The CPU's random number generator, one input of the kernel's
+/// (`rng.rs`): none here. Zkr's `seed` CSR traps in S-mode unless M-mode
+/// allowed it (`mseccfg.SSEED`), which nothing tells the kernel; the
+/// device tree's `rng-seed` is this arch's boot seed.
+pub fn hw_random() -> Option<u64> {
+    None
+}
+
+/// The name of the CPU's random number generator (`/proc/rng`), if any.
+pub fn hw_random_name() -> Option<&'static str> {
+    None
+}
+
 /// S-mode cannot read `mhartid`: the hart id comes from Limine's MP response.
 pub fn hw_cpu_id() -> Option<u64> {
     None

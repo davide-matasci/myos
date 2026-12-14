@@ -206,6 +206,7 @@ writes and the memory layout.
 | [iommu](docs/iommu.md) | the IOMMU on each architecture |
 | [platform](docs/platform.md) | the board description from ACPI and device trees, AML |
 | [power](docs/power.md) | power off, reboot, halt |
+| [random](docs/random.md) | the random number generator: its sources, when its key changes |
 | [net](docs/net.md) | networking: netd, `/net`, TCP and UDP, sockets, curl |
 | [sockets-unix](docs/sockets-unix.md) | `/net/unix` and `AF_UNIX` sockets |
 | [https](docs/https.md) | TLS and the CA bundle |
