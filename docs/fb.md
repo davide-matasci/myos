@@ -25,6 +25,8 @@ A program reaches the pixels by `read` and `write` of `data`
 (`cat /dev/fb/data > shot.raw` is a screenshot) or by `mmap`. A
 `MAP_SHARED` mapping is the framebuffer itself, shared by every process
 that maps it and inherited by a forked child; `MAP_PRIVATE` is a copy.
+Drawing through the mapping needs `data` opened for writing: through a
+read-only fd the mapping may only be read.
 
 ## Taking the screen
 
@@ -50,8 +52,10 @@ A module VFS backend may provide an `mmap` hook (`ModuleVfsOps::mmap`) that
 returns the physical page at an offset of a file. For a `MAP_SHARED`
 mapping, `do_mmap` (`kernel/src/user/syscall.rs`) maps those pages and
 marks the region `MMAP_DEVICE`; munmap, exec and exit unmap them without
-freeing them, and fork shares them. Any module can serve device memory this
-way; nothing in the kernel knows about framebuffers.
+freeing them, and fork shares them. `PROT_WRITE` needs an fd opened for
+writing; a region mapped through another is marked `MMAP_READONLY` too,
+so that `mprotect` cannot make it writable. Any module can serve device
+memory this way; nothing in the kernel knows about framebuffers.
 
 ## Limits
 

@@ -32,8 +32,9 @@ t -t netfs,unix unix_seqpacket $SMOKES/unix_smoke seqpacket
 t -t netfs,unix unix_dup $SMOKES/unix_smoke dup
 # /dev/fb: the geometry in ctl, a MAP_SHARED mapping of data that is the
 # framebuffer itself (shared with read/write and a forked child), a
-# MAP_PRIVATE one that is a copy, and the screen handed to a program and back
-# by `text`, the last close of ctl and its holder's exit (fb_smoke.c).
+# MAP_PRIVATE one that is a copy, none writable through a read-only fd (by
+# mmap or mprotect), and the screen handed to a program and back by `text`,
+# the last close of ctl and its holder's exit (fb_smoke.c).
 t -t console,fb fb $SMOKES/fb_smoke
 # The text console's UTF-8: box-drawing, block and braille characters drawn
 # in one cell each, one without a glyph a single '?', a wide one two cells,

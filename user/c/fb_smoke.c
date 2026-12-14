@@ -5,7 +5,8 @@
  * data MAP_SHARED and checks that the mapping is the framebuffer itself:
  * what is drawn through it reads back through read(), what write() puts
  * there shows in it, and a forked child draws into the same pixels. A
- * MAP_PRIVATE mapping is a copy. Then the screen goes back to text by a
+ * MAP_PRIVATE mapping is a copy. Through a read-only fd the mapping may
+ * not be writable, at mmap or by mprotect. Then the screen goes back to text by a
  * `text` write, by closing ctl, and by the exit of a child holding it.
  * Prints [ OK ] fb.
  *
@@ -261,6 +262,41 @@ int main(int argc, char **argv) {
     memset(copy, 0, 64);
     if (memcmp(fb, copy, 64) == 0) {
         return fail("MAP_PRIVATE wrote through");
+    }
+    /* A mapping made PROT_READ through the writable fd turns writable. */
+    uint8_t *later = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    if (later == MAP_FAILED || mprotect(later, 4096, PROT_READ | PROT_WRITE) < 0) {
+        return fail("mprotect to writable");
+    }
+    later[0] = 0x5a;
+    if (fb[0] != 0x5a) {
+        return fail("a store after mprotect");
+    }
+    /* Through a read-only fd the framebuffer is seen, not drawn: a
+     * writable MAP_SHARED mapping is refused, and mprotect does not make
+     * a read-only one writable (it stays as it was). */
+    int ro = open(DATA, O_RDONLY);
+    if (ro < 0) {
+        return fail("open read-only");
+    }
+    if (mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) != MAP_FAILED) {
+        return fail("a writable mapping through a read-only fd");
+    }
+    uint8_t *seen = mmap(NULL, 2 * 4096, PROT_READ, MAP_SHARED, ro, 0);
+    if (seen == MAP_FAILED || seen[0] != 0x5a) {
+        return fail("a read-only mapping");
+    }
+    if (mprotect(seen, 2 * 4096, PROT_READ | PROT_WRITE) == 0
+        || mprotect(seen + 4096, 4096, PROT_WRITE) == 0) {
+        return fail("mprotect made a read-only fd's mapping writable");
+    }
+    fb[0] = 0xa5;
+    if (seen[0] != 0xa5 || mprotect(seen, 4096, PROT_READ) < 0) {
+        return fail("the read-only mapping after the refused mprotect");
+    }
+    close(ro);
+    if (munmap(seen, 2 * 4096) < 0 || munmap(later, 4096) < 0) {
+        return fail("munmap of the read-only fd's mapping");
     }
     if (munmap(copy, 4096) < 0 || munmap(fb, len) < 0) {
         return fail("munmap");

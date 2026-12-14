@@ -102,7 +102,8 @@ pub const MAX_MAPPED_FILES: usize = 1024;
 pub struct MmapRegion {
     pub va: u64,
     pub pages: u32,
-    /// `PROT_*` bits, plus [`MMAP_DEVICE`] or [`MMAP_SHARED`].
+    /// `PROT_*` bits, plus what backs the pages ([`MMAP_BACKING`]:
+    /// [`MMAP_DEVICE`] and its flags, or [`MMAP_SHARED`]).
     pub prot: u32,
     /// 0: anonymous; else the process's `mapped_files[file - 1]`.
     pub file: u32,
@@ -134,6 +135,16 @@ pub const MMAP_NOCACHE: u32 = 1 << 28;
 /// [`MmapRegion::prot`] flag, with [`MMAP_DEVICE`]: the device pages are
 /// a framebuffer (`MYOS_MMAP_WRITE_COMBINE`), mapped write-combining.
 pub const MMAP_WRITE_COMBINE: u32 = 1 << 27;
+
+/// [`MmapRegion::prot`] flag, with [`MMAP_DEVICE`]: the device was mapped
+/// through an fd that may not write it, so `mprotect` may not make its
+/// pages writable (`mmap` refused `PROT_WRITE` already).
+pub const MMAP_READONLY: u32 = 1 << 26;
+
+/// The [`MmapRegion::prot`] flags that say what backs a region: kept when
+/// `mprotect` changes its protection, and never taken from a caller.
+pub const MMAP_BACKING: u32 =
+    MMAP_DEVICE | MMAP_SHARED | MMAP_UNCACHED | MMAP_NOCACHE | MMAP_WRITE_COMBINE | MMAP_READONLY;
 
 
 /// The scheduler's record of one thread (see [`Process`] for what the

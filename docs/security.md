@@ -124,7 +124,10 @@ is a deliberate grant, not checked again. A call on an fd's own file
 namespace had there; `ftruncate` needs an fd opened for writing. An fd a
 process could only `append` to takes every write at the end (`pwrite`'s
 offset is ignored on `O_APPEND`, as on Linux) and gives no shared
-writable mapping of the file, only a private one. To keep an fd from the
+writable mapping of the file, only a private one. A device's pages
+(`/dev/fb/data`, a BAR or DMA buffer of `/dev/pci`) are mapped writable
+only through an fd opened for writing: `mmap` refuses `PROT_WRITE`
+otherwise, and `mprotect` does not add it later. To keep an fd from the
 programs it execs, a program marks it close-on-exec; libc's `opendir` and
 Rust's `std` do.
 

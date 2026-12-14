@@ -1929,7 +1929,8 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
     // written back when the mapping goes: `MMAP_SHARED`); through a
     // read-only fd it is a private one that may not be written. A shared
     // mapping of a device (a module's `mmap` hook: `/dev/fb/data`) maps the
-    // device's own pages at once. An anonymous shared mapping is one of a
+    // device's own pages at once, writable only through a writable fd
+    // (`MMAP_READONLY`). An anonymous shared mapping is one of a
     // tmpfs file no name reaches, made here and living by its references
     // (the regions of this process and, after a fork, its children's).
     let anon_shared = flags & MAP_ANON != 0 && flags & MAP_SHARED != 0;
@@ -1950,16 +1951,24 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
         _ => false,
     };
     let mut shared = 0;
+    let mut readonly = 0;
     if anon_shared {
         shared = task::MMAP_SHARED;
-    } else if file.is_some() && !device && flags & MAP_SHARED != 0 {
-        // An append-only fd's writes go to the end of the file
-        // (docs/security.md): a store through a shared mapping would go
-        // wherever the page is, over what is there.
-        if task::fd_writable(fd as usize) && !task::fd_append_only(fd as usize) {
-            shared = task::MMAP_SHARED;
-        } else if prot & PROT_WRITE != 0 {
+    } else if file.is_some() && flags & MAP_SHARED != 0 {
+        // A store through a shared mapping is a write of the file or the
+        // device, which the fd must allow (the policy's `write` was asked
+        // at its open). An append-only fd's writes go to the end of the
+        // file (docs/security.md): a store through a shared mapping would
+        // go wherever the page is, over what is there.
+        let writable = task::fd_writable(fd as usize) && !task::fd_append_only(fd as usize);
+        if !writable && prot & PROT_WRITE != 0 {
             return SYSERR;
+        }
+        if device {
+            // Nor may `mprotect` make the device's pages writable later.
+            readonly = if writable { 0 } else { task::MMAP_READONLY };
+        } else if writable {
+            shared = task::MMAP_SHARED;
         }
     } else if !device && flags & MAP_PRIVATE == 0 && flags & MAP_FIXED == 0 {
         // Require PRIVATE or FIXED; tcc uses MAP_PRIVATE|MAP_ANON.
@@ -2032,6 +2041,7 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
         // mprotect: the region says it.
         let first = fs::device_frame(node, offset);
         let kind = task::MMAP_DEVICE
+            | readonly
             | if first.is_some_and(|f| f.uncached) { task::MMAP_UNCACHED } else { 0 }
             | if first.is_some_and(|f| f.nocache) { task::MMAP_NOCACHE } else { 0 }
             | if first.is_some_and(|f| f.write_combine) { task::MMAP_WRITE_COMBINE } else { 0 };
@@ -2248,7 +2258,9 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
     // the walk started finds `PROT_GEN` changed and reads it again: no
     // page of the range keeps the old protection (a page faulted in
     // writable and not executable while a JIT made its range executable
-    // faulted on its first fetch, issue #492).
+    // faulted on its first fetch, issue #492). Refused, and nothing
+    // changed, when the range holds a device mapped through a read-only
+    // fd and `prot` would let it be written.
     if !task::mmap_set_prot(addr as u64, pages as u32, prot as u32) {
         return SYSERR;
     }

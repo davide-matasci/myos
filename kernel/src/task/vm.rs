@@ -257,7 +257,9 @@ pub fn mmap_remove(va: u64, pages: u32) -> bool {
 }
 
 /// Record `prot` for the mapped parts of `[va, va + pages)` (a device or
-/// a shared mapping stays one).
+/// a shared mapping stays one). False, with nothing changed, when the
+/// table has no room for the split or `prot` has `PROT_WRITE` and a part
+/// is a device's mapped through a read-only fd ([`MMAP_READONLY`]).
 pub fn mmap_set_prot(va: u64, pages: u32, prot: u32) -> bool {
     let page = crate::user::PAGE;
     let lo = va as usize;
@@ -267,10 +269,12 @@ pub fn mmap_set_prot(va: u64, pages: u32, prot: u32) -> bool {
         let Some(parts) = carve(&mut t.mmap, lo, hi) else {
             return false;
         };
+        if prot & crate::user::PROT_WRITE as u32 != 0 && parts.iter().any(|part| part.prot & MMAP_READONLY != 0) {
+            t.mmap = saved;
+            return false;
+        }
         let at = t.mmap.partition_point(|r| (r.va as usize) < lo);
-        let reprotected = parts
-            .into_iter()
-            .map(|part| MmapRegion { prot: prot | (part.prot & (MMAP_DEVICE | MMAP_SHARED | MMAP_UNCACHED | MMAP_NOCACHE | MMAP_WRITE_COMBINE)), ..part });
+        let reprotected = parts.into_iter().map(|part| MmapRegion { prot: prot | (part.prot & MMAP_BACKING), ..part });
         t.mmap.splice(at..at, reprotected);
         coalesce(&mut t.mmap);
         if t.mmap.len() > MAX_MMAP_REGIONS {
