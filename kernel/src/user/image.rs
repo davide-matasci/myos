@@ -478,6 +478,15 @@ impl AuxV {
     }
 }
 
+/// Whether [`build_argv_stack`] takes these arguments and this environment
+/// (their number and their bytes). `exec` asks while its caller still has
+/// an image to be told no in: a script's interpreter and path are added to
+/// what the caller gave, after that was checked.
+pub(super) fn argv_fits(args: &[&[u8]], env: &[&[u8]]) -> bool {
+    let total: usize = args.iter().chain(env).map(|s| s.len() + 1).sum();
+    args.len() <= MAX_ARGC && env.len() <= MAX_ENVC && total <= MAX_EXEC_STRINGS
+}
+
 /// SysV-style user stack at process entry (`rsp % 16 == 0`):
 /// `[argc][argv…][NULL][envp…][NULL][auxv…][AT_NULL][gap][strings…]`.
 /// The strings are one block in Linux's order, ascending: argv's, then
@@ -496,13 +505,10 @@ pub(super) fn build_argv_stack(
     execfn: &[u8],
 ) -> Option<(usize, usize)> {
     const AT_EXECFN: usize = 31;
-    if args.len() > MAX_ARGC || env.len() > MAX_ENVC {
+    if !argv_fits(args, env) {
         return None;
     }
     let total: usize = args.iter().chain(env).map(|s| s.len() + 1).sum();
-    if total > MAX_EXEC_STRINGS {
-        return None;
-    }
     let stack_top = (user_base + stack_off + (USER_STACK_PAGES * PAGE) as u64) as usize;
     let stack_bot = (user_base + stack_off) as usize;
     // Leave bytes below stack_top: argv strings must not end at stack_top (unmapped).

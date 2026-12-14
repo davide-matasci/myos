@@ -40,6 +40,20 @@ exec_script() {
 }
 t -t exec,smoke exec_script exec_script
 
+# A script run with as many arguments as exec takes has two too many once
+# its interpreter and its path are in front of them. The exec is refused
+# while the caller still has its image: it used to fail after the
+# interpreter's was in, and return there. The shell that tried lives to
+# say so, or runs the script itself; it does not die of a signal.
+exec_script_args() {
+	printf '#!/bin/sh\nexit 0\n' > /tmp/script5
+	/bin/custom/sh -c 'set -- $(/bin/sbase/seq 1023); exec /tmp/script5 "$@"' > /dev/null 2>&1
+	rc=$?
+	echo "script5: $rc"
+	[ $rc -lt 128 ]
+}
+t -t exec exec_script_args exec_script_args
+
 # One open file description per open, shared by a fork's and a dup's copies
 # of the fd (POSIX): a child's writes advance the offset the parent writes
 # at next, so a redirected group's output is complete and in order, through

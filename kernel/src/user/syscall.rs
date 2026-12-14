@@ -1218,6 +1218,11 @@ fn exec_path_depth(
     if mapped.is_none() && elf::image_span(bytes).is_ok_and(|s| s.span.div_ceil(PAGE) > MAX_ELF_PAGES) {
         return None;
     }
+    // More arguments than the new image's stack takes: a script's
+    // interpreter and path came on top of what the caller was allowed.
+    if !argv_fits(arg_refs, env_refs) {
+        return None;
+    }
     // A dynamically linked image also needs its interpreter (the dynamic
     // linker: mlibc's `/lib/ld.so` for a native program, musl's for a
     // Linux one). Read it before the current image is replaced, so a
@@ -1238,6 +1243,14 @@ fn exec_path_depth(
         return None;
     }
     crate::sec::apply_exec_ctx(script_path.as_deref(), &path);
+    // From here on the process is the new program's, in the domain its
+    // exec enters and with the old image going or gone: a failure is not
+    // answered to code that is no longer the caller's, it ends the process
+    // with status 127 and a line on the console.
+    let gone = || -> ! {
+        crate::console::status_fail(&alloc::format!("exec {path}: the image cannot be set up"));
+        task::user_exit(127)
+    };
     // Past the point of no return: marked before the close-on-exec fds go,
     // as a parent waiting for one of them to close (the EOF that tells it
     // the child has exec'd) may run on another CPU at once, and must find
@@ -1311,12 +1324,12 @@ fn exec_path_depth(
                         );
                         v
                     } else {
-                        return None;
+                        gone();
                     }
                 }
             } else {
                 let Some(v) = load_user_elf(bytes, base, relocate) else {
-                    return None;
+                    gone();
                 };
                 v
             }
@@ -1329,7 +1342,7 @@ fn exec_path_depth(
             let at = mmap_base_va(base, off);
             match map_elf_unrelocated(aspace, ib, at) {
                 Some((ientry, runs)) => Some((at as usize, ientry, runs)),
-                None => return None,
+                None => gone(),
             }
         }
         None => None,
@@ -1340,7 +1353,7 @@ fn exec_path_depth(
     let program_at = match &mapped {
         Some(m) => match m.at(mmap_base_va(base, off)) {
             Some(at) => at,
-            None => return None,
+            None => gone(),
         },
         None => mmap_base_va(base, off),
     };
@@ -1357,7 +1370,7 @@ fn exec_path_depth(
                 exec_auxv(&m.head, m.size, m.lowest_at(program_at), program_entry, None),
                 program_entry,
             ),
-            None => return None,
+            None => gone(),
         },
         None => (
             exec_auxv(bytes, bytes.len(), base, entry, interp_map.as_ref().map(|m| m.0)),
@@ -1367,14 +1380,14 @@ fn exec_path_depth(
     let Some((rsp, argv)) =
         build_argv_stack(aspace, base, off, arg_refs, env_refs, aux.entries(), virt.as_bytes())
     else {
-        return None;
+        gone();
     };
     let argc = arg_refs.len();
     // A zero entry is never a valid userspace image (would sret to NULL → the
     // classic riscv64 `instruction page fault stval=0 sepc=0`). Refuse rather
     // than resume a corrupt realize/expand result.
     if entry == 0 {
-        return None;
+        gone();
     }
     // expand_user_elf / reload of a large ELF (ripgrep) is deep enough that
     // LLVM may have clobbered tp since the sync above. replace_user and
