@@ -230,7 +230,7 @@ fn may_signal(id: usize) -> bool {
     let Some(pid) = task::task_tgid(id) else {
         return false;
     };
-    pid == task::current_pid() || task::sec_ctx_of(pid).is_some_and(crate::sec::may_signal)
+    pid == task::current_pid() || crate::sec::may_signal(pid)
 }
 
 /// Deliver `sig` to every live user task in process group `pgid`.
