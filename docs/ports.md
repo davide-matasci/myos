@@ -286,6 +286,24 @@ out. Every key names the scheme (`keys=outputs-2` in `myos_hash`): a
 change to how keys are computed rebuilds everything once (`outputs-2`:
 the compile flavours of the library ports).
 
+**A pull request's run reads the registry and writes nothing to it**: its
+jobs run the pull request's own scripts, and a token that pushes could
+put anything under the key master's next build pulls (`ci.yml` gives
+them `packages: read`; the pushes are those of a push to master, the
+daily run and a dispatch of master). What such a run builds goes from
+job to job as workflow artifacts instead, the run's store: a push writes
+the tarball it would have sent, and the output hash beside it, into
+`MYOS_CI_STORE_OUT`, the job uploads that directory (`ci-store-*`), and
+every later job of the run (the second stage's plan and its port jobs,
+the build job) downloads them all into `MYOS_CI_STORE`, where
+`ci-registry.sh` looks when the registry has nothing: the plan, the
+pulls and the dependents' keys go on as if the port had been pushed. Two
+jobs that each built the same missing dependency leave two files, named
+by their output hashes, and every job takes the first by name. Nothing
+outlives the run: a port the pull request changes is built again at each
+push to it, and once more by master's run after the merge, which is the
+build the registry keeps.
+
 ## What reads the descriptors
 
 `build.rs` runs the build script of every image port that lacks one of

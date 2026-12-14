@@ -371,6 +371,13 @@ dynamic linker and the shared mlibc built there.
 
 ### What a run boots
 
+A pull request's jobs read the port caches on GHCR and cannot change
+them: the caches and the CI image are pushed only by a push to master,
+the daily run and a dispatch of master (the `ports-publish` and
+`runtime-publish` jobs of `ci.yml`, the same workflows with a token that
+writes packages). The ports a pull request's run builds reach its build
+job as artifacts (`docs/ports.md`, "Cache keys").
+
 `ci-runtime.yml` boots nothing fixed. Its `plan` job runs
 `scripts/ci-select.py`, which reads every test's tags and the paths the
 change touches, and writes the boot job's matrix. `scripts/ci-select.py
