@@ -199,7 +199,7 @@ pub fn kill(pid: isize, sig: u32) -> bool {
                 .is_some_and(|target| may_signal(&target) && task::signal_target_live(target)),
             0 => true,
             _ => {
-                let pgid = (-pid) as usize;
+                let pgid = pid.unsigned_abs();
                 (0..task::task_slots()).any(|id| {
                     task::signal_group_target(id, pgid)
                         .is_some_and(|target| may_signal(&target) && task::signal_target_live(target))
@@ -218,7 +218,7 @@ pub fn kill(pid: isize, sig: u32) -> bool {
         pgid
     } else {
         // pid < 0 → process group -pid
-        (-pid) as usize
+        pid.unsigned_abs()
     };
     // The members the caller may signal (docs/security.md: `proc(user)`).
     let mut any = false;
