@@ -1346,12 +1346,15 @@ unsafe extern "C" fn net_open(path: *const u8, path_len: usize, out: *mut u8, ou
 }
 
 /// A new conversation of `proto` (tcp, udp, icmp), netd asked for its
-/// socket: its number.
+/// socket: its number. The request names the conversation's owner (its
+/// uid, a u32), whose listeners alone may share a port with it
+/// (`SO_REUSEPORT`, docs/net.md).
 fn clone_locked(st: &mut State, proto: u8) -> Option<u16> {
     let id = alloc_conv(st, proto)?;
+    let owner = st.convs[id as usize].owner.to_le_bytes();
     // Never asked, netd would never answer: the slot would wait for its
     // CLONE_OK forever (`cloning`).
-    if !enqueue_req(&mut st.req, REQ_CLONE, id, proto, &[]) {
+    if !enqueue_req(&mut st.req, REQ_CLONE, id, proto, &owner) {
         st.convs[id as usize] = Conv::EMPTY;
         return None;
     }
