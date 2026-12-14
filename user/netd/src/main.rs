@@ -982,9 +982,15 @@ fn sweep_lingering(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, 
             }
         }
         while s.can_recv() && s.recv(|b| (b.len(), ())).is_ok() {}
+        let first = l.since.is_none();
         let since = *l.since.get_or_insert(now);
         let done = s.state() == tcp::State::Closed;
         if !done && now - since < CLOSE_GRACE {
+            return true;
+        }
+        // Aborted (`reset_socket`) and no poll since: its RST has still to
+        // leave, at the next one.
+        if first && s.remote_endpoint().is_some() {
             return true;
         }
         s.abort();
@@ -1026,6 +1032,7 @@ fn close_listener(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
     handshakes: &mut Vec<Handshake>,
+    lingering: &mut Vec<Lingering>,
     chan: usize,
     i: usize,
     turn: &mut usize,
@@ -1049,28 +1056,36 @@ fn close_listener(
                 true
             }
             None => {
-                drop_handshake(sockets, hs.handle);
+                reset_socket(sockets, lingering, hs.handle);
                 false
             }
         }
     });
     for n in parked.into_iter().flatten().map(usize::from) {
         if n < MAX_CONV && convs[n].from_accept && !convs[n].held {
-            force_free_orphan(convs, sockets, chan, n);
+            force_free_orphan(convs, sockets, lingering, chan, n);
         }
     }
 }
 
 /// Reset a connection that is nobody's (its handshake not done, or done
-/// with no room for it) and forget its socket.
-fn drop_handshake(sockets: &mut SocketSet<'_>, h: SocketHandle) {
+/// with no room for it; one its listener was offered and closed without
+/// accepting) and forget its socket, once its RST has left: smoltcp sends
+/// an aborted socket's RST at the next poll, so the socket lingers until
+/// then (`sweep_lingering`). Removed with the abort, as it used to be, it
+/// never told its peer, which held the connection for established until
+/// it next sent something: a client waiting for the server's first word
+/// waited for good (the `reuseport` smoke's, issue #816).
+fn reset_socket(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, h: SocketHandle) {
     let s = sockets.get_mut::<tcp::Socket>(h);
     // A reset to its SYN-ACK sent the socket back to Listen (smoltcp):
-    // nothing to abort, but it must not take the port's next SYN.
-    if !matches!(s.state(), tcp::State::Closed | tcp::State::Listen) {
-        s.abort();
+    // nobody to tell, but it must not take the port's next SYN.
+    if matches!(s.state(), tcp::State::Closed | tcp::State::Listen) {
+        sockets.remove(h);
+        return;
     }
-    sockets.remove(h);
+    s.abort();
+    lingering.push(Lingering { handle: h, udp: false, pending: Vec::new(), since: None });
 }
 
 /// The socket is gone: the index goes back to the pool, unless a process
@@ -1652,6 +1667,7 @@ fn drain_tcp_rx_into_rep(
 fn force_free_orphan(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
+    lingering: &mut Vec<Lingering>,
     chan: usize,
     i: usize,
 ) {
@@ -1668,13 +1684,7 @@ fn force_free_orphan(
     // data was treated as a dead orphan and discarded).
     drain_tcp_rx_into_rep(convs, sockets, chan, i);
     if let Some(h) = convs[i].handle.take() {
-        {
-            let s = sockets.get_mut::<tcp::Socket>(h);
-            if !matches!(s.state(), tcp::State::Closed) {
-                s.abort();
-            }
-        }
-        sockets.remove(h);
+        reset_socket(sockets, lingering, h);
     }
     if !matches!(convs[i].kind, Kind::Empty) {
         reply(chan, REP_STATUS, i as u16, 0, b"hangup");
@@ -1691,6 +1701,7 @@ fn force_free_orphan(
 fn hand_off(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
+    lingering: &mut Vec<Lingering>,
     nics: &Nics,
     chan: usize,
     l: usize,
@@ -1726,7 +1737,7 @@ fn hand_off(
             });
             match victim {
                 Some(v) => {
-                    force_free_orphan(convs, sockets, chan, v);
+                    force_free_orphan(convs, sockets, lingering, chan, v);
                     // Drop any queue pointer that named the freed slot; the
                     // handoff below re-queues the fresh conv instead.
                     if convs[l].accepted == Some(v as u16) {
@@ -1809,6 +1820,7 @@ fn pump_accepts(
     sockets: &mut SocketSet<'_>,
     nics: &Nics,
     handshakes: &mut Vec<Handshake>,
+    lingering: &mut Vec<Lingering>,
     chan: usize,
     now: Instant,
     turn: &mut usize,
@@ -1863,8 +1875,8 @@ fn pump_accepts(
             continue;
         }
         handshakes.remove(k);
-        if !(done && listening && hand_off(convs, sockets, nics, chan, l, h)) {
-            drop_handshake(sockets, h);
+        if !(done && listening && hand_off(convs, sockets, lingering, nics, chan, l, h)) {
+            reset_socket(sockets, lingering, h);
         }
     }
     for i in 0..MAX_CONV {
@@ -1907,15 +1919,15 @@ fn pump_accepts(
         // mute connection parked above had waited for, and the listen
         // smoke's accept got the newer one (CI #2339, riscv64-plic).
         if done && !queue_full(convs, l) && waiting(handshakes, sockets, l) == 0 {
-            if !hand_off(convs, sockets, nics, chan, l, h) {
-                drop_handshake(sockets, h);
+            if !hand_off(convs, sockets, lingering, nics, chan, l, h) {
+                reset_socket(sockets, lingering, h);
             }
         } else if handshakes.len() < SYN_BACKLOG
             && (!done || waiting(handshakes, sockets, l) < ACCEPT_WAIT)
         {
             handshakes.push(Handshake { handle: h, listener: l as u16, since: now });
         } else {
-            drop_handshake(sockets, h);
+            reset_socket(sockets, lingering, h);
         }
     }
 }
@@ -2246,7 +2258,7 @@ fn handle_req(
                 c.released = true;
             }
             if convs.get(conv as usize).is_some_and(|c| matches!(c.kind, Kind::Tcp) && c.listen_port != 0) {
-                close_listener(convs, sockets, handshakes, chan, conv as usize, turn);
+                close_listener(convs, sockets, handshakes, lingering, chan, conv as usize, turn);
             } else if (conv as usize) < MAX_CONV {
                 release_conv(convs, sockets, lingering, conv as usize);
             }
@@ -2371,7 +2383,7 @@ fn main() -> ! {
         // already pushed payload+FIN, iface.poll leaves CloseWait with RX data.
         // Orphan reclaim used to run *before* pump_sockets and treat CloseWait
         // as dead → abort discarded the bytes → userspace hangup / "no data".
-        pump_accepts(&mut convs, &mut sockets, &nics, &mut handshakes, chan, now, &mut share_turn);
+        pump_accepts(&mut convs, &mut sockets, &nics, &mut handshakes, &mut lingering, chan, now, &mut share_turn);
         pump_sockets(&mut convs, &mut sockets, chan);
         // Push segments enqueued by pump (pending flush / ACKs) same tick.
         {
@@ -2437,7 +2449,7 @@ fn main() -> ! {
                 }
             };
             if dead {
-                force_free_orphan(&mut convs, &mut sockets, chan, i);
+                force_free_orphan(&mut convs, &mut sockets, &mut lingering, chan, i);
             }
         }
 
