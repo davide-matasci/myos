@@ -114,7 +114,9 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 | `AF_INET6` | a socket on `::` takes IPv4 peers too, as `::ffff:a.b.c.d`, unless `IPV6_V6ONLY`. `inet_pton`/`inet_ntop`, `getnameinfo` (numeric) and `getifaddrs` take both families |
 
 Most `SO_*`/`TCP_*` options are ignored: smoltcp's sockets keep their own
-settings. The optional Linux layer maps Linux sockets onto the same `/net`
+settings. `SO_REUSEADDR` counts for a UDP `bind` and `SO_REUSEPORT` for a
+TCP `listen` ("Listening" below); `getsockopt` answers both. The optional
+Linux layer maps Linux sockets onto the same `/net`
 files in the kernel (`docs/linux-compat.md`, Sockets).
 
 A program that gets a socket by exec reads and writes it as a plain fd.
@@ -239,7 +241,8 @@ on an index a process still holds.
   or never.
 - A listener is freed with its socket when its last holder closes it, and
   its unaccepted connections are reset, so a restarted server does not
-  share its port with its old listener.
+  share its port with its old listener (one that shared its port on
+  purpose, with `SO_REUSEPORT`: "Listening" below).
 
 ### Listening
 
@@ -248,13 +251,33 @@ answer (`listening <port>`, which names the port for port 0):
 
 - a bare `announce port` is any IPv4 address;
 - `announce ::!port` is any IPv6 address and IPv4's too;
-- `announce ::!port v6only` is IPv6's alone.
+- `announce ::!port v6only` is IPv6's alone;
+- `reuseport` after the address (before `v6only`) is `SO_REUSEPORT`.
 
 `bind` takes the any address, 127.0.0.0/8, ::1 or one of the host's own
 (`/net/ifaddrs`); another is `EADDRNOTAVAIL`. A port another listener
 would take the same connections on is `EADDRINUSE` at `listen` (Linux says
 so at `bind`). The `listen-family` patch lets an IPv4 listener and an
 IPv6-only one share a port (nginx's `listen 80` beside `listen [::]:80`).
+
+Two listeners share a port when both sockets set `SO_REUSEPORT` before
+`listen` and are the same user's (`docs/security.md`; Linux asks for the
+same effective uid), so a server can open its new listener before it
+closes the old one (a reload: `caddy reload`, nginx's `listen ...
+reuseport`), and nobody else can take a share of its connections. Without
+the option on both, or for another user, the second `listen` is
+`EADDRINUSE` as before. netfs names the conversation's owner to netd with
+the clone; the option travels as `announce ... reuseport`.
+
+- Each connection is one listener's: those that take its address get
+  them in turn, a listener on the address itself before one on any
+  (`listener_for` in `user/netd/src/main.rs`).
+- When one of them closes, the connections it was offered and had not
+  accepted are reset, as on Linux; those not that far (the handshake not
+  done, or waiting for room in its queue) go to a listener that is left.
+- A port netd picks for port 0 is never a shared one.
+- TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`
+  command, above), not with `SO_REUSEPORT`.
 
 A connection reaches the listener only once its handshake is done, as
 Linux's accept returns only completed handshakes. Until then netd holds
@@ -279,7 +302,7 @@ the status files cannot: connections still closing after their process
 let go, ones not yet accepted, handshakes in progress. A line per index
 in use reads `N tcp|udp|icmp [STATE] flags`, then lines starting with `-`
 for handshakes (with their age in milliseconds) and orphaned closes. The
-flags (`listen`, `peer`, `held`, `released`, `queue` with a listener's
+flags (`listen`, `peer`, `reuseport`, `held`, `released`, `queue` with a listener's
 offered connection, the one behind it and the offer's sequence, `tx`,
 `sendq`, `recvq`, ...) are explained where netd writes them
 (`user/netd/src/main.rs`).
