@@ -272,6 +272,25 @@ pub fn resolve_user_path(path: &str, out: &mut [u8]) -> Result<usize, PathError>
     resolve_user_path_at(None, path, out, true)
 }
 
+/// [`resolve_user_path`] stopped before the namespace: `path` in the
+/// task's own view (canonical, absolute), symlinks followed. `out` is a
+/// [`vfs::path_buf`]. What a new namespace names its sources by, so that
+/// it can show what this one has there (`task::ns`).
+pub fn resolve_user_path_view(path: &str, out: &mut [u8]) -> Result<usize, PathError> {
+    let mut n = resolve_user_path_virtual(None, path, out)?;
+    if vfs::symlinks_possible() || out[..n].starts_with(PROC_SELF) {
+        n = follow_symlinks(out, n, true)?;
+    }
+    if trailing_slash(path) {
+        let mut real = vfs::path_buf();
+        let rn = virtual_to_real(&out[..n], &mut real)?;
+        if core::str::from_utf8(&real[..rn]).is_ok_and(trailing_slash_fails) {
+            return Err(PathError::Unresolved);
+        }
+    }
+    Ok(n)
+}
+
 /// Like [`resolve_user_path`], but a symlink in the last component is not
 /// followed (`lstat`, `readlink`, `unlink`, `rename`, `symlink`, ...).
 pub fn resolve_user_path_nofollow(path: &str, out: &mut [u8]) -> Result<usize, PathError> {

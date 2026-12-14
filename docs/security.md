@@ -216,12 +216,23 @@ sec ns /bin:read,exec /lib:read /dev/sda/data:read,write -- B
 ```
 
 - A path under no binding does not exist. A directory above bindings is
-  made up and lists only them; a bound directory lists its own entries
-  plus the names bound directly below it (how `run-myos` adds an app to
-  `/bin/custom`, `docs/packages.md`).
+  made up and lists only them, whether no binding holds it or the one
+  that does has no such directory (`/lib/fonts` over a font bound there,
+  in a tree without `/lib/fonts`); a bound directory lists its own
+  entries plus the names bound directly below it (how `run-myos` adds an
+  app to `/bin/custom`, `docs/packages.md`).
+- Of two bindings above a path the deeper one names it, whatever their
+  order.
 - A namespace only narrows: a source must be nameable by the caller, its
   rights are at most the caller's, and `mount` and `bind` need names too.
   The policy still applies.
+- A namespace made inside another shows **what its maker sees** at each
+  source: the maker's bindings below the source come with it, at the
+  same place below the new path and with at most the maker's rights
+  (`sec ns /` in a `run-myos` session keeps the session's apps, so
+  `run-myos` nests). A directory the maker's namespace makes up can be a
+  source: only the bindings below it come. A binding of the new
+  namespace covers what another shows at its path, the carried ones too.
 - It is inherited on fork and kept across exec. `chroot DIR` (libc) is a
   namespace of one binding, `DIR` at `/`.
 - `/proc/self/fd/N` names a file as the namespace does; a file it cannot
@@ -251,6 +262,9 @@ the cwd (`fchdir` fails) nor hold a program to exec.
 - Linux programs see uid and gid 0; their rights are still their user's
   and domain's.
 - A new policy needs `sec load` or a reboot.
+- A namespace holds at most 1024 bindings, those that came from its
+  maker's included (`MAX_BINDS`, `kernel/src/task/ns.rs`); its
+  description is at most 4096 bytes. `sec ns` fails beyond either.
 - Per-user `/tmp` is a namespace away (bind `/tmp/USER` at `/tmp`), but
   login does not set one up yet.
 - A process another user starts in a session (`sec as`) reaches its

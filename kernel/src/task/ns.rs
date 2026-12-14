@@ -7,7 +7,9 @@
 //! (`/` when only `/bin` is bound) is made up and only lists them. A
 //! namespace is inherited on fork, kept across exec, and only ever narrowed
 //! (`SYS_NS`, `chroot`): a binding's source is named in the caller's own
-//! namespace, with at most the caller's rights there.
+//! namespace, with at most the caller's rights there, and shows what the
+//! caller sees there, the caller's bindings below it included
+//! ([`Namespace::from_view`]).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -24,7 +26,25 @@ pub struct Binding {
 
 pub struct Namespace {
     pub binds: Vec<Binding>,
+    /// The directories above a binding that are not there in the binding
+    /// they lie under (`/lib/fonts` over a font bound there, when `/` is
+    /// the system's and it has no `/lib/fonts`): made up as well.
+    made_up: Vec<String>,
 }
+
+/// One line of a new namespace's description (`SYS_NS`): at `target`, what
+/// the caller sees at `source`, a path of its own tree (canonical,
+/// absolute, no symbolic link on the way), with at most `rights`.
+pub struct Line {
+    pub target: String,
+    pub source: String,
+    pub rights: Rights,
+}
+
+/// The most bindings a namespace holds, the ones carried over from its
+/// maker's included (docs/security.md): a namespace of namespaces would
+/// multiply them at each level otherwise.
+pub const MAX_BINDS: usize = 1024;
 
 /// Where a path of the process's tree leads.
 pub enum Mapped {
@@ -64,14 +84,105 @@ impl Clone for Namespace {
                 .iter()
                 .map(|b| Binding { target: b.target.clone(), source: b.source.clone(), rights: b.rights })
                 .collect(),
+            made_up: self.made_up.clone(),
         }
     }
 }
 
+/// The line whose view `path` of the new tree is in: the one with the
+/// longest target above it (the last of two with the same one, as
+/// [`Namespace::map`] takes the last such binding).
+fn covering(lines: &[Line], path: &str) -> Option<usize> {
+    let at = |i: usize| lines[i].target.len();
+    (0..lines.len()).filter(|&i| below(path, &lines[i].target).is_some()).max_by_key(|&i| at(i))
+}
+
+/// The directory holding `path` (`None` for `/`).
+fn parent(path: &str) -> Option<&str> {
+    match path.rfind('/')? {
+        0 if path.len() == 1 => None,
+        0 => Some("/"),
+        i => Some(&path[..i]),
+    }
+}
+
 impl Namespace {
+    /// The namespace `lines` describe to a caller in `from` (`None`: the
+    /// whole tree): at each target what the caller sees at the source. That
+    /// is the binding leading there and, carried over to the same place
+    /// below the target, each of the caller's bindings below the source
+    /// (the apps of the session `run-myos` is started in: without them the
+    /// source's own directory showed through, where they are not), all
+    /// with at most the caller's rights. A line with a deeper target
+    /// covers what another shows there, carried bindings too, as a deeper
+    /// binding does. `None` when a source is not there or the bindings are
+    /// more than [`MAX_BINDS`].
+    pub fn from_view(from: Option<&Namespace>, lines: &[Line]) -> Option<Namespace> {
+        let caller = |real: &str| from.map_or(Rights::ALL, |n| n.rights(real));
+        let mut binds = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let source = match from {
+                Some(n) => n.map(&line.source)?,
+                None => Mapped::Real(line.source.clone()),
+            };
+            // A made-up directory has nothing of its own to show: only
+            // the bindings below it are carried.
+            if let Mapped::Real(real) = source {
+                crate::fs::stat(&real)?;
+                if covering(lines, &line.target) == Some(i) {
+                    let rights = line.rights & caller(&real);
+                    binds.push(Binding { target: line.target.clone(), source: real, rights });
+                }
+            }
+            for b in from.map_or(&[][..], |n| &n.binds) {
+                let Some(rest) = below(&b.target, &line.source).filter(|rest| !rest.is_empty()) else {
+                    continue;
+                };
+                let target = join(&line.target, rest);
+                if covering(lines, &target) == Some(i) {
+                    binds.push(Binding { target, source: b.source.clone(), rights: line.rights & caller(&b.source) });
+                }
+            }
+            if binds.len() > MAX_BINDS {
+                return None;
+            }
+        }
+        let mut ns = Namespace { binds, made_up: Vec::new() };
+        ns.made_up = ns.missing_dirs();
+        Some(ns)
+    }
+
+    /// The directories above the bindings that the binding they lie under
+    /// lacks. Without them a bound file opened while the directory holding
+    /// it did not exist (`lstat`: `ENOENT`), which fontconfig, for one,
+    /// takes for a directory to skip.
+    fn missing_dirs(&self) -> Vec<String> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut missing = Vec::new();
+        for b in &self.binds {
+            let mut dir = b.target.as_str();
+            while let Some(up) = parent(dir) {
+                dir = up;
+                if seen.contains(&dir) {
+                    break;
+                }
+                seen.push(dir);
+                if let Some(Mapped::Real(real)) = self.map(dir) {
+                    if crate::fs::stat(&real).is_none() {
+                        missing.push(String::from(dir));
+                    }
+                }
+            }
+        }
+        missing
+    }
+
     /// Where `virt` (canonical, absolute) leads: the binding with the
     /// longest target above it, else a made-up directory above bindings.
     pub fn map(&self, virt: &str) -> Option<Mapped> {
+        if self.made_up.iter().any(|d| d == virt) {
+            return Some(Mapped::Synthetic);
+        }
         let best = self
             .binds
             .iter()

@@ -150,7 +150,9 @@ its own (`sec ns`, `docs/security.md`): the whole system as the caller
 sees it, plus the files of the app and of what it needs, at the paths
 they were built for. It binds the shallowest path the system lacks
 (`/lib/vim`), or a file alone where the system has the directory
-(`/bin/custom/vim`). Nothing changes for any other process.
+(`/bin/custom/vim`). Nothing changes for any other process. The view
+of a `run-myos` started inside another's (an app started from st in the
+`tinyx,dwm` session) has the outer one's apps too.
 
 - `run-myos vim FILE` runs the app's `run`.
 - `run-myos coreutils:ls` runs another program of the view's apps;

@@ -1931,6 +1931,44 @@ sec_ns() {
 		[ "$exe" = /$d/readlink ] || { echo "/$d/readlink: /proc/self/exe is $exe"; return 1; }
 	done
 }
+# A namespace made inside another shows what its maker sees there (issue
+# #759: `run-myos` from a `run-myos` session lost the session's apps, and
+# fontconfig its font directory). Inside a view of the whole tree with a
+# directory and a file bound into it, `sec ns /` keeps both, and a file
+# bound into the outer directory leaves it a directory; the outer bindings
+# follow their directory to another name; a deeper line of the inner
+# namespace covers an outer binding. Inside a view of two bindings, `/`
+# (made up there) can be the source, the rights stay the outer ones and
+# what the outer view lacks cannot be bound. And a file bound where the
+# tree has no directory is under made-up ones, which list it, no more.
+sec_ns_nested() {
+	mkdir -p /tmp/sec/app/sub /tmp/sec/other && echo app > /tmp/sec/app/sub/f && echo other > /tmp/sec/other/g || return 1
+	outer="$SEC ns / /lib/nsapp=/tmp/sec/app /bin/sbase/nsbound=/tmp/sec/disk-a --"
+	out=$($outer $SEC ns / -- /bin/custom/sh -c \
+		'[ -d /lib/nsapp ] && /bin/sbase/cat /lib/nsapp/sub/f /bin/sbase/nsbound && /bin/sbase/ls /lib/nsapp' 2>&1 | tr '\n' ' ')
+	[ "$out" = "app disk-a sub " ] || { echo "sec ns / inside: $out"; return 1; }
+	out=$($outer $SEC ns / /lib/nsapp/sub/f2=/tmp/sec/disk-b -- /bin/custom/sh -c \
+		'[ -d /lib/nsapp ] && [ -d /lib/nsapp/sub ] && /bin/sbase/cat /lib/nsapp/sub/f /lib/nsapp/sub/f2 && /bin/sbase/ls /lib/nsapp/sub' 2>&1 | tr '\n' ' ')
+	[ "$out" = "app disk-b f f2 " ] || { echo "a file bound into the outer directory: $out"; return 1; }
+	out=$($outer $SEC ns /bin /x=/lib -- /bin/sbase/cat /x/nsapp/sub/f /bin/sbase/nsbound 2>&1 | tr '\n' ' ')
+	[ "$out" = "app disk-a " ] || { echo "the outer bindings at another name: $out"; return 1; }
+	out=$($outer $SEC ns / /lib/nsapp=/tmp/sec/other -- /bin/sbase/ls /lib/nsapp 2>&1 | tr '\n' ' ')
+	[ "$out" = "g " ] || { echo "a line over an outer binding: $out"; return 1; }
+	outer="$SEC ns /bin:read,exec /tmp/sec/a=/tmp/sec/disk-a:read --"
+	out=$($outer $SEC ns / -- /bin/custom/sh -c '/bin/sbase/ls / && /bin/sbase/cat /tmp/sec/a' 2>&1 | tr '\n' ' ')
+	[ "$out" = "bin tmp disk-a " ] || { echo "a made-up source: $out"; return 1; }
+	[ "$($outer $SEC ns /bin /t=/tmp -- /bin/sbase/cat /t/sec/a)" = disk-a ] || return 1
+	! $outer $SEC ns / -- /bin/custom/sh -c 'echo x > /tmp/sec/a' 2> /dev/null || return 1
+	! $outer $SEC ns /bin /tmp/sec/disk-b -- /bin/sbase/cat /tmp/sec/disk-b 2> /dev/null || return 1
+	[ "$(cat /tmp/sec/disk-a)" = disk-a ] || return 1
+	out=$($SEC ns / /nsmade/deep/f=/tmp/sec/disk-a -- /bin/custom/sh -c \
+		'/bin/sbase/ls -ld /nsmade/deep; /bin/sbase/ls /nsmade /nsmade/deep; /bin/sbase/cat /nsmade/deep/f; /bin/sbase/mkdir /nsmade/deep/d 2> /dev/null || echo refused' 2>&1 | tr '\n' ' ')
+	case $out in
+	"dr-x"*" /nsmade/deep /nsmade: deep  /nsmade/deep: f disk-a refused ") ;;
+	*) echo "made-up directories: $out"; return 1 ;;
+	esac
+	$SEC ns / /nsmade/deep/f=/tmp/sec/disk-a -- /bin/sbase/ls / | grep -qx nsmade
+}
 # A directory fd is a capability: a program handed one its namespace
 # cannot name works beneath it with the rights it was opened with (all of
 # them, or read only), and never above it (user/c/at_smoke.c).
@@ -2012,6 +2050,7 @@ t -t sec sec_escalate sec_escalate
 t -t sec sec_wildcard sec_wildcard
 t -t sec sec_power sec_power
 t -t sec sec_ns sec_ns
+t -t sec sec_ns_nested sec_ns_nested
 t -t sec sec_cap sec_cap
 if grep -q "^linux$" /proc/modules && [ -x /bin/linux/linux-smoke ]; then
 	t -t sec,linux sec_linux sec_linux

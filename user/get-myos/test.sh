@@ -327,6 +327,20 @@ apps_global() {
 	rm -rf $R
 }
 
+# run-myos inside another run-myos's view (an app started from st in the
+# X session, issue #759): the inner view is the outer one and its own
+# apps. /lib/fonts, the outer app's, is still a directory there, which
+# fontconfig stats before it reads a font from it (WebKit drew no text,
+# with no font found), and the outer view's programs are still there.
+run_myos_nested() {
+	out=$(run-myos x11-fonts:/bin/sh -c 'run-myos x11-xft,x11-fonts:fc-match sans-serif' 2>&1)
+	case $out in
+	*'"DejaVu Sans"'*) ;;
+	*) echo "fc-match in a nested view: $out"; return 1 ;;
+	esac
+	run-myos x11-xft:/bin/sh -c 'run-myos x11-fonts:/bin/sh -c "[ -d /lib/fonts ] && [ -x /bin/custom/fc-match ]"'
+}
+
 # An archive cannot write outside the directory it is unpacked in, which
 # happens as it downloads, before its checksum can be compared: the test
 # web server's packages (src/test_www.rs, `hostile`: a file through a
@@ -360,6 +374,7 @@ t -t net,pkg apps_full apps_full
 t -t net,pkg,lua get_myos_versions get_myos_versions
 t -t net,pkg apps_set apps_set
 t -t net,pkg apps_global apps_global
+t -t net,pkg,x11-xft,x11-fonts run_myos_nested run_myos_nested
 t -t net,pkg,install boot_upgrade boot_upgrade
 t_last -t net,pkg,install boot_install
 t_last -t install boot_install_local

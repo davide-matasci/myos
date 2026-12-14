@@ -110,8 +110,9 @@ const SYS_SETTIMEOFDAY: usize = 65;
 const SYS_SETUSER: usize = 67;
 /// `ns(spec, len)`: replace the caller's namespace by the bindings of
 /// `spec`, one per line: `TARGET SOURCE RIGHTS` (`/dev/sda/data /dev/sda/data
-/// read,write`), the sources named in the current namespace, the rights
-/// at most the current ones there (`task::ns`).
+/// read,write`), the sources named in the current namespace and shown as
+/// it has them (its own bindings below them too), the rights at most the
+/// current ones there (`task::ns`).
 const SYS_NS: usize = 68;
 /// `policy_load(path, len)`: read the policy at `path` and make it the
 /// system's (`write` on `kernel.policy`).
@@ -853,7 +854,7 @@ fn sys_ns(ptr: usize, len: usize) -> usize {
     let Ok(spec) = core::str::from_utf8(&spec) else {
         return SYSERR;
     };
-    let mut binds = Vec::new();
+    let mut lines = Vec::new();
     for line in spec.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let mut w = line.split_whitespace();
         let (Some(target), Some(source), rights) = (w.next(), w.next(), w.next().unwrap_or("all")) else {
@@ -866,21 +867,20 @@ fn sys_ns(ptr: usize, len: usize) -> usize {
         let Ok(tn) = fs::vfs::resolve_against_cwd("/", target, &mut t) else {
             return SYSERR;
         };
-        // The source as the caller names it now, with no more rights than
-        // the caller has there.
-        let Ok(real) = resolve_copied_path(source) else {
+        // The source as the caller names it now, in its own view: what
+        // the new namespace shows of it is what the caller sees there.
+        let mut s = fs::vfs::path_buf();
+        let Ok(sn) = fs::resolve_user_path_view(source, &mut s) else {
             return SYSERR;
         };
-        if real.starts_with('@') || fs::stat(&real).is_none() {
-            return SYSERR;
-        }
-        let target = alloc::string::String::from(core::str::from_utf8(&t[..tn]).unwrap_or("/"));
-        let rights = rights & task::ns_rights(&real);
-        binds.push(task::ns::Binding { target, source: real, rights });
+        let path = |b: &[u8]| alloc::string::String::from(core::str::from_utf8(b).unwrap_or("/"));
+        lines.push(task::ns::Line { target: path(&t[..tn]), source: path(&s[..sn]), rights });
     }
+    let Some(ns) = task::with_ns(|from| task::ns::Namespace::from_view(from, &lines)) else {
+        return SYSERR;
+    };
     // The cwd stays where it is when the new namespace still names it, and
     // is its `/` otherwise (`chroot`).
-    let ns = task::ns::Namespace { binds };
     let keeps = resolve_copied_path(".").is_ok_and(|c| ns.to_virtual(&c).is_some());
     task::set_ns(Some(ns));
     if keeps { 0 } else { chdir_path("/") }
