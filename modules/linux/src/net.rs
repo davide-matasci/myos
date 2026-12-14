@@ -46,6 +46,7 @@ const SO_TYPE: usize = 3;
 const SO_ERROR: usize = 4;
 const SO_SNDBUF: usize = 7;
 const SO_RCVBUF: usize = 8;
+const SO_REUSEPORT: usize = 15;
 const SO_PASSCRED: usize = 16;
 const SO_PEERCRED: usize = 17;
 /// The peer's security label, groups and pidfd: what a kernel without
@@ -153,6 +154,8 @@ pub struct Sock {
     pub bound: Option<Addr>,
     /// A TCP listener: the handoff (`accepted ... <seq>`) it took last.
     pub taken: u32,
+    /// `SO_REUSEPORT`: a TCP socket's `listen` asks netd to share its port.
+    pub reuseport: bool,
 }
 
 /// No handoff taken yet.
@@ -419,6 +422,7 @@ const UNIX_SOCK: Sock = Sock {
     records: false,
     bound: None,
     taken: NO_SEQ,
+    reuseport: false,
 };
 
 /// The largest record: what the kernel hands a file in one write (a larger
@@ -1064,6 +1068,7 @@ pub fn getsockopt(fd: usize, level: usize, opt: usize, val: usize, len: usize) -
         (SOL_SOCKET, SO_ERROR) if state(&conv) == State::Failed => ECONNREFUSED as i32,
         (SOL_SOCKET, SO_SNDBUF | SO_RCVBUF) => if s.unix.is_some() { 64 << 10 } else { 8 << 10 },
         (SOL_SOCKET, SO_PASSCRED) => s.passcred as i32,
+        (SOL_SOCKET, SO_REUSEPORT) => s.reuseport as i32,
         _ => 0,
     };
     put(val, &v.to_le_bytes())?;
@@ -1071,17 +1076,21 @@ pub fn getsockopt(fd: usize, level: usize, opt: usize, val: usize, len: usize) -
     Ok(0)
 }
 
-/// `setsockopt`: `SO_PASSCRED` on a unix socket; anything else is
+/// `setsockopt`: `SO_PASSCRED` on a unix socket and `SO_REUSEPORT` on a
+/// TCP one (its `listen` shares the port, `docs/net.md`); anything else is
 /// accepted and ignored (options do not apply).
 pub fn setsockopt(fd: usize, level: usize, opt: usize, val: usize, len: usize) -> R {
     let (_, s) = sock(fd)?;
-    if (level, opt) == (SOL_SOCKET, SO_PASSCRED) && s.unix.is_some() {
+    let passcred = (level, opt) == (SOL_SOCKET, SO_PASSCRED) && s.unix.is_some();
+    let reuseport = (level, opt) == (SOL_SOCKET, SO_REUSEPORT) && s.unix.is_none() && s.stream;
+    if passcred || reuseport {
         let mut b = [0u8; 4];
         if len < 4 {
             return Err(EINVAL);
         }
         get_bytes(val, &mut b)?;
-        files::with_sock(fd, |s| s.passcred = i32::from_le_bytes(b) != 0);
+        let on = i32::from_le_bytes(b) != 0;
+        files::with_sock(fd, |s| if passcred { s.passcred = on } else { s.reuseport = on });
     }
     Ok(0)
 }
@@ -1136,7 +1145,8 @@ fn tcp_listen(fd: usize, conv: &str, s: &Sock) -> R {
     }
     let any = if s.inet6 { Addr::ANY6 } else { Addr::ANY4 };
     let mut a = s.bound.unwrap_or(any);
-    let cmd = format!("announce {}!{}", a.text(), a.port);
+    let reuseport = if s.reuseport { " reuseport" } else { "" };
+    let cmd = format!("announce {}!{}{reuseport}", a.text(), a.port);
     fs::write(&format!("{conv}/ctl"), 0, cmd.as_bytes()).ok_or(EIO)?;
     // Until netd answers, the status is the clone's (`cloned`).
     let mut answer = String::new();

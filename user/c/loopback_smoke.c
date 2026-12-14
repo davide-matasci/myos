@@ -42,6 +42,20 @@
  * polled and closed, and not where it is read, so an fd held on a
  * conversation whose slot the next `clone` gave to another user read that
  * user's bytes. Prints [ OK ] loopback owner.
+ *
+ * `loopback_smoke reuseport`: two TCP listeners on one port (issue #816).
+ * The second listen fails with EADDRINUSE unless both sockets set
+ * SO_REUSEPORT; with it on both, both listen, the connections go to one
+ * and the other in turn, and once one of them closes, a connection it was
+ * offered and had not accepted is reset and the next ones are the other's
+ * (a server's reload: its new listener is up before the old one closes).
+ * Prints [ OK ] loopback reuseport.
+ *
+ * `loopback_smoke reuseport USER PASSWORD` (the sec tests' policy again):
+ * the port is shared among one user's listeners alone. A child that
+ * becomes USER listens on a port of its own, and not, SO_REUSEPORT or
+ * not, on the one this user's listener shares. Prints [ OK ] loopback
+ * reuseport owner.
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -67,6 +81,11 @@
 #define BURST_PORT 7706
 #define SIGNALS_PORT 7707
 #define OWNER_PORT 7708
+#define REUSE_PORT 7709
+#define REUSE_PLAIN_PORT 7710
+#define REUSE_USER_PORT 7711
+/* `reuseport`: connections made while two listeners share the port. */
+#define REUSE_CONNS 8
 /* More than netd's heap held in TIME-WAIT (about 165). */
 #define BURST 200
 /* `signals`: this many writes, small and large in turn (a large one goes
@@ -649,8 +668,198 @@ static int tcp_owner(const char *user, const char *password) {
     return 0;
 }
 
+/* A TCP listener on 127.0.0.1:`port`, with SO_REUSEPORT when `share`: its
+ * fd, or -1 with the errno of the call that failed. */
+static int reuse_listener(unsigned short port, int share) {
+    struct sockaddr_in lo = addr_of(htonl(INADDR_LOOPBACK), port);
+    int one = 1;
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (l < 0) {
+        return -1;
+    }
+    if ((share && setsockopt(l, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0)
+        || bind(l, (struct sockaddr *)&lo, sizeof lo) < 0 || listen(l, 4) < 0) {
+        int err = errno;
+        close(l);
+        errno = err;
+        return -1;
+    }
+    return l;
+}
+
+/* Which of listeners `a` and `b` (-1: none) has a connection to accept: 0
+ * or 1, or -1 when neither has one within 5 s. */
+static int offered(int a, int b) {
+    struct pollfd p[2] = { { a, POLLIN, 0 }, { b, POLLIN, 0 } };
+    if (poll(p, b < 0 ? 1 : 2, 5000) <= 0) {
+        return -1;
+    }
+    return (p[0].revents & POLLIN) ? 0 : (p[1].revents & POLLIN) ? 1 : -1;
+}
+
+/* A new connection to 127.0.0.1:`port`, or -1. */
+static int connect_to(unsigned short port) {
+    struct sockaddr_in to = addr_of(htonl(INADDR_LOOPBACK), port);
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    if (c >= 0 && connect(c, (struct sockaddr *)&to, sizeof to) < 0) {
+        int err = errno;
+        close(c);
+        errno = err;
+        return -1;
+    }
+    return c;
+}
+
+/* Accept `c`'s connection on `l` and pass two bytes over it; both closed. */
+static int reuse_exchange(int l, int c) {
+    char buf[8];
+    int s = accept(l, NULL, NULL);
+    int ok = s >= 0 && write(c, "hi", 2) == 2 && read(s, buf, sizeof buf) == 2 && memcmp(buf, "hi", 2) == 0;
+    int err = errno;
+    close(c);
+    if (s >= 0) {
+        close(s);
+    }
+    errno = err;
+    return ok ? 0 : -1;
+}
+
+static int tcp_reuseport(void) {
+    struct pollfd p;
+    char buf[8];
+    int got[2] = { 0, 0 };
+    int on = 0;
+    socklen_t len = sizeof on;
+    int l[2];
+    int plain, c, who, rest;
+    /* Not shared unless both listeners asked, whichever came first. */
+    plain = reuse_listener(REUSE_PLAIN_PORT, 0);
+    if (plain < 0) {
+        return fail("reuseport: a listener without the option");
+    }
+    errno = 0;
+    if (reuse_listener(REUSE_PLAIN_PORT, 1) >= 0 || errno != EADDRINUSE) {
+        return fail("reuseport: no EADDRINUSE beside a listener that did not ask");
+    }
+    close(plain);
+    l[0] = reuse_listener(REUSE_PORT, 1);
+    if (l[0] < 0) {
+        return fail("reuseport: the first listener");
+    }
+    errno = 0;
+    if (reuse_listener(REUSE_PORT, 0) >= 0 || errno != EADDRINUSE) {
+        return fail("reuseport: no EADDRINUSE for a listener that did not ask");
+    }
+    l[1] = reuse_listener(REUSE_PORT, 1);
+    if (l[1] < 0) {
+        return fail("reuseport: the second listener");
+    }
+    if (getsockopt(l[1], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1) {
+        return fail("reuseport: getsockopt");
+    }
+    /* Each connection is one listener's; both get some. */
+    for (int i = 0; i < REUSE_CONNS; i++) {
+        if ((c = connect_to(REUSE_PORT)) < 0) {
+            return fail("reuseport: connect");
+        }
+        if ((who = offered(l[0], l[1])) < 0) {
+            return fail("reuseport: a connection neither listener was offered");
+        }
+        if (reuse_exchange(l[who], c) < 0) {
+            return fail("reuseport: exchange");
+        }
+        got[who]++;
+    }
+    if (got[0] == 0 || got[1] == 0) {
+        printf("[ FAIL ] loopback reuseport: %d connections to the first listener, %d to the second\n",
+               got[0], got[1]);
+        return 1;
+    }
+    /* One closes with a connection it was offered and did not accept: that
+     * connection is reset, and the other listener has the port. */
+    if ((c = connect_to(REUSE_PORT)) < 0 || (who = offered(l[0], l[1])) < 0) {
+        return fail("reuseport: a connection to leave unaccepted");
+    }
+    close(l[who]);
+    rest = l[!who];
+    p.fd = c;
+    p.events = POLLIN;
+    p.revents = 0;
+    if (poll(&p, 1, 5000) != 1 || read(c, buf, sizeof buf) > 0) {
+        return fail("reuseport: a connection outlived the listener that had not accepted it");
+    }
+    close(c);
+    for (int i = 0; i < 3; i++) {
+        if ((c = connect_to(REUSE_PORT)) < 0) {
+            return fail("reuseport: connect after one listener closed");
+        }
+        if (offered(rest, -1) != 0) {
+            return fail("reuseport: a connection the listener left was not offered");
+        }
+        if (reuse_exchange(rest, c) < 0) {
+            return fail("reuseport: exchange after one listener closed");
+        }
+    }
+    close(rest);
+    return 0;
+}
+
+static int tcp_reuseport_owner(const char *user, const char *password) {
+    int status = 0;
+    int l = reuse_listener(REUSE_PORT, 1);
+    if (l < 0) {
+        return fail("reuseport owner: listener");
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (myos_setuser(user, password) != 0) {
+            _exit(2);
+        }
+        /* The other user listens, on a port nobody has... */
+        if (reuse_listener(REUSE_USER_PORT, 1) < 0) {
+            _exit(3);
+        }
+        /* ...and not on this one. */
+        errno = 0;
+        if (reuse_listener(REUSE_PORT, 1) >= 0) {
+            _exit(4);
+        }
+        _exit(errno == EADDRINUSE ? 0 : 5);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        return fail("reuseport owner: child");
+    }
+    close(l);
+    switch (WEXITSTATUS(status)) {
+    case 0:
+        return 0;
+    case 2:
+        return fail("reuseport owner: becoming the other user");
+    case 3:
+        return fail("reuseport owner: the other user's listener on a free port");
+    case 4:
+        return fail("reuseport owner: another user's listener shares the port");
+    default:
+        return fail("reuseport owner: the other user's listen failed otherwise than with EADDRINUSE");
+    }
+}
+
 int main(int argc, char **argv) {
     in_addr_t own;
+    if (argc == 4 && strcmp(argv[1], "reuseport") == 0) {
+        if (tcp_reuseport_owner(argv[2], argv[3])) {
+            return 1;
+        }
+        printf("[ OK ] loopback reuseport owner\n");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
+        if (tcp_reuseport()) {
+            return 1;
+        }
+        printf("[ OK ] loopback reuseport\n");
+        return 0;
+    }
     if (argc == 4 && strcmp(argv[1], "owner") == 0) {
         if (tcp_owner(argv[2], argv[3])) {
             return 1;

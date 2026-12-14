@@ -1779,7 +1779,7 @@ sec_net_checks() {
 		sleep 1
 		i=$((i + 1))
 	done
-	sec_net_peek && sec_net_held
+	sec_net_peek && sec_net_held && sec_net_reuseport
 	rc=$?
 	rm -f /tmp/sec-net
 	wait $holder
@@ -1807,6 +1807,13 @@ sec_net_peek() {
 sec_net_held() {
 	/bin/etc/loopback_smoke owner bob bob-pw > /tmp/sec-net.held 2>&1 || { cat /tmp/sec-net.held; rm -f /tmp/sec-net.held; return 1; }
 	rm -f /tmp/sec-net.held
+}
+# Nor a share of a port: a listener with SO_REUSEPORT shares it with its
+# own user's listeners, and bob's listen there is EADDRINUSE
+# (loopback_smoke.c).
+sec_net_reuseport() {
+	/bin/etc/loopback_smoke reuseport bob bob-pw > /tmp/sec-net.port 2>&1 || { cat /tmp/sec-net.port; rm -f /tmp/sec-net.port; return 1; }
+	rm -f /tmp/sec-net.port
 }
 # A terminal is its session's user's (issue #442): alice opens neither
 # this session's (root's, ttyS0) nor a getty's (system's, tty1) nor one no
