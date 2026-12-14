@@ -364,6 +364,10 @@ pub mod task {
                 .collect(),
         )
     }
+    /// The capacity of the pipe or FIFO behind `fd`; `None` for any other fd.
+    pub fn fd_pipe_size(fd: usize) -> Option<usize> {
+        api().fd_pipe_size(fd)
+    }
     pub fn pipe_open() -> Option<(usize, usize)> {
         let (mut r, mut w) = (0usize, 0usize);
         (api().pipe_open(&mut r, &mut w) == 0).then_some((r, w))

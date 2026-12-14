@@ -133,7 +133,8 @@ pub use sleep_lock::{SleepGuard, SleepLock};
 /// longer the `poll` sleepers with them ([`KernelApi::wake_any`] does).
 /// 74: a signal's sender: [`SignalDelivery::pid`] and `uid`, and
 /// [`KernelApi::signal_take`]'s `from`.
-pub const ABI_VERSION: u32 = 74;
+/// 75: a pipe's capacity ([`KernelApi::fd_pipe_size`]).
+pub const ABI_VERSION: u32 = 75;
 
 /// [`ModuleVfsOps::mmap`]: map the page uncached, as device registers
 /// (x86 PCD|PWT, aarch64 Device-nGnRE; riscv64 takes it from the
@@ -1316,6 +1317,10 @@ pub struct KernelApi {
     pub ptimer_get: unsafe extern "C" fn(id: usize, left: *mut u64, every: *mut u64, overrun: *mut u32) -> i32,
     /// Delete timer `id`. 0, or negative for no such timer.
     pub ptimer_delete: unsafe extern "C" fn(id: usize) -> i32,
+    // --- ABI 75: a pipe's capacity ---
+    /// How many bytes the pipe or FIFO `fd` is an end of holds when it is
+    /// full, or negative when `fd` is not one.
+    pub fd_pipe_size: unsafe extern "C" fn(fd: usize) -> i32,
 }
 
 /// A PCI function's I/O registers ([`KernelApi::pci_io_map`]): ports on
@@ -1865,6 +1870,11 @@ impl KernelApi {
 
     pub fn ptimer_delete(&self, id: usize) -> bool {
         unsafe { (self.ptimer_delete)(id) == 0 }
+    }
+
+    pub fn fd_pipe_size(&self, fd: usize) -> Option<usize> {
+        let n = unsafe { (self.fd_pipe_size)(fd) };
+        (n >= 0).then_some(n as usize)
     }
 
     pub fn signal_kill(&self, pid: isize, sig: u32) -> i32 {

@@ -293,6 +293,13 @@ pub fn write(id: usize, data: &[u8]) -> usize {
     n
 }
 
+/// How many bytes the pipe holds when it is full (`F_GETPIPE_SZ`), or
+/// `None` for no such pipe.
+pub fn capacity(id: usize) -> Option<usize> {
+    let pipes = PIPES.lock();
+    pipes.get(id).and_then(|s| s.as_ref()).map(|p| p.data.len())
+}
+
 pub fn read_closed(id: usize) -> bool {
     let pipes = PIPES.lock();
     pipes

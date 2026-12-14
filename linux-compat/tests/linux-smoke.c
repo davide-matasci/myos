@@ -1811,6 +1811,45 @@ static void check_copy_calls(void) {
     unlink(b);
 }
 
+/* A pipe's size (issue #771): F_GETPIPE_SZ is what a non-blocking writer
+ * puts in before EAGAIN, and at least the 64 KiB programs take for granted
+ * (bash writes a here-document that fits whole, before its reader starts);
+ * F_SETPIPE_SZ answers with the size the pipe then has, or with EPERM past
+ * the limit; neither is for an fd that is not a pipe. */
+static void check_pipe_size(void) {
+    int p[2], q[2];
+    char kb[1024];
+    memset(kb, 'p', sizeof kb);
+    check(pipe2(p, O_NONBLOCK) == 0 && pipe(q) == 0, "pipe size: the pipes");
+    long size = fcntl(p[1], F_GETPIPE_SZ);
+    check(size >= 65536 && fcntl(p[0], F_GETPIPE_SZ) == size, "F_GETPIPE_SZ: 64 KiB or more, on either end");
+    long fit = 0;
+    ssize_t n;
+    while ((n = write(p[1], kb, sizeof kb)) > 0) {
+        fit += n;
+    }
+    check(n == -1 && errno == EAGAIN && fit == size, "F_GETPIPE_SZ: what a non-blocking writer fills");
+    long set = fcntl(q[1], F_SETPIPE_SZ, 4096);
+    check(set >= 4096 && fcntl(q[0], F_GETPIPE_SZ) == set, "F_SETPIPE_SZ: the size the pipe has then");
+    errno = 0;
+    long big = fcntl(q[1], F_SETPIPE_SZ, 1 << 30);
+    check(big >= 1 << 30 || (big == -1 && errno == EPERM && fcntl(q[1], F_GETPIPE_SZ) == set),
+          "F_SETPIPE_SZ past the limit: EPERM, the size as it was");
+    const char *name = "/tmp/linux-smoke.pipe-size";
+    int ev = eventfd(0, 0), file = open(name, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    errno = 0;
+    check(ev >= 0 && fcntl(ev, F_GETPIPE_SZ) == -1 && errno == EBADF, "F_GETPIPE_SZ on an eventfd: EBADF");
+    errno = 0;
+    check(file >= 0 && fcntl(file, F_SETPIPE_SZ, 4096) == -1 && errno == EBADF, "F_SETPIPE_SZ on a file: EBADF");
+    close(p[0]);
+    close(p[1]);
+    close(q[0]);
+    close(q[1]);
+    close(ev);
+    close(file);
+    unlink(name);
+}
+
 static void check_argv_layout(char *self) {
     pid_t pid = fork();
     if (pid == 0) {
@@ -3109,6 +3148,7 @@ int main(int argc, char **argv) {
     check_toolchain_calls(argv[0]);
     check_fork_vs_fds();
     check_misc_calls();
+    check_pipe_size();
     check_path_max();
     check_pdeathsig();
     check_clocks();

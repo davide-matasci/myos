@@ -447,6 +447,11 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   the kernel whether a pipe, an event fd or a terminal is ready (a
   terminal on a keyboard without interrupts is checked every 10 ms while
   they wait); any other file is always ready.
+- **A pipe holds 64 KiB**, Linux's default, and has no other size.
+  `fcntl`'s `F_GETPIPE_SZ` reports it (bash asks before it writes a
+  here-document into a pipe). `F_SETPIPE_SZ` answers with it for any size
+  up to it and fails with `EPERM` for a larger one, as Linux does past
+  `pipe-max-size`: a pipe neither grows nor shrinks.
 - **Terminals** a program inherits (a login shell's fd 0) have the
   `fstat` of their device file, so `ttyname` finds them, in a root too:
   `/proc/self/fd/N` names the system's `/dev` through the root's bind of

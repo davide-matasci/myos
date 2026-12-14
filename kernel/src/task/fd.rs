@@ -1422,6 +1422,15 @@ pub fn fd_kind(fd: usize) -> Option<FdKind> {
     })
 }
 
+/// The capacity of the pipe or FIFO `fd` is an end of, in bytes; `None`
+/// when it is not one (a personality module's `F_GETPIPE_SZ`).
+pub fn fd_pipe_size(fd: usize) -> Option<usize> {
+    match with_process_mut(|t| t.fds.get(fd).copied())? {
+        FdEntry::PipeRead(id) | FdEntry::PipeWrite(id) => pipe::capacity(id),
+        _ => None,
+    }
+}
+
 /// What `fd` is open on, as `/proc/self/fd/N` names it: a path for a file
 /// or a terminal (`/dev/console/data`, `/dev/pts/N/data`, the master end as
 /// `/dev/pts/N/master`), an event, timer, wait set or signal fd

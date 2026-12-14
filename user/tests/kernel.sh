@@ -2276,6 +2276,28 @@ lx_dev_fd() {
 	want=$(printf 'subst\nstdin\nsame\nstderr')
 	[ "$out" = "$want" ] || { echo "$out"; return 1; }
 }
+# A here-string in that bash (issue #771): one that fits a pipe is written
+# to it whole before the command that reads it starts, and what fits is
+# what F_GETPIPE_SZ says (bash hung on 5 KiB when a pipe held 4 KiB and
+# did not say); a longer one goes through a file in /tmp. Every byte
+# arrives either way. Killed after 60 s should it hang again.
+lx_here_string() {
+	alpine_disk || return 1
+	mkdir -p /tmp/alpine/python/tmp
+	linux --root /tmp/alpine/python bash -c 'for n in 20000 200000; do
+		x=$(head -c $n /dev/zero | tr "\0" a)
+		got=$(wc -c <<<"$x")
+		[ "$got" = $((n + 1)) ] || { echo "$n bytes: $got arrived"; exit 1; }
+	done' &
+	hpid=$!
+	i=0
+	while [ $i -lt 60 ] && kill -0 $hpid 2>/dev/null; do
+		sleep 1
+		i=$((i + 1))
+	done
+	kill $hpid 2>/dev/null
+	wait $hpid
+}
 # ... and its sockets: DNS (musl over UDP) and an HTTP GET (TCP) from the
 # launcher's test server (src/test_www.rs).
 lx_python_net() {
@@ -2442,6 +2464,7 @@ if linux_loaded && [ -x /bin/linux/linux-smoke ]; then
 	t -t linux,python,alpine-disk alpine_python lx_python
 	t -t linux,alpine-disk,timers alpine_timeout lx_timeout
 	t -t linux,alpine-disk,dev-fd alpine_dev_fd lx_dev_fd
+	t -t linux,alpine-disk alpine_here_string lx_here_string
 	t -t linux,python,alpine-disk,net,netfs alpine_python_net lx_python_net
 	t -t linux,python,alpine-disk,events alpine_python_asyncio lx_python_asyncio
 	t -t linux,x11,pkg,alpine-disk,tinyx alpine_x11 lx_x11

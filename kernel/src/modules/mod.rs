@@ -164,6 +164,7 @@ static API: KernelApi = KernelApi {
     ptimer_set: api_ptimer_set,
     ptimer_get: api_ptimer_get,
     ptimer_delete: api_ptimer_delete,
+    fd_pipe_size: api_fd_pipe_size,
 };
 
 /// Modules that print their own `[ OK ]` line (only when they found a
@@ -1264,6 +1265,10 @@ unsafe extern "C" fn api_fd_kind(fd: usize, size: *mut usize) -> i32 {
 
 unsafe extern "C" fn api_fd_poll_bits(fd: usize) -> i32 {
     crate::task::fd_poll_bits(fd).map_or(-1, |b| b as i32)
+}
+
+unsafe extern "C" fn api_fd_pipe_size(fd: usize) -> i32 {
+    crate::task::fd_pipe_size(fd).map_or(-1, |n| n.min(i32::MAX as usize) as i32)
 }
 
 unsafe extern "C" fn api_power_register(action: u32, name: StrRef, method: unsafe extern "C" fn()) -> i32 {

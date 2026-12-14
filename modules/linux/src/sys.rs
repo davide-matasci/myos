@@ -1357,6 +1357,8 @@ pub fn fcntl(fd: usize, cmd: usize, arg: usize) -> R {
     const F_OFD_SETLK: usize = 37;
     const F_OFD_SETLKW: usize = 38;
     const F_DUPFD_CLOEXEC: usize = 1030;
+    const F_SETPIPE_SZ: usize = 1031;
+    const F_GETPIPE_SZ: usize = 1032;
     const F_ADD_SEALS: usize = 1033;
     const F_GET_SEALS: usize = 1034;
     if task::fd_kind(fd).is_none() {
@@ -1391,7 +1393,24 @@ pub fn fcntl(fd: usize, cmd: usize, arg: usize) -> R {
         F_OFD_SETLKW => record_lock(fd, arg, myos_abi::MYOS_LOCKCTL_WAIT, true),
         F_ADD_SEALS => seals(fd, Some(arg as u32)),
         F_GET_SEALS => seals(fd, None),
+        F_GETPIPE_SZ => task::fd_pipe_size(fd).ok_or(EBADF),
+        F_SETPIPE_SZ => set_pipe_size(fd, arg as u32),
         _ => Err(EINVAL),
+    }
+}
+
+/// `F_SETPIPE_SZ`: a pipe has one size here (the kernel's ring, 64 KiB),
+/// so this answers as a Linux whose `pipe-max-size` is that, and which
+/// rounds every smaller request up to it: the size the pipe has, as
+/// `F_GETPIPE_SZ` reports it, or `EPERM` for a larger one (what a program
+/// that asks for 1 MiB to go faster expects where it may not have it).
+/// `EBADF` for an fd that is not a pipe, and `EINVAL` past 2 GiB, as Linux.
+fn set_pipe_size(fd: usize, want: u32) -> R {
+    let size = task::fd_pipe_size(fd).ok_or(EBADF)?;
+    match want as usize {
+        n if n > 1 << 31 => Err(EINVAL),
+        n if n > size => Err(EPERM),
+        _ => Ok(size),
     }
 }
 
