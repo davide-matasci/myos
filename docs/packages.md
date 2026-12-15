@@ -204,11 +204,11 @@ everyone, so they need `write` on `kernel.mounts`, which is root's
 `cargo run -- packages` builds the packages into `target/packages/` for
 the three arches (`src/packages.rs`, sharing the initramfs packer's
 descriptor code). It packs every port with `PORT_FILES`, image ports
-included, so the mechanism is tested while a port is in the image. It
-runs each package's build script first, which builds what is not current.
-A test boot that serves the packages (`cargo run -- test` with a `net`
-test) does not: it packs what is built for its arch, builds only a
-package that is missing, and names the ones that are not current.
+included, so the mechanism is tested while a port is in the image. Local builds
+check the package stamps in dependency order. A missing or stale package
+runs its build script and must pass the check before packing. A test boot
+that serves packages (`cargo run -- test` with a `net` test) checks and
+refreshes only the requested arch for ports with per-arch builds.
 
 | File | Content |
 |------|---------|

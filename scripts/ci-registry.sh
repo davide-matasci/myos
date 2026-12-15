@@ -231,7 +231,16 @@ fetch_manifest() {
   fi
   MYOS_LEGACY_HASH=""
   MYOS_READ_REF="$_fm_tag"
-  MYOS_MANIFEST="$(oras manifest fetch "$MYOS_READ_REF" 2>/dev/null)"
+  if [ -n "${3:-}" ]; then
+    # For a pull, keep the exact bytes (including trailing newlines) so
+    # both the download and any repair refer to this immutable manifest.
+    oras manifest fetch "$_fm_tag" --output "$3" >/dev/null 2>&1 || return 1
+    _fm_sha="$(sha256sum <"$3" | cut -d ' ' -f1)" || return 1
+    MYOS_READ_REF="${_fm_tag%:*}@sha256:$_fm_sha"
+    MYOS_MANIFEST="$(cat "$3")"
+  else
+    MYOS_MANIFEST="$(oras manifest fetch "$MYOS_READ_REF" 2>/dev/null)"
+  fi
 }
 
 # Only the input key changed. Check both stamps against the pinned
@@ -483,25 +492,27 @@ try_public_package() (
   done
 )
 
-force_replace_marker() (
+repair_marker() (
   # Prefer runner temp /tmp — never under target/ (builds may wipe it).
   base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
   printf '%s' "${base%/}/myos-ci-registry-replace-$1"
 )
 
-mark_force_replace() {
-  printf '%s\n' "$2" >"$(force_replace_marker "$1")"
-}
-
-clear_force_replace() {
-  rm -f "$(force_replace_marker "$1")"
-}
-
-needs_force_replace() {
-  # Presence alone: pull may have stored a different hash if stamps used to be
-  # non-deterministic across the same job.
-  [ -f "$(force_replace_marker "$1")" ]
-}
+# Print the current digest, or nothing for a confirmed miss. An outage
+# must never look like permission to publish over an existing tag.
+registry_digest() (
+  if result="$(oras resolve "$1" 2>&1)"; then
+    case "$result" in
+      sha256:*) echo "$result"; return 0 ;;
+    esac
+  else
+    case "$result" in
+      *"failed to resolve digest:"*": not found"|*"MANIFEST_UNKNOWN"*) return 0 ;;
+    esac
+  fi
+  echo "registry push failed: cannot resolve $1: $result" >&2
+  return 1
+)
 
 # 0 when the registry has PORT at its current input hash (manifest only, no
 # download): what the CI plan asks before running a toolchain job.
@@ -534,11 +545,13 @@ cmd_login() {
 
 cmd_pull() (
   port="$1"
+  marker="$(repair_marker "$port")"
+  rm -f "$marker" || return 1
   if ! hash="$(port_hash "$port")"; then
     echo "registry miss ${port}: its key is undefined (a dependency's outputs are not built here nor in the registry)"
     return 0
   fi
-  clear_force_replace "$port"
+
   ensure_oras
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
   tarball=""
@@ -547,7 +560,7 @@ cmd_pull() (
   # Anonymous fetch only when no token (public packages / empty GHCR).
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] && ! oras_login; then
     miss="login failed"
-  elif ! fetch_manifest "$port" "$hash"; then
+  elif ! fetch_manifest "$port" "$hash" "$tmp/manifest.json"; then
     miss="no manifest"
   elif ! oras pull "$MYOS_READ_REF" -o "$tmp" >/dev/null 2>&1; then
     miss="pull failed"
@@ -568,14 +581,12 @@ cmd_pull() (
   fi
   if [ -n "$miss" ]; then
     rm -rf "$tmp"
-    mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: ${miss} ${hash}"
     return 0
   fi
   mkdir -p "$ROOT/target"
   if ! tar -C "$ROOT" --zstd --no-same-owner -xf "$tarball" 2>/dev/null; then
     rm -rf "$tmp"
-    mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: extract failed ${hash}"
     return 0
   fi
@@ -586,7 +597,6 @@ cmd_pull() (
     return 0
   fi
   if port_is_current "$port"; then
-    clear_force_replace "$port"
     # The output hash, as the registry has it (the artifact's own stamp
     # says the same; one without is recorded from its files).
     if has_outputs_key "$port"; then
@@ -602,7 +612,6 @@ cmd_pull() (
     fi
     echo "registry hit ${port} ${hash}${stored:+ (from the store of this run)}${MYOS_LEGACY_HASH:+ (ABI migration)}"
   else
-    mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: not current after extract ${hash}"
     # Name what the package lacks: the port is rebuilt (or completed) and
     # pushed in its place, and the log says why.
@@ -612,10 +621,13 @@ cmd_pull() (
     done <<EOF
 $(port_members "$port" | awk 'NF && !seen[$0]++')
 EOF
-    # Nothing: no package of this port can be current then, and it would
-    # be built in every run without a word (c-smokes-mlibc was, for two
-    # programs its freshness check asked for and PORT_OUTPUTS did not name).
-    if [ -z "$lacks" ]; then
+    # Neither a store artifact nor a pinned migration digest proves
+    # anything about the contents of the current tag.
+    if [ -n "$lacks" ]; then
+      if [ -z "$stored" ] && [ -z "$MYOS_LEGACY_HASH" ]; then
+        printf '%s %s\n' "$(registry_ref "$port" "$hash")" "${MYOS_READ_REF##*@}" >"$marker"
+      fi
+    else
       echo "registry pull ${port}: every member is there: its freshness check asks for more than its PORT_OUTPUTS name, or for another port's files"
       [ -z "${GITHUB_ACTIONS:-}" ] \
         || echo "::warning title=registry package never current::${port} is not current with every member of its package extracted: see its PORT_OUTPUTS and its myos_*_is_current"
@@ -651,24 +663,18 @@ cmd_push() (
     echo "registry push failed ${port}: login failed" >&2
     return 1
   fi
-  replace=""
-  if oras manifest fetch "$ref" >/dev/null 2>&1; then
-    if needs_force_replace "$port" "$hash"; then
-      # The push below moves the tag to this build's package. Not a delete
-      # first: the one there was left the tag on GHCR, without a word, and
-      # the tag then read as "pushed meanwhile" below, so that a package
-      # the pull had found unusable was never replaced and its port was
-      # built again in every run.
-      echo "registry replace ${port}: remote present but pull marked replace ${hash}"
-      replace=1
-    else
+  marker="$(repair_marker "$port")"
+  before="$(registry_digest "$ref")" || return 1
+  if [ -n "$before" ]; then
+    if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "$ref $before" ]; then
       echo "registry skip push ${port}: already present ${hash}"
       return 0
     fi
+    echo "registry repair ${port}: missing members in $ref@$before"
   fi
   # The output hash, in the outputs stamp (packed below) and on the manifest.
   if has_outputs_key "$port"; then
-    outputs="$(myos_outputs_record "$port")"
+    outputs="$(myos_outputs_record "$port")" || return 1
     cache_outputs "$port" "$hash" "$outputs"
     set -- --annotation "${ORAS_OUTPUTS_ANNOTATION}=${outputs}"
   fi
@@ -682,13 +688,23 @@ cmd_push() (
   fi
   # zstd on every core: the kernels package (the disk images) is large;
   # the images are sparse (their partitions mostly unwritten), kept so.
-  tar -C "$ROOT" --sparse -I 'zstd -T0' -cf "$tmp/${port}.tar.zst" -T "$list"
-  # The jobs that found the same dependency missing build it in parallel,
-  # and the pack takes long enough (a minute for a large port) for every
-  # one of them to have seen the tag empty above: ask again (but when
-  # the package there is the one this push replaces).
-  if [ -z "$replace" ] && oras manifest fetch "$ref" >/dev/null 2>&1; then
+  if ! tar -C "$ROOT" --sparse -I 'zstd -T0' -cf "$tmp/${port}.tar.zst" -T "$list"; then
     rm -rf "$tmp"
+    echo "registry push failed ${port}: pack failed" >&2
+    return 1
+  fi
+  # Packing takes up to a minute. Another job may have published or
+  # repaired this tag in the meantime.
+  if ! after="$(registry_digest "$ref")"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  if [ "$after" != "$before" ]; then
+    rm -rf "$tmp"
+    if [ -z "$after" ]; then
+      echo "registry skip push ${port}: tag removed meanwhile"
+      return 0
+    fi
     echo "registry skip push ${port}: already present ${hash} (pushed meanwhile)"
     return 0
   fi
@@ -717,7 +733,7 @@ cmd_push() (
     return 1
   fi
   try_public_package "$port"
-  clear_force_replace "$port"
+  rm -f "$marker"
   rm -rf "$tmp"
   # A registry has no "put if absent": a push between the check and ours
   # was overwritten, and one after ours overwrote it. The tag's record now

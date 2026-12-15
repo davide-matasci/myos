@@ -184,3 +184,10 @@ done
 if sh scripts/ci-registry.sh exists llvm:aarch64; then exit 1; fi
 bump mlibc
 sh scripts/ci-registry.sh plan llvm:x86_64 | grep -q '^llvm:x86_64 missing$'
+
+# Keep the simulated LLVM builds and pushes out of the real plan's log.
+if ! sh "$ROOT/scripts/check-package-cache.sh" >cache.log 2>&1; then
+  cat cache.log >&2
+  exit 1
+fi
+echo 'check-package-abi: local freshness and registry repair tests passed'

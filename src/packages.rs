@@ -58,56 +58,19 @@ pub const MIRROR_PORT: u16 = 8765;
 /// packages of the image's ports are how the mechanism is tested while
 /// they are in the image.
 pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
-    report_stale(manifest_dir, arch);
+    prepare_packages(manifest_dir, Some(arch));
     pack_arch(manifest_dir, arch)
 }
 
-// A test boot serves the packages there are, for its one arch: it names
-// the ones whose stamp is no longer the tree's (a binary of an earlier
-// ABI generation among them) and leaves their builds, hours for some and
-// of every arch, to `cargo run -- packages` or their scripts. One that is
-// missing is still built (`ensure_built`).
-fn report_stale(manifest_dir: &Path, arch: &str) {
-    let script = r#". scripts/myos-c-userspace-lib.sh
-myos_ports_lib
-for name in $(myos_port_names package); do
-  myos_port_load "$name"
-  [ -n "$PORT_BUILD" ] || continue
-  piece="$name"
-  [ "$PORT_ARCH_JOBS" = 1 ] && piece="$name:$1"
-  myos_piece_is_current "$piece" 2>/dev/null || echo "$name"
-done"#;
-    let list = Command::new("sh")
-        .args(["-c", script, "stale", arch])
-        .env("ROOT", manifest_dir)
+// CI already checked the pieces as it built or pulled them.
+fn prepare_packages(manifest_dir: &Path, arch: Option<&str>) {
+    let status = Command::new("sh")
+        .arg("scripts/prepare-packages.sh")
+        .args(arch)
         .current_dir(manifest_dir)
-        .output()
-        .expect("list stale packages");
-    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
-    let stale: Vec<&str> = std::str::from_utf8(&list.stdout).expect("stale package list").lines().collect();
-    if !stale.is_empty() {
-        eprintln!(
-            "==> packages: served as built, though not current (their build scripts, or `cargo run -- packages`): {}",
-            stale.join(" ")
-        );
-    }
-}
-
-// Checking for files alone can silently republish a binary from a previous
-// ABI generation. Ask the scripts once, in dependency order, so that the
-// same stamps govern a local `cargo run -- packages` and a CI build. CI
-// already did this.
-fn prepare_packages(manifest_dir: &Path) {
-    let list = Command::new("sh")
-        .args(["scripts/ports.sh", "--build-list", "package"])
-        .current_dir(manifest_dir)
-        .output()
-        .expect("list package builds");
-    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
-    for line in std::str::from_utf8(&list.stdout).expect("package build list").lines() {
-        let (_, script) = line.split_once(' ').expect("package build script");
-        run_build(manifest_dir, script);
-    }
+        .status()
+        .expect("prepare packages");
+    assert!(status.success(), "package freshness check failed");
 }
 
 fn pack_arch(manifest_dir: &Path, arch: &str) -> PathBuf {
@@ -333,7 +296,7 @@ pub fn build_all(manifest_dir: &Path) -> PathBuf {
         });
         return manifest_dir.join("target/packages");
     }
-    prepare_packages(manifest_dir);
+    prepare_packages(manifest_dir, None);
     let mut out = PathBuf::new();
     for arch in ["x86_64", "aarch64", "riscv64"] {
         out = pack_arch(manifest_dir, arch);

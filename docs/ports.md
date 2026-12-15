@@ -330,6 +330,10 @@ get a key per job and nothing finds anything. The push
 before the upload, and reads the tag's record back after it: a registry
 has no "put if absent", and when the record is another build's, that
 push landed last, and the job is told the port was `already present`.
+A pull can mark a tag for repair only after extracting its artifact and
+finding a stale port with missing members. Both checks must still see
+that same tag and digest. Transport failures, the run's store and pinned
+migration artifacts cannot authorize a replacement.
 The build job's pulls
 (`scripts/ci-build-pull-and-kernels.sh`) run once every port job is done,
 in parallel, each port's hash finding its dependencies' records through
