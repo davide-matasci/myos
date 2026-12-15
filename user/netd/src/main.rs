@@ -268,6 +268,10 @@ struct Conv {
     /// A TCP listener: announced with SO_REUSEPORT (shares the port with
     /// its owner's other listeners that were, [`listener_for`]).
     reuseport: bool,
+    /// A TCP listener: the count of the connections given to listeners
+    /// when it got its last one (0: none yet), [`listener_for`]'s order
+    /// among those that share a port.
+    served: usize,
     /// The uid of the user whose process opened `clone`, from netfs
     /// ([`NO_OWNER`]: not named; an accepted connection has none here).
     owner: u32,
@@ -308,6 +312,7 @@ impl Conv {
         port_bound: false,
         reuse: false,
         reuseport: false,
+        served: 0,
         owner: NO_OWNER,
     };
 }
@@ -737,13 +742,18 @@ fn listen_on(s: &mut tcp::Socket, c: &Conv) -> Result<(), tcp::ListenError> {
 
 /// The TCP listener the connection on socket `h` (past its SYN) is for:
 /// the one that listens where it arrived. Listeners that share a port
-/// (SO_REUSEPORT, ctl "announce") take its connections in turn (`turn`
-/// counts them), those on the address itself before those on any, as on
-/// Linux; whichever of their sockets smoltcp gave the SYN, the first in
-/// its set, would else take them all. `None` when nobody listens there
-/// (any more).
+/// (SO_REUSEPORT, ctl "announce") take its connections in turn, those on
+/// the address itself before those on any, as on Linux; whichever of
+/// their sockets smoltcp gave the SYN, the first in its set, would else
+/// take them all. The turn is the one's that has waited longest for a
+/// connection ([`Conv::served`], stamped here from `turn`, the count of
+/// the connections given out): a turn of the port's own, whatever the
+/// other ports take meanwhile. One count for every port, taken modulo the
+/// sharers, gave a port's every connection to the same listener when
+/// another port took one between each two. `None` when nobody listens
+/// there (any more).
 fn listener_for(
-    convs: &[Conv; MAX_CONV],
+    convs: &mut [Conv; MAX_CONV],
     sockets: &SocketSet<'_>,
     h: SocketHandle,
     turn: &mut usize,
@@ -756,13 +766,12 @@ fn listener_for(
             && (c.local.is_unspecified() || c.local == addr)
     };
     let exact = convs.iter().any(|c| takes(c) && !c.local.is_unspecified());
-    let mut sharers = (0..MAX_CONV).filter(|&j| takes(&convs[j]) && convs[j].local.is_unspecified() != exact);
-    let n = sharers.clone().count();
-    if n == 0 {
-        return None;
-    }
-    *turn = turn.wrapping_add(1);
-    sharers.nth(*turn % n)
+    let sharers = (0..MAX_CONV).filter(|&j| takes(&convs[j]) && convs[j].local.is_unspecified() != exact);
+    // The first of those that have waited as long: the lowest index.
+    let l = sharers.min_by_key(|&j| convs[j].served)?;
+    *turn += 1;
+    convs[l].served = *turn;
+    Some(l)
 }
 
 fn handle_clone(
@@ -2291,8 +2300,9 @@ fn main() -> ! {
     let mut handshakes: Vec<Handshake> = Vec::new();
     let mut lingering: Vec<Lingering> = Vec::new();
     let mut local_ports = LOCAL_PORT_BASE;
-    // Connections given to TCP listeners so far: whose turn the next is
-    // among those that share its port (`listener_for`).
+    // Connections given to TCP listeners so far: each listener's last is
+    // stamped with it, which says whose turn the next is among those that
+    // share its port (`listener_for`).
     let mut share_turn: usize = 0;
     let mut ticks: u32 = 0;
     if !nics.list.is_empty() {
