@@ -122,8 +122,8 @@ impl Namespace {
     /// up at the target too: only the bindings below it come, and what
     /// another line has there does not show through. A line with a deeper
     /// target covers what another shows there, carried bindings too, as a
-    /// deeper binding does. `None` when a source is not there or the
-    /// bindings are more than [`MAX_BINDS`].
+    /// deeper binding does. `None` when a source is not there, or when the
+    /// bindings or the made-up directories are more than [`MAX_BINDS`].
     pub fn from_view(from: Option<&Namespace>, lines: &[Line]) -> Option<Namespace> {
         let caller = |real: &str| from.map_or(Rights::ALL, |n| n.rights(real));
         let mut binds = Vec::new();
@@ -164,16 +164,19 @@ impl Namespace {
             }
         }
         let mut ns = Namespace { binds, made_up };
-        let missing = ns.missing_dirs();
+        // The limit holds for the directories found missing too: a
+        // namespace made in this one carries them all.
+        let missing = ns.missing_dirs(MAX_BINDS - ns.made_up.len())?;
         ns.made_up.extend(missing);
         Some(ns)
     }
 
     /// The directories above the bindings that the binding they lie under
-    /// lacks. Without them a bound file opened while the directory holding
-    /// it did not exist (`lstat`: `ENOENT`), which fontconfig, for one,
-    /// takes for a directory to skip.
-    fn missing_dirs(&self) -> Vec<String> {
+    /// lacks, beside those already made up. Without them a bound file
+    /// opened while the directory holding it did not exist (`lstat`:
+    /// `ENOENT`), which fontconfig, for one, takes for a directory to
+    /// skip. `None` once they are more than `room`.
+    fn missing_dirs(&self, room: usize) -> Option<Vec<String>> {
         let mut seen: Vec<&str> = Vec::new();
         let mut missing = Vec::new();
         for b in &self.binds {
@@ -184,14 +187,20 @@ impl Namespace {
                     break;
                 }
                 seen.push(dir);
+                if self.made_up.iter().any(|d| d == dir) {
+                    continue;
+                }
                 if let Some(Mapped::Real(real)) = self.map(dir) {
                     if crate::fs::stat(&real).is_none() {
+                        if missing.len() == room {
+                            return None;
+                        }
                         missing.push(String::from(dir));
                     }
                 }
             }
         }
-        missing
+        Some(missing)
     }
 
     /// Where `virt` (canonical, absolute) leads: the binding it is seen

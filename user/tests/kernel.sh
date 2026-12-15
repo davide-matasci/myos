@@ -1976,6 +1976,13 @@ sec_ns_nested() {
 	esac
 	$SEC ns / /nsmade/deep/f=/tmp/sec/disk-a -- /bin/sbase/ls / | grep -qx nsmade
 }
+# The limit on the directories a namespace makes up (docs/security.md),
+# the ones it finds missing above a binding included: 1024 are taken and
+# carried into a namespace made inside, 1025 refused (at_smoke.c, which
+# calls myos_ns itself: sec takes no path that long).
+sec_ns_max() {
+	/bin/etc/at_smoke nsmax
+}
 # A directory fd is a capability: a program handed one its namespace
 # cannot name works beneath it with the rights it was opened with (all of
 # them, or read only), and never above it (user/c/at_smoke.c).
@@ -2058,6 +2065,7 @@ t -t sec sec_wildcard sec_wildcard
 t -t sec sec_power sec_power
 t -t sec sec_ns sec_ns
 t -t sec sec_ns_nested sec_ns_nested
+t -t sec sec_ns_max sec_ns_max
 t -t sec sec_cap sec_cap
 if grep -q "^linux$" /proc/modules && [ -x /bin/linux/linux-smoke ]; then
 	t -t sec,linux sec_linux sec_linux

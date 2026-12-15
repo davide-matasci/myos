@@ -10,6 +10,12 @@
  * fd 3, a directory holding `f` ("in") and `sub` (user/tests/kernel.sh):
  * the fd is a capability, opened with every right (cap) or read only
  * (capro). Paths resolve beneath it only, with its rights.
+ *
+ * `at_smoke nsmax` is the limit on a namespace's made-up directories
+ * (docs/security.md), with myos_ns itself: `sec ns` takes no path that
+ * deep. A file bound under 1024 directories that are not there is taken,
+ * and so is a namespace made inside that one, which carries them all;
+ * under 1025, the namespace is refused.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -18,6 +24,7 @@
 #include <string.h>
 #include <sys/myos_extra.h> /* lstat */
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int failures;
@@ -95,12 +102,64 @@ static int cap(int writable) {
     return failures != 0;
 }
 
+/*
+ * In a child (a namespace cannot be left): a namespace of the whole tree
+ * and /bin bound under `dirs` directories that are not there; with
+ * `nested`, the whole of that namespace again in one more, where the
+ * first of those directories is still one. 0 when every myos_ns took.
+ */
+static int ns_deep(int dirs, int nested) {
+    static char spec[4096];
+    struct stat st;
+    size_t n;
+    int i, status;
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        n = (size_t)snprintf(spec, sizeof spec, "/ / all\n");
+        for (i = 0; i < dirs; i++) {
+            spec[n++] = '/';
+            spec[n++] = 'q';
+        }
+        snprintf(spec + n, sizeof spec - n, "/f /bin all\n");
+        if (myos_ns(spec) != 0) {
+            _exit(1);
+        }
+        if (nested && (myos_ns("/ / all\n") != 0 || stat("/q", &st) != 0 || !S_ISDIR(st.st_mode))) {
+            _exit(2);
+        }
+        _exit(0);
+    }
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        return -1;
+    }
+    return WEXITSTATUS(status);
+}
+
+static int nsmax(void) {
+    int rc = ns_deep(1024, 1);
+    if (rc != 0) {
+        printf("at_smoke: 1024 made-up directories: %s\n", rc == 1 ? "refused" : "not carried into a namespace of that one");
+        failures++;
+    }
+    if (ns_deep(1025, 0) != 1) {
+        printf("at_smoke: 1025 made-up directories were not refused\n");
+        failures++;
+    }
+    return failures != 0;
+}
+
 int main(int argc, char **argv) {
     struct stat st;
     char buf[64];
     int dir, file;
     ssize_t n;
 
+    if (argc > 1 && strcmp(argv[1], "nsmax") == 0) {
+        return nsmax();
+    }
     if (argc > 1) {
         return cap(strcmp(argv[1], "cap") == 0);
     }
