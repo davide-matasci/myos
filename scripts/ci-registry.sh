@@ -240,11 +240,14 @@ fetch_manifest() {
 migrate_stamps() (
   record="$(myos_outputs_stamp "$1")"
   stamp="${record%-outputs}-version"
-  outputs="$(printf '%s\n' "$MYOS_MANIFEST" | annotation_outputs)" || return 1
-  [ -f "$record" ] && [ -f "$stamp" ] &&
-    [ "$(cat "$stamp")" = "$MYOS_LEGACY_HASH" ] &&
-    [ "$(cat "$record")" = "$MYOS_LEGACY_HASH $outputs" ] || return 1
-  printf '%s %s\n' "$2" "$outputs" >"$record" || return 1
+  [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$MYOS_LEGACY_HASH" ] || return 1
+  # linux-compat includes zlib's input key but has no dependents or
+  # output record of its own.
+  if has_outputs_key "$1"; then
+    outputs="$(printf '%s\n' "$MYOS_MANIFEST" | annotation_outputs)" || return 1
+    [ -f "$record" ] && [ "$(cat "$record")" = "$MYOS_LEGACY_HASH $outputs" ] || return 1
+    printf '%s %s\n' "$2" "$outputs" >"$record" || return 1
+  fi
   printf '%s\n' "$2" >"$stamp"
 )
 

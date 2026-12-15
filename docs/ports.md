@@ -196,17 +196,18 @@ The registry records the builder's revision separately on new pushes.
 ### Reusing pre-transition builds
 
 `scripts/ci-package-migration.txt` is a frozen map for the switch to
-ABI keys. It covers 52 ports (58 artifacts) from the successful
+ABI keys. It covers 52 ports plus linux-compat (59 artifacts) from the successful
 [master build](https://github.com/davide-matasci/myos/actions/runs/49295579966)
 at `9338968`. The old and new stamp functions were evaluated with the
 same dependency outputs from that build's GHCR annotations. Every old
 key matched the build log. LLVM's compiler and archives are unchanged;
 the extra SDK directory in its old artifact is ignored by the new
-package descriptor.
+package descriptor. Linux-compat includes zlib's key but carries only
+an input stamp.
 
 For an exact piece and new input key, CI reads the pinned OCI manifest
 by digest in that piece's repository. The planner and dependency lookup
-use its original output hashes. A pull verifies both extracted stamps
+use its original output hashes. A pull verifies the extracted stamps
 against the old key and the manifest, changes just the local input keys,
 then requires the normal freshness check. This needs no registry write,
 so both a PR and master reuse the original bytes. If a key changes or
