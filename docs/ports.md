@@ -76,6 +76,7 @@ minimal port needs only `PORT_FILES`.
 | `PORT_READY` | every output but the globs | the `target/` files whose presence means the port was built |
 | `PORT_LINK_OUTPUTS` | | the outputs the ports over it only link, never compile against (libsoup's TLS backend): left out of its compile flavour ("Cache keys" below) |
 | `PORT_LIBRARY` | `0` | `1` for a library port: its key takes its dependencies' compile flavours (what it compiles against, the libc's headers and symbols), so it ships no program ("Cache keys" below) |
+| `PORT_REQUIRES` | `0` | `1` for a port whose build keeps a record of what it required of the ports under it, and is reused, not built again, while they still supply it ("Requirement records" below) |
 | `PORT_FILES` | | what the image (or the package) gets, below |
 | `PORT_TEST_FILES` | | what the tests module gets instead (`docs/testing.md`), same syntax |
 | `PORT_BIN`, `PORT_WATCH`, `PORT_PREPARE` | | `user` only: the binary name, extra watched sources, a script run before the build (netd's patched smoltcp) |
@@ -167,7 +168,8 @@ rebuilds them all once, on the pull request that makes it, instead of
 each port when its own sources next change (issue #534, where a newer
 clang surfaced a test's bug in an unrelated pull request). It is the
 file's content, not the host's compiler, so a clone on another machine
-still pulls what CI built.
+still pulls what CI built. The two ports that keep a requirement record
+are the exception: what an image change does to them is said there.
 
 A port built for both C libraries (zlib, pcre2, libressl, ncurses,
 x11-libs, x11-xft) has its outputs in two **flavours**: the mlibc one is
@@ -213,7 +215,9 @@ WebKitGTK's three jobs of hours among them, for an archive that came out
 the same (#773). A header change still rebuilds everything over it, as a
 header can carry a struct's layout or inline code; a function the libc
 gains changes its symbols, so a dependent whose configure probes for it
-by linking is rebuilt too.
+by linking is rebuilt too. All but the ports whose build is hours, which
+ask first whether the change is to anything they were built against
+("Requirement records" below).
 
 For that a library port ships no program: one it built would carry the
 libc of its own build under a key that leaves the libc's bytes out. Its
@@ -303,6 +307,135 @@ by their output hashes, and every job takes the first by name. Nothing
 outlives the run: a port the pull request changes is built again at each
 push to it, and once more by master's run after the merge, which is the
 build the registry keeps.
+
+## Requirement records
+
+A key says that something a port is built from changed, not that the
+port has to be built again. mlibc gaining a function changes its headers
+and its symbols, so its compile flavour, so the key of every library
+over it; and nothing compiled before the function was there needs it.
+For most ports the answer is to build again, minutes. For the two whose
+build is hours an arch, WebKitGTK and LLVM's libraries
+(`PORT_REQUIRES=1`), the build keeps a **requirement record** beside its
+outputs, `target/.myos-<name>[-<arch>]-requires`, and a later run asks
+the record before it builds (`myos_requires_*` in
+`scripts/myos-c-userspace-lib.sh`, `scripts/requires.py`).
+
+**What a build requires** is recorded when it ends, per port it builds
+against, from what the build itself did:
+
+| Line | What | Still supplied when |
+|------|------|---------------------|
+| `h <port> <header> ...` | a header a compile read (clang's `CC_PRINT_HEADERS` log: every compile of the build appends the files it opens, whatever build system ran it), as the list of its declarations | every declaration it had is there, unchanged, in order and under the same `#if`s, and what was added between them cannot change them (below) |
+| `i <name>` | a header that one the build read asks for with `__has_include`, there or not | no header of that name has appeared: the one that asks would declare something else |
+| `n <port> <header>` | a header it did not read, named as one it read or as one of the `i` lines | (it is not new: a header that *is* new and named as one the build read may be found in its place, and fails the check) |
+| `s <port> <archive> <symbols>` | the symbols its archives leave undefined that the archive defines | the archive defines them all |
+| `f <port> <file> <hash>` | every other file of the port (a pkg-config file, data), whole, a checkout's path in it cut | the same bytes |
+| `line <port> <key line>` | the port's line in the key the record was last found good for | (says which ports changed, for the report) |
+| `own <hash>` | the port's own half of its key: its sources, pins and scripts, the build glue | the same hash: its own sources never changed under a record |
+
+Not in it: the bytes of a dependency's archives (a library is not
+linked here: the programs over it are, and they are keyed on those
+bytes), what `PORT_LINK_OUTPUTS` names, a dependency's programs, and the
+tools a dependency builds for the build host (`<name>-host/`: GLib's
+code generators). A tool is how the build was made, not what the
+artifact needs to go on working: a change to one rebuilds nothing by
+itself. So with the CI image: its `Dockerfile` is in the key of such a
+port as of every other, and not in the record's `own` half. A change to
+the image alone makes the port not current, its record is asked, and
+nothing in it has changed: it is reused under the new key, where every
+other port is built again (issue #534). A newer compiler in the image
+thus reaches these two when they are next built for another reason,
+not on the pull request that brings it.
+
+**A header is compared by its declarations.** `requires.py` cuts it into
+chunks, a preprocessor directive or a declaration at file scope (to its
+`;`, or the `}` of a function's body), each with the conditionals it
+stands under. The header a build read is still supplied when its chunks
+are all in the new one, in order, and every chunk added is one that
+cannot act on the others:
+
+- a declaration (a function, a type, a variable, an inline function) or
+  a conditional around added chunks: nothing that was compiled refers to
+  it;
+- a `#define` of a name the build had not seen. The record holds the
+  names in every header the build read and in the port's own installed
+  headers (a Bloom filter: a name it never saw is taken for seen about
+  once in a hundred, which costs a rebuild and never a wrong reuse); a
+  macro of one of those would now expand in a header that is compiled
+  into the port, into the port under it and into the ports over it, and
+  they would no longer agree.
+
+Anything else added is a change: another directive (`#include`,
+`#undef`, `#pragma`), a namespace or linkage brace, a template (it may
+specialize one that was used), tokens with no end of their own. So is
+any chunk that is gone, moved, or different by a token: a struct with
+another field, another value of a macro, another body of an inline
+function. Comments and spacing are not tokens.
+
+**Reuse.** A port's build script, finding the port not current, calls
+`myos_requires_revalidate <piece>` before anything else. Its record is
+checked whole against the files under `target/` (the ports it builds
+against are built or pulled first), whatever their key lines say. When
+every requirement holds, the record's lines and the stamp are set to
+the key of now, the script has nothing to do, and the outputs are the
+same bytes: the ports over it (surf, the `llvm` program, the Rust
+compiler) see the same output hash under the new input hash. When one
+fails, or there is no record, an output is missing or the port's own
+half of the key changed, the port is built. Either way the script says
+which, and why, in the log (and in the job's summary in CI):
+
+```
+==> webkitgtk:x86_64: reuse: mlibc changed, and still supplies what its build required
+==> llvm-libs:aarch64: recompile: mlibc: target/mlibc-aarch64/include/bits/ansi/timespec.h: a declaration the build read is gone or changed (now there: struct timespec { ...
+==> llvm:riscv64: relink: mlibc changed, which it links whole
+```
+
+A **program** with a record (`llvm`) requires its dependencies whole:
+the record is their key lines, any change to one is a relink, and the
+line says for which.
+
+**The key** of such a port is written in two functions,
+`myos_<name>_dep_lines` (the `myos_dep_hash` lines) and
+`myos_<name>_own_inputs` (the rest), which `myos_<name>_version_hash`
+hashes one after the other: the key is what it would be without a
+record, so no other port's key knows of it. A header the build reads
+from a port outside its `PORT_DEPS` closure fails the build (nothing
+would ever ask for it again); what it reads of a port of the closure
+that the key leaves out on purpose (WebKitGTK's of LibreSSL, issue #664)
+is recorded and asked for with the rest.
+
+**In the registry** a reused port is pushed again under its new key, the
+same files. For a job that finds nothing at the key there is a second
+tag on the last push of such a port, `req-<own hash>`: the build made
+from the port's sources as they are, for whatever keys its dependencies
+had then. `ci-registry.sh pull` takes it on a miss (`registry candidate
+<piece>`), and the build script asks its record. Locally and in CI the
+decision is the same code on the same files: the build script's. A pull
+request's run reads the tag and never moves it.
+
+What a record cannot see, and what follows from it:
+
+- **Reuse keeps what was built.** A build that probed for a function the
+  libc did not have yet goes on without it when the libc gains it,
+  until the port is next built for another reason; so does one that
+  called a C++ function which has since gained a closer overload (what
+  it calls is still there, and a new build would call the other). To
+  make a port take up something new, change the port (its patch, its
+  script, its pin).
+- A requirement is what the *compiler* read and what the *archives*
+  refer to. What a build script reads by other means is covered by the
+  `f` lines, by content; what it runs is a tool.
+- The log is clang's, asked for through the environment: a compile by
+  another compiler, or one run without the build's environment, is not
+  in it. A build whose log names no header of its dependencies fails
+  rather than record that it required none.
+
+`scripts/test-requires.sh` tests both halves: `requires-test.py` (what a
+header may gain; a record against a tree that changed) and the shell
+side on a checkout it makes, with a library, two ports over it and a
+program, where an addition nobody uses rebuilds nobody and a struct one
+of them compiles against rebuilds that one.
 
 ## What reads the descriptors
 

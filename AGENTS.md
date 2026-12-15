@@ -91,6 +91,7 @@ scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OO
 cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa   # host unit tests (ext2fs needs e2fsprogs, fatvol dosfstools and mtools)
 cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib   # netd's patched smoltcp (user/net/smoltcp/prepare.sh lays it out)
 cargo test --manifest-path user/mkinitramfs/Cargo.toml          # the packer myos runs on itself (scripts/self-host.sh)
+./scripts/test-requires.sh                 # the requirement records: which change under a port rebuilds it (docs/ports.md; needs clang)
 ```
 
 - Test on every arch you could have affected; arch-specific code needs all

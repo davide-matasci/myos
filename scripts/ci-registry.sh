@@ -10,6 +10,12 @@
 # it without a download.
 # Cache ELFs, newlib prefixes, stamps — never *-src or *-myos-build trees.
 # skip-if-fresh (myos_*_is_current) stays the local truth after a pull.
+# A library port that keeps a requirement record (PORT_REQUIRES,
+# docs/ports.md "Requirement records") has one more tag, `req-<hash of
+# its own inputs>`, on its last push: where the registry has nothing at
+# its key, a pull takes that build instead, made for other keys of its
+# dependencies, and the port's build script asks the record whether it
+# still serves before it builds anything.
 #
 # Usage:
 #   ./scripts/ci-registry.sh pull PORT
@@ -198,6 +204,63 @@ port_members() (
     *:*) myos_port_outputs "${port%%:*}" "${port#*:}" ;;
     *) myos_port_outputs "$port" ;;
   esac
+)
+
+# Whether PIECE is of a library port that keeps a requirement record: a
+# build of it for other keys of its dependencies may still serve.
+requires_piece() (
+  case "$1" in
+    sysroot|newlib|linux-compat|kernels) return 1 ;;
+  esac
+  myos_port_load "${1%%:*}" 2>/dev/null || return 1
+  [ "$PORT_REQUIRES" = 1 ] && [ "$PORT_LIBRARY" = 1 ]
+)
+
+# The tag of PIECE's last push built from its own inputs as they are now,
+# whatever its dependencies were then.
+requires_tag() (
+  printf 'req-%s' "$(myos_requires_own "$1")"
+)
+
+# Where the registry has nothing of PIECE at its key: the build its
+# `req-` tag names, pulled for the port's build script to ask its
+# requirement record (myos_requires_revalidate: reused when what it
+# required is all still there, else built). Not over a build that is
+# current here (one the registry does not have yet), nor when a build
+# from the same inputs is here already, which the script asks the same
+# way.
+pull_candidate() (
+  port="$1"
+  requires_piece "$port" || return 0
+  if port_is_current "$port"; then
+    return 0
+  fi
+  tag="$(requires_tag "$port")"
+  rec="$(myos_requires_stamp "$port")"
+  if [ -f "$rec" ] && grep -F -x "own ${tag#req-}" "$rec" >/dev/null; then
+    echo "registry candidate ${port}: the build here, for its build script to check"
+    return 0
+  fi
+  ref="$(registry_ref "$port" "$tag")"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
+  tarball=""
+  if oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
+    for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
+      [ -f "$f" ] || continue
+      tarball="$f"
+      break
+    done
+  fi
+  if [ -z "$tarball" ]; then
+    echo "registry candidate ${port}: none"
+  elif tar -C "$ROOT" --zstd --no-same-owner -xf "$tarball" 2>/dev/null; then
+    echo "registry candidate ${port}: a build for other dependencies, for its build script to check"
+  else
+    # Not whole: nothing a record could speak for.
+    rm -f "$rec"
+    echo "registry candidate ${port}: extract failed"
+  fi
+  rm -rf "$tmp"
 )
 
 # POSIX sh has no ${var,,}; use tr.
@@ -535,6 +598,9 @@ cmd_pull() (
     rm -rf "$tmp"
     mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: ${miss} ${hash}"
+    if [ "$miss" = "no manifest" ]; then
+      pull_candidate "$port"
+    fi
     return 0
   fi
   mkdir -p "$ROOT/target"
@@ -674,6 +740,11 @@ cmd_push() (
     fi
   fi
   echo "registry push ${port} ${hash}"
+  # The build to try where a later key has none (pull_candidate).
+  if requires_piece "$port"; then
+    oras tag "$ref" "$(requires_tag "$port")" >/dev/null 2>&1 \
+      || echo "registry push ${port}: its req- tag was not set"
+  fi
 )
 
 # The CI plan: of the pieces of the PORTs given, in build order, the ones

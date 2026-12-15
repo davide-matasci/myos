@@ -103,6 +103,23 @@ jobs:
           chmod +x scripts/*.sh
           ./scripts/check-posix-sh.sh
 
+  # What decides whether WebKitGTK and LLVM are compiled again or reused
+  # (docs/ports.md, "Requirement records"): its tests, on a checkout the
+  # script makes, with the image's clang. Half a minute.
+  requires:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/davide-matasci/myos-ci:latest
+      options: -e HOME=/root
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: The requirement records' tests
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/test-requires.sh
+
   runtime:
     needs: ports
     if: >-
