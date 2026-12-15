@@ -8,7 +8,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/awk/versions.env
 . "$HERE/versions.env"
 
-if myos_awk_is_current; then
+if myos_awk_is_current || myos_port_reuse awk; then
   echo "awk ELFs up to date"
   exit 0
 fi

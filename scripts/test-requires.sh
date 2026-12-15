@@ -1,18 +1,26 @@
 #!/bin/sh
 # The tests of the requirement records (docs/ports.md, "Requirement
 # records"): scripts/requires-test.py (what a header may gain, what a
-# record's check answers), then the port library's side on a checkout made
-# here, with a library port `base`, two library ports over it that keep a
-# record (`one`; `two`, built an arch at a time) and a program over the
-# three (`app`), compiled by the host's clang. Each case changes `base`
-# and says who must be built again: an addition nobody uses, nobody; a
-# struct one of them compiles against, that one alone; and nothing is ever
-# reused without its record. Needs clang, ar, nm and python3.
+# record's check answers, a link kept and run again), then the port
+# library's side on a checkout made here, whose ports have build scripts
+# as the real ones (the same first test, myos_port_reuse) and are built by
+# the host's clang and ld.lld: a library `base`; two libraries over it
+# (`one`; `two`, built an arch at a time); a program over the three that
+# ships base's headers (`app`); a program whose link is not seen
+# (`opaque`) and one whose script says so (`bypath`); a program of the
+# build machine (`tool`). Each case changes
+# something and says who is built again, linked again, repackaged or
+# left as it is, and why. Its registry is a directory (the checkout's own
+# scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm and python3.
 set -euo pipefail
 
 REAL="$(cd "$(dirname "$0")/.." && pwd)"
 
 python3 -B "$REAL/scripts/requires-test.py"
+
+for tool in clang ld.lld ar nm; do
+  command -v "$tool" >/dev/null || { echo "error: $0 needs $tool" >&2; exit 1; }
+done
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-test-requires.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
@@ -20,24 +28,213 @@ trap 'rm -rf "$tmp"' EXIT
 # ---- The checkout -------------------------------------------------------------
 
 ROOT="$tmp/root"
-mkdir -p "$ROOT/toolchain/std" "$ROOT/target"
-ln -s "$REAL/scripts" "$ROOT/scripts"
+mkdir -p "$ROOT/scripts" "$ROOT/toolchain/std" "$ROOT/target" "$ROOT/registry"
+for f in "$REAL"/scripts/*; do
+  [ "${f##*/}" = ci-registry.sh ] || ln -s "$f" "$ROOT/scripts/${f##*/}"
+done
 cp "$REAL/Dockerfile" "$ROOT/Dockerfile"
 cp "$REAL/toolchain/std/lib.sh" "$ROOT/toolchain/std/lib.sh"
+# (The linker by its path, for the link nothing watches; found before a
+# build puts another first in PATH.)
+command -v ld.lld >"$ROOT/lld"
+command -v llvm-strip >"$ROOT/strip" || command -v strip >"$ROOT/strip"
 
-port() (
-  mkdir -p "$ROOT/packages/$1/src"
-  shift
-  printf '%s\n' "$@" >"$ROOT/packages/$PORT/port.env"
+# The registry: the last build of a piece from its own sources
+# (`<piece>.req-<own>.tar`) and the store of a build's links
+# (`<piece>.relink-<key>.tar`), as scripts/ci-registry.sh keeps them.
+cat >"$ROOT/scripts/ci-registry.sh" <<'EOF'
+#!/bin/sh
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/myos-c-userspace-lib.sh"
+. "$ROOT/keys.sh"
+piece="$(printf '%s' "$2" | tr : -)"
+case "$1" in
+  pull-candidate) f="$ROOT/registry/$piece.req-$(myos_key_own "${2%%:*}").tar" ;;
+  pull-store) f="$ROOT/registry/$piece.relink-$3.tar" ;;
+  *) exit 2 ;;
+esac
+if [ ! -f "$f" ]; then
+  echo "registry: no ${f##*/}"
+  exit 1
+fi
+tar -C "$ROOT" -xf "$f"
+echo "registry: ${f##*/}"
+EOF
+chmod +x "$ROOT/scripts/ci-registry.sh"
+
+# The keys of its ports, as scripts/myos-c-userspace-lib.sh has the real
+# ones: sourced after it by every script here.
+cat >"$ROOT/keys.sh" <<'EOF'
+T="$ROOT/target"
+sources() (
+  find "$ROOT/packages/$1" -type f -print0 | sort -z | xargs -0 sha256sum
 )
-PORT=base port base 'PORT_BUILD=build.sh' 'PORT_LIBRARY=1' 'PORT_OUTPUTS="base base-host"' \
-  'PORT_LINK_OUTPUTS="base/lib/plugin"' 'PORT_READY="base/lib/libbase.a"'
-PORT=one port one 'PORT_BUILD=build.sh' 'PORT_LIBRARY=1' 'PORT_REQUIRES=1' 'PORT_DEPS="base"' \
-  'PORT_OUTPUTS="one"' 'PORT_READY="one/lib/libone.a"'
-PORT=two port two 'PORT_BUILD=build.sh' 'PORT_LIBRARY=1' 'PORT_REQUIRES=1' 'PORT_ARCH_JOBS=1' 'PORT_DEPS="base"' \
-  'PORT_OUTPUTS="two-{arch}"' 'PORT_READY="two-{arch}/lib/libtwo.a"'
-PORT=app port app 'PORT_BUILD=build.sh' 'PORT_REQUIRES=1' 'PORT_DEPS="base one two"' \
-  'PORT_OUTPUTS="app"' 'PORT_READY="app/bin/app"'
+stamped() (
+  [ -f "$T/.myos-$1-version" ] && [ "$(cat "$T/.myos-$1-version")" = "$2" ]
+)
+myos_base_version_hash() (
+  sources base | myos_hash
+)
+myos_base_is_current() (
+  stamped base "$(myos_base_version_hash)" && [ -f "$T/base/lib/libbase.a" ]
+)
+myos_one_version_hash() (
+  { sources one; myos_dep_hash base compile; } | myos_hash
+)
+myos_one_is_current() (
+  stamped one "$(myos_one_version_hash)" && [ -f "$T/one/lib/libone.a" ]
+)
+MYOS_TWO_ARCHES="${MYOS_TWO_ARCHES:-x86_64 aarch64 riscv64}"
+myos_two_version_hash() (
+  { myos_dep_hash base compile; sources two; } | myos_hash
+)
+myos_two_is_current() (
+  h="$(myos_two_version_hash)"
+  for arch in $MYOS_TWO_ARCHES; do
+    stamped "two-$arch" "$h" && [ -f "$T/two-$arch/lib/libtwo.a" ] || return 1
+  done
+)
+myos_app_version_hash() (
+  {
+    sources app
+    myos_dep_hash base
+    myos_dep_hash one
+    myos_dep_hash two
+  } | myos_hash
+)
+myos_app_is_current() (
+  stamped app "$(myos_app_version_hash)" && [ -f "$T/app/bin/app" ]
+)
+myos_opaque_version_hash() (
+  { sources opaque; myos_dep_hash base; } | myos_hash
+)
+myos_opaque_is_current() (
+  stamped opaque "$(myos_opaque_version_hash)" && [ -f "$T/opaque/bin/opaque" ]
+)
+myos_bypath_version_hash() (
+  { sources bypath; myos_dep_hash base; } | myos_hash
+)
+myos_bypath_is_current() (
+  stamped bypath "$(myos_bypath_version_hash)" && [ -f "$T/bypath/bin/bypath" ]
+)
+myos_tool_version_hash() (
+  { sources tool; myos_dep_hash base compile; } | myos_hash
+)
+myos_tool_is_current() (
+  stamped tool "$(myos_tool_version_hash)" && [ -f "$T/tool/bin/tool" ]
+)
+EOF
+
+# port NAME BUILD-SCRIPT-BODY DESCRIPTOR-LINE...: a port whose build script
+# starts as every real one does.
+port() (
+  name="$1" body="$2"
+  shift 2
+  mkdir -p "$ROOT/packages/$name/src"
+  printf '%s\n' 'PORT_BUILD=build.sh' "$@" >"$ROOT/packages/$name/port.env"
+  cat >"$ROOT/packages/$name/build.sh" <<EOF
+#!/bin/sh
+set -euo pipefail
+ROOT="\$(cd "\$(dirname "\$0")/../.." && pwd)"
+. "\$ROOT/scripts/myos-c-userspace-lib.sh"
+. "\$ROOT/keys.sh"
+if myos_${name}_is_current || myos_port_reuse $name; then
+  exit 0
+fi
+src="\$ROOT/packages/$name/src" work="\$T/$name-build"
+CC="clang -ffreestanding -fno-stack-protector -fPIC"
+$body
+EOF
+  chmod +x "$ROOT/packages/$name/build.sh"
+)
+
+port base '
+rm -rf "$work" "$T/base" "$T/base-host"
+mkdir -p "$work" "$T/base/include/base" "$T/base/lib/plugin" "$T/base/lib/pkgconfig" "$T/base/share/base" "$T/base-host/bin"
+cp "$src/base.h" "$T/base/include/base.h"
+for h in point box extra; do
+  [ ! -f "$src/$h.h" ] || cp "$src/$h.h" "$T/base/include/base/$h.h"
+done
+$CC -I"$T/base/include" -c "$src/base.c" -o "$work/base.o"
+ar rcsD "$T/base/lib/libbase.a" "$work/base.o"
+$CC -c "$src/plugin.c" -o "$T/base/lib/plugin/plugin.o"
+printf "prefix=%s\nCflags: -I\${prefix}/include\n" "$T/base" >"$T/base/lib/pkgconfig/base.pc"
+cp "$src/words.txt" "$T/base/share/base/words.txt"
+cp "$src/gen.sh" "$T/base-host/bin/gen"
+myos_base_version_hash >"$T/.myos-base-version"
+echo base >>"$ROOT/built"
+' 'PORT_LIBRARY=1' 'PORT_OUTPUTS="base base-host"' 'PORT_LINK_OUTPUTS="base/lib/plugin"' 'PORT_READY="base/lib/libbase.a"'
+
+port one '
+rm -rf "$work" "$T/one"
+mkdir -p "$work" "$T/one/lib" "$T/one/include"
+$CC -I"$T/base/include" -c "$src/one.c" -o "$work/one.o"
+ar rcsD "$T/one/lib/libone.a" "$work/one.o"
+cp "$src/one.h" "$T/one/include/one.h"
+myos_one_version_hash >"$T/.myos-one-version"
+echo one >>"$ROOT/built"
+' 'PORT_LIBRARY=1' 'PORT_DEPS="base"' 'PORT_OUTPUTS="one"' 'PORT_READY="one/lib/libone.a"'
+
+# (From its build directory, the header by a relative path: as a build
+# system may name it.)
+port two '
+for arch in $MYOS_TWO_ARCHES; do
+  if (MYOS_TWO_ARCHES="$arch"; myos_two_is_current); then
+    continue
+  fi
+  rm -rf "$work-$arch" "$T/two-$arch"
+  mkdir -p "$work-$arch" "$T/two-$arch/lib"
+  (cd "$work-$arch" && $CC -I../base/include -c "$src/two.c" -o two.o)
+  ar rcsD "$T/two-$arch/lib/libtwo.a" "$work-$arch/two.o"
+  myos_two_version_hash >"$T/.myos-two-$arch-version"
+  echo "two:$arch" >>"$ROOT/built"
+done
+' 'PORT_LIBRARY=1' 'PORT_ARCH_JOBS=1' 'PORT_DEPS="base"' 'PORT_OUTPUTS="two-{arch}"' 'PORT_READY="two-{arch}/lib/libtwo.a"'
+
+# Linked by the linker's name, stripped, with base's headers and a file
+# of its data beside it.
+port app '
+rm -rf "$work" "$T/app"
+mkdir -p "$work" "$T/app/bin" "$T/app/sdk"
+$CC -I"$T/base/include" -I"$T/one/include" -c "$src/app.c" -o "$work/app.o"
+ld.lld -o "$T/app/bin/app" --entry=_start -z max-page-size=4096 "$work/app.o" \
+  -L"$T/one/lib" -lone "$T/two-x86_64/lib/libtwo.a" -L"$T/base/lib" -lbase
+"$(cat "$ROOT/strip")" -s "$T/app/bin/app"
+cp -R "$T/base/include" "$T/app/sdk/include"
+cp "$T/base/share/base/words.txt" "$T/app/sdk/words.txt"
+myos_app_version_hash >"$T/.myos-app-version"
+echo app >>"$ROOT/built"
+' 'PORT_DEPS="base one two"' 'PORT_OUTPUTS="app"' 'PORT_READY="app/bin/app"'
+
+# Linked by the linker's path: a link nothing sees.
+port opaque '
+rm -rf "$work" "$T/opaque"
+mkdir -p "$work" "$T/opaque/bin"
+$CC -I"$T/base/include" -c "$src/opaque.c" -o "$work/opaque.o"
+"$(cat "$ROOT/lld")" -o "$T/opaque/bin/opaque" --entry=_start "$work/opaque.o" -L"$T/base/lib" -lbase
+myos_opaque_version_hash >"$T/.myos-opaque-version"
+echo opaque >>"$ROOT/built"
+' 'PORT_DEPS="base"' 'PORT_OUTPUTS="opaque"' 'PORT_READY="opaque/bin/opaque"'
+
+# The same, by what a script that runs a linker by its path runs.
+port bypath '
+rm -rf "$work" "$T/bypath"
+mkdir -p "$work" "$T/bypath/bin"
+$CC -I"$T/base/include" -c "$src/bypath.c" -o "$work/bypath.o"
+"$(myos_watched_linker "$(cat "$ROOT/lld")")" -o "$T/bypath/bin/bypath" --entry=_start "$work/bypath.o" -L"$T/base/lib" -lbase
+myos_bypath_version_hash >"$T/.myos-bypath-version"
+echo bypath >>"$ROOT/built"
+' 'PORT_DEPS="base"' 'PORT_OUTPUTS="bypath"' 'PORT_READY="bypath/bin/bypath"'
+
+# A program of the machine that builds, from one of base's headers.
+port tool '
+rm -rf "$T/tool"
+mkdir -p "$T/tool/bin"
+clang -I"$T/base/include" "$src/tool.c" -o "$T/tool/bin/tool"
+myos_tool_version_hash >"$T/.myos-tool-version"
+echo tool >>"$ROOT/built"
+' 'PORT_DEPS="base"' 'PORT_OUTPUTS="tool"' 'PORT_READY="tool/bin/tool"'
 
 cat >"$ROOT/packages/base/src/base.h" <<'EOF'
 #ifndef BASE_H
@@ -70,8 +267,10 @@ int base_area(const struct base_box *b) { return b->w * b->h; }
 EOF
 echo 'int base_plugin(void) { return 1; }' >"$ROOT/packages/base/src/plugin.c"
 echo 'echo generated' >"$ROOT/packages/base/src/gen.sh"
+echo 'one two three' >"$ROOT/packages/base/src/words.txt"
 
-# `one` compiles against the point, `two` against the box.
+# `one` compiles against the point, `two` against the box, the programs
+# against what base.h brings: the point.
 cat >"$ROOT/packages/one/src/one.c" <<'EOF'
 #include <base.h>
 int one(void) { struct base_point p = { 3, 4 }; return base_add(base_norm(&p), BASE_VERSION); }
@@ -82,168 +281,60 @@ cat >"$ROOT/packages/two/src/two.c" <<'EOF'
 int two(void) { struct base_box b = { 2, 5 }; return base_area(&b); }
 EOF
 cat >"$ROOT/packages/app/src/app.c" <<'EOF'
-int one(void);
+#include <base.h>
+#include <one.h>
 int two(void);
-int main(void) { return one() == 26 && two() == 10 ? 0 : 1; }
+void _start(void) { volatile int x = one() + two() + base_add(1, BASE_VERSION); for (;;) x++; }
+EOF
+cat >"$ROOT/packages/opaque/src/opaque.c" <<'EOF'
+#include <base.h>
+void _start(void) { volatile int x = base_add(2, BASE_VERSION); for (;;) x++; }
+EOF
+cp "$ROOT/packages/opaque/src/opaque.c" "$ROOT/packages/bypath/src/bypath.c"
+cat >"$ROOT/packages/tool/src/tool.c" <<'EOF'
+#include <base.h>
+int main(void) { return BASE_VERSION - 1; }
 EOF
 
-# ---- Its ports: keys and builds ------------------------------------------------
+# ---- The cases ------------------------------------------------------------------
 
 export MYOS_ROOT="$ROOT"
-unset MYOS_SELF_HOST GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE || true
+unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES || true
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 # shellcheck source=scripts/ports.sh
 . "$ROOT/scripts/ports.sh"
-T="$ROOT/target"
+# shellcheck source=/dev/null
+. "$ROOT/keys.sh"
+ALL="base one two app opaque bypath tool"
 BUILT=""
-
-sources() (
-  find "$ROOT/packages/$1" -type f -print0 | sort -z | xargs -0 sha256sum
-)
-stamped() (
-  [ -f "$T/.myos-$1-version" ] && [ "$(cat "$T/.myos-$1-version")" = "$2" ]
-)
-
-myos_base_version_hash() (
-  h="$(sources base | myos_hash)"
-  printf '%s' "$h"
-)
-myos_base_is_current() (
-  stamped base "$(myos_base_version_hash)" && [ -f "$T/base/lib/libbase.a" ]
-)
-build_base() {
-  if myos_base_is_current; then
-    return 0
-  fi
-  src="$ROOT/packages/base/src"
-  rm -rf "$T/base" "$T/base-host"
-  mkdir -p "$T/base/include/base" "$T/base/lib/plugin" "$T/base/lib/pkgconfig" "$T/base-host/bin"
-  cp "$src/base.h" "$T/base/include/base.h"
-  cp "$src/point.h" "$src/box.h" "$T/base/include/base/"
-  clang -I"$T/base/include" -c "$src/base.c" -o "$T/base/lib/base.o"
-  ar rcs "$T/base/lib/libbase.a" "$T/base/lib/base.o"
-  rm -f "$T/base/lib/base.o"
-  clang -c "$src/plugin.c" -o "$T/base/lib/plugin/plugin.o"
-  printf 'prefix=%s\nCflags: -I${prefix}/include\n' "$T/base" >"$T/base/lib/pkgconfig/base.pc"
-  cp "$src/gen.sh" "$T/base-host/bin/gen"
-  myos_base_version_hash >"$T/.myos-base-version"
-  BUILT="$BUILT base"
-}
-
-myos_one_dep_lines() {
-  myos_dep_hash base compile
-}
-myos_one_own_inputs() {
-  sources one
-}
-myos_one_version_hash() (
-  h="$({ myos_one_dep_lines; myos_one_own_inputs; } | myos_hash)"
-  printf '%s' "$h"
-)
-myos_one_is_current() (
-  stamped one "$(myos_one_version_hash)" && [ -f "$T/one/lib/libone.a" ]
-)
-build_one() {
-  if myos_one_is_current || myos_requires_revalidate one; then
-    return 0
-  fi
-  work="$T/one-build"
-  rm -rf "$work" "$T/one"
-  mkdir -p "$T/one/lib" "$T/one/include"
-  (
-    myos_requires_begin one "$work"
-    clang -I"$T/base/include" -c "$ROOT/packages/one/src/one.c" -o "$work/one.o"
-    ar rcs "$T/one/lib/libone.a" "$work/one.o"
-    cp "$ROOT/packages/one/src/one.h" "$T/one/include/one.h"
-    myos_requires_record one "$work"
-  )
-  myos_one_version_hash >"$T/.myos-one-version"
-  BUILT="$BUILT one"
-}
-
-MYOS_TWO_ARCHES="${MYOS_TWO_ARCHES:-x86_64 aarch64 riscv64}"
-myos_two_dep_lines() {
-  myos_dep_hash base compile
-}
-myos_two_own_inputs() {
-  sources two
-}
-myos_two_version_hash() (
-  h="$({ myos_two_dep_lines; myos_two_own_inputs; } | myos_hash)"
-  printf '%s' "$h"
-)
-myos_two_is_current() (
-  h="$(myos_two_version_hash)"
-  for arch in $MYOS_TWO_ARCHES; do
-    stamped "two-$arch" "$h" && [ -f "$T/two-$arch/lib/libtwo.a" ] || return 1
-  done
-)
-build_two() {
-  for arch in $MYOS_TWO_ARCHES; do
-    if (MYOS_TWO_ARCHES="$arch" myos_two_is_current) || myos_requires_revalidate "two:$arch"; then
-      continue
-    fi
-    work="$T/two-build-$arch"
-    rm -rf "$work" "$T/two-$arch"
-    mkdir -p "$T/two-$arch/lib"
-    (
-      myos_requires_begin "two:$arch" "$work"
-      # (From its build directory, the header by a relative path: as a
-      # build system may name it.)
-      (cd "$work" && clang -I../base/include -c "$ROOT/packages/two/src/two.c" -o two.o)
-      ar rcs "$T/two-$arch/lib/libtwo.a" "$work/two.o"
-      myos_requires_record "two:$arch" "$work"
-    )
-    myos_two_version_hash >"$T/.myos-two-$arch-version"
-    BUILT="$BUILT two:$arch"
-  done
-}
-
-myos_app_dep_lines() {
-  myos_dep_hash base
-  myos_dep_hash one
-  myos_dep_hash two
-}
-myos_app_own_inputs() {
-  sources app
-}
-myos_app_version_hash() (
-  h="$({ myos_app_dep_lines; myos_app_own_inputs; } | myos_hash)"
-  printf '%s' "$h"
-)
-myos_app_is_current() (
-  stamped app "$(myos_app_version_hash)" && [ -f "$T/app/bin/app" ]
-)
-build_app() {
-  if myos_app_is_current || myos_requires_revalidate app relink; then
-    return 0
-  fi
-  rm -f "$(myos_requires_stamp app)"
-  mkdir -p "$T/app/bin"
-  clang "$ROOT/packages/app/src/app.c" "$T/one/lib/libone.a" "$T/two-x86_64/lib/libtwo.a" "$T/base/lib/libbase.a" -o "$T/app/bin/app"
-  myos_requires_record app
-  myos_app_version_hash >"$T/.myos-app-version"
-  BUILT="$BUILT app"
-}
-
-# ---- The cases ------------------------------------------------------------------
-
 failed=0
-# Build everything, as CI does a port after the ports under it: the output
-# of the build to $tmp/log, what was built in BUILT.
-build_all() {
-  BUILT=""
-  {
-    build_base
-    build_one
-    build_two
-    build_app
-  } >"$tmp/log" 2>&1 || { cat "$tmp/log"; echo "FAIL: the build failed" >&2; exit 1; }
-  BUILT="${BUILT# }"
-  "$T/app/bin/app" || { echo "FAIL: the program is wrong" >&2; exit 1; }
+
+# build PORT...: their build scripts in this order, as CI runs a port
+# after the ports under it: what they said to $tmp/log, what was built
+# (compiled) in BUILT. 1 when one of them fails.
+build() {
+  : >"$ROOT/built"
+  _b_status=0
+  for _b_port in "$@"; do
+    "$ROOT/packages/$_b_port/build.sh" || { _b_status=1; break; }
+  done >"$tmp/log" 2>&1
+  BUILT="$(tr '\n' ' ' <"$ROOT/built")"
+  BUILT="${BUILT% }"
+  return "$_b_status"
 }
-# expect NAME BUILT [LOG LINE...]: what the last build_all built, and what it said.
+must_build() {
+  build "$@" || { cat "$tmp/log"; echo "FAIL: the build failed" >&2; exit 1; }
+}
+build_all() {
+  # shellcheck disable=SC2086
+  must_build $ALL
+}
+fail() {
+  echo "FAIL: $*" >&2
+  failed=1
+}
+# expect NAME BUILT [LOG LINE...]: what the last build built, and what it said.
 expect() {
   _e_name="$1" _e_built="$2"
   shift 2
@@ -269,100 +360,233 @@ edit() (
   fi
   mv "$file.new" "$file"
 )
+# What a build of `app` from nothing makes now: the program at $tmp/fresh.
+# (What is there of it is put back: the cases go on from its record.)
+fresh_app() (
+  rm -rf "$tmp/keep"
+  mkdir "$tmp/keep"
+  for f in app .myos-app-version .myos-app-requires .myos-app-relink; do
+    mv "$T/$f" "$tmp/keep/$f"
+  done
+  env MYOS_PORT_BUILDING=app "$ROOT/packages/app/build.sh" >/dev/null 2>&1
+  cp "$T/app/bin/app" "$tmp/fresh"
+  rm -rf "$T/app" "$T/.myos-app-version"
+  for f in app .myos-app-version .myos-app-requires .myos-app-relink; do
+    mv "$tmp/keep/$f" "$T/$f"
+  done
+)
 
+# A script alone, on a checkout with nothing built: the ports under it first.
+must_build app
+expect "a build script builds the ports under its own first" "base one two:x86_64 two:aarch64 two:riscv64 app" \
+  "==> app: recorded what its build required: 3 headers read; 1 of 1 programs can be linked again"
 build_all
-expect "the first build builds everything" "base one two:x86_64 two:aarch64 two:riscv64 app" \
-  "==> one: recompile: no record of what its build required" "==> app: relink: no record"
+expect "the first build builds everything" "opaque bypath tool" \
+  "==> bypath: recorded what its build required: 2 headers read; 1 of 1 programs can be linked again" \
+  "==> opaque: recompile: no build from its sources as they are, here or in the registry" \
+  "0 of 1 programs can be linked again; not target/opaque/bin/opaque"
 build_all
 expect "a second build builds nothing" ""
+if grep -q '==>' "$tmp/log"; then
+  fail "a build of what is current says something"
+fi
 
-# The record says what was read, and nothing of this machine.
-if grep -q "$tmp" "$T/.myos-one-requires" "$T/.myos-two-x86_64-requires" \
+# The records say what was read, and nothing of this machine.
+records=""
+for piece in base one two-x86_64 two-aarch64 two-riscv64 app opaque bypath tool; do
+  records="$records $T/.myos-$piece-requires"
+done
+# shellcheck disable=SC2086
+if grep -q "$tmp" $records \
   || ! grep -q '^h base target/base/include/base/point.h ' "$T/.myos-one-requires" \
   || grep -q 'box.h' "$T/.myos-one-requires" \
+  || ! grep -q '^f base target/base/lib/pkgconfig/base.pc ' "$T/.myos-one-requires" \
+  || grep -q 'base-host' "$T/.myos-one-requires" \
   || ! grep -q '^h base target/base/include/base/box.h ' "$T/.myos-two-aarch64-requires" \
-  || ! grep -q '^s base target/base/lib/libbase.a base_area$' "$T/.myos-two-riscv64-requires"; then
-  echo "FAIL: the records are not what the builds read" >&2
-  failed=1
+  || ! grep -q '^s base target/base/lib/libbase.a base_area$' "$T/.myos-two-riscv64-requires" \
+  || ! grep -q '^r 1 ld.lld$' "$T/.myos-app-requires" \
+  || ! grep -q '^x 1 dep [0-9a-f]* target/two-x86_64/lib/libtwo.a$' "$T/.myos-app-requires" \
+  || ! grep -q '^t base target/base/include target/app/sdk/include$' "$T/.myos-app-requires" \
+  || ! grep -q '^c base target/base/share/base/words.txt target/app/sdk/words.txt ' "$T/.myos-app-requires" \
+  || ! grep -q '^f base target/base/share/base/words.txt ' "$T/.myos-app-requires" \
+  || ! grep -q '^o target/opaque/bin/opaque$' "$T/.myos-opaque-requires" \
+  || ! grep -q '^image ' "$T/.myos-tool-requires" \
+  || grep -q '^image ' "$T/.myos-app-requires"; then
+  fail "the records are not what the builds read"
 fi
 # In the registry's artifact with the outputs, and not in their hash.
 outputs="$(myos_port_outputs one; myos_port_outputs two x86_64; myos_port_outputs base)"
-if [ "$(printf '%s\n' "$outputs" | grep requires | tr '\n' ' ')" != "target/.myos-one-requires target/.myos-two-x86_64-requires " ]; then
-  echo "FAIL: the records are not among the outputs" >&2
-  failed=1
+if [ "$(printf '%s\n' "$outputs" | grep requires | tr '\n' ' ')" != "target/.myos-one-requires target/.myos-two-x86_64-requires target/.myos-base-requires " ]; then
+  fail "the records are not among the outputs"
 fi
 before="$(myos_outputs_hash_files one)"
 cp "$T/.myos-one-requires" "$tmp/record"
 echo "line later later" >>"$T/.myos-one-requires"
-[ "$(myos_outputs_hash_files one)" = "$before" ] || { echo "FAIL: a record is in its port's output hash" >&2; failed=1; }
+[ "$(myos_outputs_hash_files one)" = "$before" ] || fail "a record is in its port's output hash"
 cp "$tmp/record" "$T/.myos-one-requires"
+[ ! -e "$ROOT/target/.myos-build/app" ] || fail "a build's log outlives it"
 
-# The libc's own C: its outputs' interface is what it was, no key over it changes.
+# The libc's own C: its interface is what it was, and no library over it
+# has another key; the programs link it.
 edit base/src/base.c 's/return a + b;/return b + a;/'
+cp "$T/app/bin/app" "$tmp/app.before"
 build_all
-expect "an implementation change relinks the program alone" "base app" "==> app: relink: base changed, which it links whole"
+expect "an implementation change links the program again, and compiles the one whose link was not seen" "base opaque" \
+  "==> base: recompile: its own sources changed" \
+  "==> app: relink: base changed, and still supplies what its compiles required: linked target/app/bin/app again" \
+  "==> opaque: recompile: base changed what a program links, and no link of target/opaque/bin/opaque was kept" \
+  "==> bypath: relink: base changed, and still supplies what its compiles required: linked target/bypath/bin/bypath again"
+fresh_app
+if cmp -s "$T/app/bin/app" "$tmp/app.before" || ! cmp -s "$T/app/bin/app" "$tmp/fresh"; then
+  fail "the program linked again is not the one a build makes"
+fi
 
 edit base/src/base.h 's/^int base_add/int base_unused(int a);\
 int base_add/'
 edit base/src/base.c 's/^int base_add/int base_unused(int a) { return a; }\
 int base_add/'
+GITHUB_STEP_SUMMARY="$tmp/summary"
+export GITHUB_STEP_SUMMARY
 build_all
-expect "an addition nobody uses recompiles nobody" "base app" \
+unset GITHUB_STEP_SUMMARY
+expect "an addition nobody uses compiles nobody whose link is known" "base opaque" \
   "==> one: reuse: base changed, and still supplies what its build required" \
-  "==> two:x86_64: reuse: base changed" "==> two:riscv64: reuse: base changed"
+  "==> two:x86_64: reuse: base changed" "==> two:riscv64: reuse: base changed" "==> tool: reuse: base changed" \
+  "==> app: relink: base changed, and still supplies what its compiles required: linked target/app/bin/app again, copied 1 of its files anew"
+cmp -s "$T/base/include/base.h" "$T/app/sdk/include/base.h" || fail "a header it ships was not copied again"
+# shellcheck disable=SC2016
+grep -F -q -e '- `one`: **reuse**: base changed' "$tmp/summary" || fail "the job's summary does not say what was reused"
 build_all
 expect "and what was reused is current" ""
 
-# The CI image: in every key, and the tools of a build, not what it made.
+# A header nobody read, and the same archive.
+cat >"$ROOT/packages/base/src/extra.h" <<'EOF'
+struct base_extra { int e; };
+EOF
+build_all
+expect "a new header is one more file to ship" "base" \
+  "==> one: reuse: base changed" "==> opaque: reuse: base changed" \
+  "==> app: repackage: base changed, and still supplies what its compiles required: copied 1 of its files anew"
+cmp -s "$T/base/include/base/extra.h" "$T/app/sdk/include/base/extra.h" || fail "a new header was not shipped"
+
+# The CI image: in every key, and the tools of a build, not what it made
+# (but a program that runs on that image).
 echo "# another tool" >>"$ROOT/Dockerfile"
 build_all
-expect "a change to the CI image alone rebuilds none of them" "base" \
-  "==> one: reuse: nothing it was built from changed" "==> two:aarch64: reuse: nothing it was built from changed" \
-  "==> app: reuse: nothing it was built from changed"
+expect "a change to the CI image alone compiles the build machine's program" "tool" \
+  "==> base: reuse: nothing it was built from changed" "==> one: reuse: nothing it was built from changed" \
+  "==> two:aarch64: reuse: nothing it was built from changed" "==> app: reuse: nothing it was built from changed" \
+  "==> opaque: reuse: nothing it was built from changed" \
+  "==> tool: recompile: its outputs hold programs of the build machine, built in another CI image"
 build_all
 expect "and they are current under the new keys" ""
 
 edit base/src/box.h 's/int w; int h;/long w; long h;/'
 build_all
-expect "a struct one of them compiles against recompiles that one" "base two:x86_64 two:aarch64 two:riscv64 app" \
-  "==> one: reuse: base changed" \
-  "==> two:x86_64: recompile: base: target/base/include/base/box.h: a declaration the build read is gone or changed"
+expect "a struct one of them compiles against compiles that one" "base two:x86_64 two:aarch64 two:riscv64 opaque" \
+  "==> one: reuse: base changed" "==> tool: reuse: base changed" \
+  "==> two:x86_64: recompile: base: target/base/include/base/box.h: a declaration the build read is gone or changed" \
+  "==> app: relink: " "linked target/app/bin/app again, copied 1 of its files anew"
+fresh_app
+cmp -s "$T/app/bin/app" "$tmp/fresh" || fail "the program linked with the new library is not the one a build makes"
 
 edit base/src/point.h 's/int x; int y;/int y; int x;/'
 build_all
-expect "and the other's, the other" "base one app" "==> one: recompile: base: target/base/include/base/point.h" \
-  "==> two:aarch64: reuse: base changed"
+expect "and the others', the others" "base one app opaque bypath tool" \
+  "==> one: recompile: base: target/base/include/base/point.h" "==> two:aarch64: reuse: base changed" \
+  "==> app: recompile: base: target/base/include/base/point.h"
 
-edit base/src/base.h 's/BASE_VERSION 1/BASE_VERSION 2/'
-edit one/src/one.c 's/BASE_VERSION)/BASE_VERSION - 1)/'
+edit one/src/one.c 's/BASE_VERSION)/BASE_VERSION + 1)/'
 build_all
-expect "its own sources rebuild it whatever its record says" "base one app" \
-  "==> one: recompile: its own sources changed" "==> two:x86_64: reuse: base changed"
+expect "its own sources compile it whatever its record says" "one" \
+  "==> one: recompile: its own sources changed" "==> app: relink: one changed"
 
 edit base/src/box.h 's/^#define BASE_BOX_H/#define BASE_BOX_H\
 #define base_box base_box_v2/'
-build_all
-expect "a macro of a name a build had seen rebuilds it" "base two:x86_64 two:aarch64 two:riscv64 app" \
+must_build base one two tool
+expect "a macro of a name a build had seen compiles it" "base two:x86_64 two:aarch64 two:riscv64" \
   "==> one: reuse: base changed" \
   "==> two:x86_64: recompile: base: target/base/include/base/box.h: it now defines base_box, a name the build had seen"
+build_all
 
 # Never without its record, nor with an output missing.
 rm "$T/.myos-one-requires" "$T/two-aarch64/lib/libtwo.a"
 edit base/src/base.h 's/^int base_add/int base_unused_too(int a);\
 int base_add/'
 build_all
-expect "nothing is reused without its record or its outputs" "base one two:aarch64 app" \
-  "==> one: recompile: no record of what its build required" \
-  "==> two:aarch64: recompile: target/two-aarch64/lib/libtwo.a is missing" "==> two:riscv64: reuse: base changed"
+expect "nothing is reused without its record or its outputs" "base one two:aarch64" \
+  "==> one: recompile: no build from its sources as they are, here or in the registry" \
+  "==> two:x86_64: reuse: base changed" "==> two:aarch64: recompile: its outputs are not all here" \
+  "==> app: repackage: base changed"
 
 # The declaration stays and the function goes: the headers say nothing.
+cp "$ROOT/packages/base/src/base.c" "$tmp/base.c"
 edit base/src/base.c 's/^int base_area.*$//'
-BUILT=""
-{ build_base && build_one && build_two; } >"$tmp/log" 2>&1 || { cat "$tmp/log"; echo "FAIL: the build failed" >&2; exit 1; }
-BUILT="${BUILT# }"
-expect "a function gone rebuilds who called it" "base two:x86_64 two:aarch64 two:riscv64" \
+must_build base one two
+expect "a function gone compiles who called it" "base two:x86_64 two:aarch64 two:riscv64" \
   "==> one: reuse: base changed" \
   "==> two:x86_64: recompile: base: target/base/lib/libbase.a no longer defines base_area"
+cp "$tmp/base.c" "$ROOT/packages/base/src/base.c"
+build_all
+
+# One arch of a port built an arch at a time: the others are not asked.
+edit base/src/box.h 's/long w; long h;/long h; long w;/'
+MYOS_TWO_ARCHES=aarch64
+export MYOS_TWO_ARCHES
+must_build base two
+unset MYOS_TWO_ARCHES
+expect "a run for one arch is of that arch" "base two:aarch64" "==> two:aarch64: recompile: base: target/base/include/base/box.h"
+if grep -q -e 'two:x86_64' -e 'two:riscv64' "$tmp/log"; then
+  fail "a run for one arch asked another's record"
+fi
+build_all
+expect "and the others in theirs" "two:x86_64 two:riscv64 opaque"
+
+# The registry: what is not here is its last build from the same sources,
+# asked the same; the objects of its links only when one is run.
+key="$(sed -n 's/^store //p' "$T/.myos-app-requires")"
+(
+  cd "$ROOT"
+  for f in $(myos_port_outputs app); do
+    [ ! -e "$f" ] || echo "$f"
+  done | tar -cf "registry/app.req-$(myos_key_own app).tar" -T -
+  tar -cf "registry/app.relink-$key.tar" target/.myos-app-relink
+)
+wipe_app() {
+  rm -rf "$T/app" "$T/.myos-app-version" "$T/.myos-app-outputs" "$T/.myos-app-requires" "$T/.myos-app-relink"
+}
+wipe_app
+build_all
+expect "the registry's build from the same sources is reused" "" \
+  "registry: app.req-" "==> app: reuse: nothing it was built from changed"
+[ ! -e "$T/.myos-app-relink" ] || fail "the objects of its links were fetched for nothing"
+wipe_app
+edit base/src/base.c 's/return b + a;/return a + b;/'
+build_all
+expect "and linked again from the registry's objects" "base opaque" \
+  "registry: app.req-" "registry: app.relink-$key.tar" \
+  "==> app: relink: base changed, and still supplies what its compiles required: linked target/app/bin/app again"
+fresh_app
+cmp -s "$T/app/bin/app" "$tmp/fresh" || fail "the program linked from the registry's objects is not the one a build makes"
+wipe_app
+rm "$ROOT/registry/app.relink-$key.tar"
+edit base/src/base.c 's/return a + b;/return a + b + 0;/'
+build_all
+expect "or compiled where the registry has no objects" "base app opaque" \
+  "==> app: recompile: a dependency changed what its programs link, and the objects to link them again are not here"
+
+# A build that fails: its status, and nothing that says the port is built.
+cp "$ROOT/packages/one/src/one.c" "$tmp/one.c"
+echo 'int broken(void) { return; } }' >>"$ROOT/packages/one/src/one.c"
+if build one; then
+  fail "a build that failed ended well"
+fi
+if [ -e "$T/.myos-one-requires" ] || (myos_one_is_current); then
+  fail "a build that failed left the port as built"
+fi
+cp "$tmp/one.c" "$ROOT/packages/one/src/one.c"
+build_all
+expect "and is built when it can be" "one"
 
 if [ "$failed" = 0 ]; then
   echo "requirement records: all passed"

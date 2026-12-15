@@ -22,11 +22,29 @@ MYOS_NEWLIB_TAG="${NEWLIB_TAG:-newlib-4.4.0}"
 # compiler, and a change to it (a newer clang) must rebuild them on the
 # pull request that makes it, not when their own sources next change
 # (issue #534: a compiler change surfaced a test's bug in an unrelated
-# pull request; all but the ports with a requirement record, which a
-# change to the image alone does not rebuild: myos_requires_own). The file's content, not the host's compiler, so a local
+# pull request). The file's content, not the host's compiler, so a local
 # clone on another Ubuntu still pulls what CI built (`AGENTS.md`, "Fast
 # local setup").
+# A key has two halves, which the requirement records tell apart
+# ("Requirement records", below): the lines of the ports it is built
+# against (myos_dep_hash's) and the rest, the port's own. With
+# `_myos_hash_mode` set, a key function gives one of them instead of the
+# key, whatever it hashes and in whatever order: `lines`, the lines
+# themselves, a space after each (of the keys it holds too, a function
+# that adds another port's key to its own); `own`, a hash of the rest (with
+# `keys=`, without the Dockerfile: the image is the tools of the build).
 myos_hash() (
+  case "${_myos_hash_mode:-}" in
+    lines)
+      { grep -o -E '(outputs(-[a-z]+)?:[A-Za-z0-9_.+-]+(:[a-z0-9_]+)?:[0-9a-f]{64}|dep-hash-unknown:[A-Za-z0-9_.+-]+)' || true; } \
+        | tr '\n' ' '
+      return 0 ;;
+    own)
+      { echo "keys=outputs-2"; cat; } \
+        | awk -v root="$MYOS_ROOT/" '{ i = index($0, root); if (i) $0 = substr($0, 1, i - 1) substr($0, i + length(root)) } 1' \
+        | sha256sum | awk '{print $1}'
+      return 0 ;;
+  esac
   input="keys=outputs-2
 $(sha256sum "$MYOS_ROOT/Dockerfile")
 $(cat)"
@@ -330,6 +348,15 @@ myos_piece_flavour_hash() (
 # other files are not in the key; the whole hash while the dependency's
 # record has no such flavour (one made before it was recorded).
 myos_dep_hash() {
+  # For one half of a key (myos_hash): no line in the port's own, and
+  # the lines as they are in the other, each from the dependency's whole
+  # key.
+  case "${_myos_hash_mode:-}" in
+    own) return 0 ;;
+    lines)
+      (_myos_hash_mode=""; myos_dep_hash "$@")
+      return 0 ;;
+  esac
   _dh_name="$1" _dh_flavour="${2:-}" _dh_lines=""
   _dh_fn="myos_$(printf '%s' "$_dh_name" | tr - _)_version_hash"
   if ! command -v "$_dh_fn" >/dev/null 2>&1; then
@@ -364,56 +391,117 @@ myos_dep_hash() {
 #
 # A key says that something a port is built from changed, not that the
 # port has to be built again: a libc that gained a function changed for
-# every port over it, and breaks none. A port whose build is hours
-# (PORT_REQUIRES=1 in its descriptor: WebKitGTK, LLVM's libraries) keeps a
-# **requirement record** beside its outputs, target/.myos-<name>[-<arch>]-requires:
-# what its build took of each port its key names (scripts/requires.py: the
-# headers its compiles read, as their declarations; the symbols its
-# archives leave to them; their other files), and the key lines of those
-# ports it is good for. Its build script, finding the port not current,
-# asks whether what is under target/ still has what it required
-# (myos_requires_revalidate): when it does, the stamp is set to the key of
-# now and nothing is built; when it does not, the requirement that fails
-# is printed and the port is built. The record is made by the build and
-# travels with the outputs (the registry packs it); a port without one is
-# built. docs/ports.md, "Requirement records".
+# every port over it, and breaks none; one with a fix in a function
+# changed what the programs over it link, and nothing they were compiled
+# against. So every port keeps a **requirement record** beside its
+# outputs, target/.myos-<name>[-<arch>]-requires (scripts/requires.py):
+# what its build took of each port its key names (the headers its
+# compiles read, as their declarations; the symbols its archives leave to
+# them; their other files), how each of its programs was linked (the
+# link, kept as it ran and proved by running it again; the objects it
+# read in the store, target/.myos-<name>[-<arch>]-relink), and which of
+# its outputs are a dependency's file as it is.
 #
-# Such a port's key is written in two functions, which its
-# myos_<name>_version_hash hashes one after the other:
-# myos_<name>_dep_lines, the myos_dep_hash lines of the ports it builds
-# against, and myos_<name>_own_inputs, the rest. What its build reads of
-# a port its PORT_DEPS lead to and its key leaves out (WebKitGTK's of
-# LibreSSL, which only its programs link) is in the record too, asked for
-# whenever the record is; a header read from any other port fails the
-# build.
+# The one line every build script has for it is its first test:
+#
+#     if myos_<name>_is_current || myos_port_reuse <name>; then
+#
+# myos_port_reuse, for a port that is not current, asks the record of the
+# build that is under target/ (the one before, or the registry's last
+# from the same sources: scripts/ci-registry.sh) whether the ports under
+# it as they are now still supply what that build required, each on its
+# own. What is said is one of four, with the requirement that decides:
+# `reuse` (nothing to do), `relink` (the programs that read a changed
+# archive are linked again from the store), `repackage` (the copies of a
+# changed file are copied again), and after any of the three the stamp is
+# the key of now; or `recompile`, and the script runs as it always did,
+# as a child of this one, watched: its compiles log the headers they
+# read, its links are kept, and the record of what it made is written
+# when it ends. A port without a record is built. docs/ports.md,
+# "Requirement records".
 
-# The requirement record of a piece (a port, or `<name>:<arch>`).
+# The requirement record of a piece (a port, or `<name>:<arch>`), and the
+# store of the objects its links read.
 myos_requires_stamp() (
   printf '%s/target/.myos-%s-requires\n' "$MYOS_ROOT" "$(printf '%s' "$1" | tr : -)"
 )
-
-# The key lines of the ports PIECE builds against, as `<port> <line>`: its
-# port's myos_<name>_dep_lines, and of a dependency built an arch at a
-# time the line of PIECE's arch alone.
-myos_requires_lines() (
-  arch=""
-  case "$1" in *:*) arch="${1#*:}" ;; esac
-  "myos_$(printf '%s' "${1%%:*}" | tr - _)_dep_lines" | awk -F: -v arch="$arch" '
-    NF == 4 && arch != "" && $3 != arch { next }
-    NF >= 2 { print $2 " " $0 }'
+myos_requires_store() (
+  printf '%s/target/.myos-%s-relink\n' "$MYOS_ROOT" "$(printf '%s' "$1" | tr : -)"
 )
 
-# The hash of what PIECE is built from beside the ports under it: its own
-# sources, wherever the checkout is. Not what myos_hash adds to a key, the
-# CI image's Dockerfile: the image is the tools of the build, and a
-# change to it alone (the key's, so the port is no longer current) leaves
-# what was built with the old one as good as it was. A newer compiler
-# then reaches such a port when it is next built (issue #893, where the
-# other ports keep the rule of issue #534).
-myos_requires_own() (
-  "myos_$(printf '%s' "${1%%:*}" | tr - _)_own_inputs" \
-    | awk -v root="$MYOS_ROOT/" '{ i = index($0, root); if (i) $0 = substr($0, 1, i - 1) substr($0, i + length(root)) } 1' \
-    | sha256sum | awk '{print $1}'
+# The lines of port NAME's key that are of the ports it builds against
+# (`outputs[-<flavour>]:<piece>:<hash>`, or `dep-hash-unknown:<port>`),
+# one a line, and the hash of the rest of the key: its own sources,
+# wherever the checkout is and whatever the CI image (myos_hash).
+myos_key_lines() (
+  _myos_hash_mode=lines
+  "myos_$(printf '%s' "$1" | tr - _)_version_hash" | tr ' ' '\n' \
+    | awk '/^(outputs|dep-hash-unknown)/ && !seen[$0]++'
+)
+myos_key_own() (
+  _myos_hash_mode=own
+  "myos_$(printf '%s' "$1" | tr - _)_version_hash"
+)
+
+# The pieces of port NAME this run is of: the port, or one per arch of a
+# port built an arch at a time, of the arches MYOS_<NAME>_ARCHES lists.
+myos_port_pieces() (
+  myos_ports_lib
+  eval "only=\"\${MYOS_$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')_ARCHES:-}\""
+  for piece in $(myos_port_jobs "$1"); do
+    case "$piece" in
+      *:*) case " ${only:-${piece#*:}} " in *" ${piece#*:} "*) ;; *) continue ;; esac ;;
+    esac
+    echo "$piece"
+  done
+)
+
+# The outputs of port NAME (of ARCH alone when given) without its stamps.
+myos_requires_outputs() (
+  # shellcheck disable=SC2086
+  myos_port_outputs "$1" ${2:-} \
+    | grep -v -e '/\.myos-[^/]*-version$' -e '/\.myos-[^/]*-outputs$' -e '/\.myos-[^/]*-requires$' || true
+)
+
+# What is whose, for scripts/requires.py: the lines of PIECE's key and the
+# outputs they are of (`root`: a flavour's files where the line is of
+# one; of PIECE's arch alone for a piece that is one arch of a port), the
+# CI image, PIECE's own outputs, and with a second argument every other
+# port's (what a record is written from).
+myos_requires_spec() (
+  piece="$1" name="${1%%:*}" arch="" named=" "
+  case "$piece" in *:*) arch="${piece#*:}" ;; esac
+  myos_ports_lib
+  printf 'image %s\n' "$(sha256sum "$MYOS_ROOT/Dockerfile" | awk '{print $1}')"
+  for line in $(myos_key_lines "$name"); do
+    case "$line" in
+      dep-hash-unknown:*)
+        echo "line $line"
+        continue ;;
+    esac
+    of="${line#*:}" of="${of%:*}" flavour="${line%%:*}"
+    dep="${of%%:*}" dep_arch=""
+    case "$of" in *:*) dep_arch="${of#*:}" ;; esac
+    # Of a dependency built an arch at a time, an arch of a port takes
+    # its own arch's build.
+    if [ -n "$arch" ] && [ -n "$dep_arch" ] && [ "$dep_arch" != "$arch" ]; then
+      continue
+    fi
+    echo "line $line"
+    named="$named$dep "
+    case "$flavour" in
+      outputs-mlibc) myos_requires_outputs "$dep" "${dep_arch:-$arch}" | { myos_outputs_flavour_filter mlibc || true; } ;;
+      outputs-newlib) myos_requires_outputs "$dep" "${dep_arch:-$arch}" | { myos_outputs_flavour_filter newlib || true; } ;;
+      *) myos_requires_outputs "$dep" "${dep_arch:-$arch}" ;;
+    esac | sed "s|^|root $of |"
+  done
+  myos_requires_outputs "$name" "$arch" | sed 's/^/own /'
+  if [ -n "${2:-}" ]; then
+    for other in $(myos_port_names all); do
+      case "$named" in *" $other "*) continue ;; esac
+      [ "$other" = "$name" ] || myos_requires_outputs "$other" "$arch" | sed "s|^|other $other |"
+    done
+  fi
 )
 
 # One line of what was decided for a piece and why, to the build's output
@@ -425,152 +513,224 @@ myos_requires_say() (
   fi
 )
 
-# Before the build of PIECE in the build directory DIR: its old record is
-# no longer of what is under target/, and every compile from here on logs
-# the headers it reads (clang's CC_PRINT_HEADERS: one path a line,
-# appended, whatever build system runs the compiler). The log lies in the
-# build directory, so that a build which goes on in one that is there has
-# what its earlier compiles read too. Every compile writes every header
-# it reads, the same few thousand lines a few thousand times: a process
-# beside the build keeps the different ones and drops the rest
-# (requires.py compact; it ends with this script, and a build without it
-# only has a larger log).
-myos_requires_begin() {
-  rm -f "$(myos_requires_stamp "$1")"
-  if myos_self_host; then
-    return 0
-  fi
-  mkdir -p "$2"
-  CC_PRINT_HEADERS=1
-  CC_PRINT_HEADERS_FILE="$2/.myos-requires-headers"
-  export CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE
-  python3 "$MYOS_ROOT/scripts/requires.py" compact "$CC_PRINT_HEADERS_FILE" $$ </dev/null >/dev/null 2>&1 &
-  _myos_requires_compactor=$!
-}
-
-# The outputs of port NAME (of ARCH alone when given) without its stamps.
-myos_requires_outputs() (
-  # shellcheck disable=SC2086
-  myos_port_outputs "$1" ${2:-} \
-    | grep -v -e '/\.myos-[^/]*-version$' -e '/\.myos-[^/]*-outputs$' -e '/\.myos-[^/]*-requires$' || true
-)
-
-# After the build of PIECE (its outputs are installed, its stamp not yet
-# written): write its record from the log myos_requires_begin started in
-# DIR. A program's (PORT_LIBRARY=0: it links its dependencies whole) is
-# their key lines alone, and takes no DIR.
-myos_requires_record() {
-  # The log's keeper first, where it was started: the record reads what
-  # it leaves.
-  if [ -n "${_myos_requires_compactor:-}" ]; then
-    kill "$_myos_requires_compactor" 2>/dev/null || true
-    wait "$_myos_requires_compactor" 2>/dev/null || true
-    _myos_requires_compactor=""
-  fi
-  _myos_requires_write "$@"
-}
-_myos_requires_write() (
-  piece="$1" dir="${2:-}" name="${1%%:*}" arch=""
-  case "$piece" in *:*) arch="${piece#*:}" ;; esac
-  if myos_self_host; then
-    return 0
-  fi
-  myos_ports_lib
-  myos_port_load "$name"
-  library="$PORT_LIBRARY"
-  lines="$(myos_requires_lines "$piece")"
-  tmp="$(mktemp "${TMPDIR:-/tmp}/myos-requires.XXXXXX")"
-  {
-    printf '%s\n' "$lines" | sed -n 's/^./line &/p'
-    if [ "$library" = 1 ]; then
-      keyed=" $(printf '%s\n' "$lines" | awk '{ print $1 }' | tr '\n' ' ')"
-      closure=" $(myos_port_deps_closure "$name" | tr '\n' ' ')"
-      printf '%s\n' "$lines" | while read -r dep line; do
-        [ -n "$dep" ] || continue
-        # What the line covers of the port: a flavour's files (a port
-        # built for both C libraries), all but what is only linked (the
-        # compile flavour), or everything.
-        flavour=""
-        case "$line" in outputs-*) flavour="${line%%:*}" flavour="${flavour#outputs-}" ;; esac
-        case "$flavour" in
-          mlibc|newlib) myos_requires_outputs "$dep" "$arch" | { myos_outputs_flavour_filter "$flavour" || true; } ;;
-          *) myos_requires_outputs "$dep" "$arch" ;;
-        esac | sed "s/^/root $dep /"
-        if [ "$flavour" = compile ]; then
-          # shellcheck disable=SC2086
-          myos_port_link_outputs "$dep" $arch | sed "s/^/skip $dep /"
-        fi
-      done
-      myos_requires_outputs "$name" "$arch" | sed 's/^/own /'
-      for other in $(myos_port_names all); do
-        [ "$other" != "$name" ] || continue
-        case "$keyed" in *" $other "*) continue ;; esac
-        case "$closure" in
-          *" $other "*) myos_requires_outputs "$other" "$arch" | sed "s/^/root $other /" ;;
-          *) myos_requires_outputs "$other" "$arch" | sed "s/^/other $other /" ;;
-        esac
-      done
-    fi
-  } >"$tmp"
-  set -- --out "$(myos_requires_stamp "$piece")" --piece "$piece" --own "$(myos_requires_own "$piece")"
-  if [ "$library" = 1 ]; then
-    set -- "$@" --library --headers "$dir/.myos-requires-headers"
-  fi
-  status=0
-  python3 "$MYOS_ROOT/scripts/requires.py" record "$@" <"$tmp" || status=$?
-  rm -f "$tmp"
-  return "$status"
+# After the build of PIECE, watched in DIR (myos_port_reuse): its record,
+# and the store of what its links read.
+myos_requires_record() (
+  piece="$1" dir="$2" name="${1%%:*}"
+  key="$("myos_$(printf '%s' "$name" | tr - _)_version_hash")"
+  told="$(myos_requires_spec "$piece" all | python3 "$MYOS_ROOT/scripts/requires.py" record \
+    --out "$(myos_requires_stamp "$piece")" --piece "$piece" --own "$(myos_key_own "$name")" --key "$key" \
+    --build "$dir" --store "$(myos_requires_store "$piece")")" || return 1
+  echo "==> $piece: recorded what its build required: $told"
 )
 
 # Whether what is under target/ of PIECE, built for other keys of its
-# dependencies than they have now, still has all its build required: 0,
-# and its stamp is the key of now (the build script has nothing to do), or
-# 1 and the piece must be built. Either way the answer is printed with its
-# reason: `reuse`, or WORK (what the build script does next: `recompile`,
-# or a program's `relink`) and the requirement that fails. Never 0 for a
-# piece without a record, with an output missing, or whose own sources
-# changed; 0 when the key changed by the CI image alone.
+# dependencies than they have now, still serves: 0, and its stamp is the
+# key of now (reused as it is, or with its programs linked and its
+# copies made again), or 1 and the piece must be built. Either way the
+# answer is printed with its reason. Never 0 for a piece without a
+# record, with an output missing, or whose own sources changed; 0 when
+# the key changed by the CI image alone. The store of a build the
+# registry has is fetched when a link needs it (scripts/ci-registry.sh
+# pull-store).
 myos_requires_revalidate() (
-  piece="$1" work="${2:-recompile}" name="${1%%:*}" arch=""
+  piece="$1" name="${1%%:*}" arch=""
   case "$piece" in *:*) arch="${piece#*:}" ;; esac
-  if myos_self_host; then
-    return 1
-  fi
   myos_ports_lib
-  rec="$(myos_requires_stamp "$piece")"
-  if [ ! -f "$rec" ]; then
-    myos_requires_say "$piece" "$work" "no record of what its build required (nothing built here, or pulled)"
-    return 1
-  fi
-  # shellcheck disable=SC2086
-  for f in $(myos_port_ready "$name" $arch); do
-    if [ ! -e "$MYOS_ROOT/$f" ]; then
-      myos_requires_say "$piece" "$work" "$f is missing"
-      return 1
-    fi
-  done
+  rec="$(myos_requires_stamp "$piece")" store="$(myos_requires_store "$piece")"
   key="$("myos_$(printf '%s' "$name" | tr - _)_version_hash")"
   case "$key" in
     ""|unknown-*)
-      myos_requires_say "$piece" "$work" "the outputs of a port it builds against are not known"
+      myos_requires_say "$piece" recompile "the outputs of a port it builds against are not known"
+      return 1 ;;
+  esac
+  own="$(myos_key_own "$name")"
+  # No build from these sources here: the registry's last, if it has one.
+  if ! { [ -f "$rec" ] && grep -F -x "own $own" "$rec" >/dev/null; }; then
+    why="no build from its sources as they are, here or in the registry"
+    [ ! -f "$rec" ] || why="its own sources changed"
+    if ! "$MYOS_ROOT/scripts/ci-registry.sh" pull-candidate "$piece" >&2; then
+      myos_requires_say "$piece" recompile "$why"
+      return 1
+    fi
+  fi
+  spec="$(myos_requires_spec "$piece")"
+  set -- --record "$rec" --piece "$piece" --own "$own" --store "$store"
+  status=0
+  told="$(printf '%s\n' "$spec" | python3 "$MYOS_ROOT/scripts/requires.py" check "$@")" || status=$?
+  if [ "$status" = 3 ]; then
+    status=0
+    if [ -n "${told#store: }" ] && "$MYOS_ROOT/scripts/ci-registry.sh" pull-store "$piece" "${told#store: }" >&2; then
+      told="$(printf '%s\n' "$spec" | python3 "$MYOS_ROOT/scripts/requires.py" check "$@")" || status=$?
+    else
+      status=1 told="recompile: a dependency changed what its programs link, and the objects to link them again are not here"
+    fi
+  fi
+  case "$status:$told" in
+    0:reuse:*|0:relink:*|0:repackage:*) ;;
+    1:recompile:*)
+      myos_requires_say "$piece" recompile "${told#*: }"
+      return 1 ;;
+    *)
+      myos_requires_say "$piece" recompile "its record could not be checked"
       return 1 ;;
   esac
   myos_port_load "$name"
-  set -- --record "$rec" --piece "$piece" --own "$(myos_requires_own "$piece")" --restamp
-  [ "$PORT_LIBRARY" != 1 ] || set -- "$@" --library
-  status=0
-  why="$(myos_requires_lines "$piece" | python3 "$MYOS_ROOT/scripts/requires.py" check "$@")" || status=$?
-  if [ "$status" != 0 ]; then
-    [ "$status" = 1 ] && [ -n "$why" ] || why="its record could not be checked"
-    myos_requires_say "$piece" "$work" "$why"
-    return 1
-  fi
   # shellcheck disable=SC2086
   stamp="$MYOS_ROOT/$(myos_port_stamp $arch)"
   printf '%s' "$key" >"$stamp.tmp.$$"
   mv -f "$stamp.tmp.$$" "$stamp"
-  myos_requires_say "$piece" reuse "${why:-nothing it was built from changed (the CI image, or its stamp was gone)}"
+  if ! myos_piece_is_current "$piece"; then
+    rm -f "$stamp"
+    myos_requires_say "$piece" recompile "its outputs are not all here"
+    return 1
+  fi
+  myos_requires_say "$piece" "${told%%:*}" "${told#*: }"
 )
+
+# The linkers a watched build finds first (scripts/requires.py link), in
+# target/.myos-build/bin.
+myos_requires_shims() (
+  bin="$MYOS_ROOT/target/.myos-build/bin"
+  mkdir -p "$bin"
+  for tool in ld.lld rust-lld; do
+    cat >"$bin/$tool.tmp.$$" <<EOS
+#!/bin/sh
+MYOS_ROOT=$(myos_sh_quote "$MYOS_ROOT")
+export MYOS_ROOT
+exec python3 "\$MYOS_ROOT/scripts/requires.py" link "\$0" "\$@"
+EOS
+    chmod +x "$bin/$tool.tmp.$$"
+    mv -f "$bin/$tool.tmp.$$" "$bin/$tool"
+  done
+)
+
+# myos_watched_linker PATH: for a build script that runs a linker by its
+# path (rustc's own, which is in no PATH), where a watched build's links
+# would not be seen: the program to run in its place. PATH itself in a
+# build nothing watches, else a linker of the watch that runs PATH and
+# keeps the link.
+myos_watched_linker() (
+  if [ -z "${MYOS_LINK_LOG:-}" ] || [ ! -d "$MYOS_LINK_LOG" ]; then
+    printf '%s\n' "$1"
+    return 0
+  fi
+  bin="$MYOS_LINK_LOG/bin"
+  mkdir -p "$bin"
+  cat >"$bin/${1##*/}.tmp.$$" <<EOS
+#!/bin/sh
+MYOS_ROOT=$(myos_sh_quote "$MYOS_ROOT")
+MYOS_LINK_REAL=$(myos_sh_quote "$1")
+export MYOS_ROOT MYOS_LINK_REAL
+exec python3 "\$MYOS_ROOT/scripts/requires.py" link "\$0" "\$@"
+EOS
+  chmod +x "$bin/${1##*/}.tmp.$$"
+  mv -f "$bin/${1##*/}.tmp.$$" "$bin/${1##*/}"
+  printf '%s\n' "$bin/${1##*/}"
+)
+
+# myos_port_reuse NAME [ARG...]: the second half of a build script's
+# first test, for port NAME, not current (ARGs: the script's own
+# arguments). 0 when the script has nothing left to do: every piece of
+# this run was reused, linked again or repackaged (myos_requires_revalidate),
+# or the script was run to build them, as a child of this one with its
+# compiles and links watched, and their records were written. A build
+# that fails ends the script with its status. 1 in that child (the build
+# itself goes on from the test), and on myos, which keeps no records.
+myos_port_reuse() {
+  _pr_name="$1"
+  shift
+  if myos_self_host; then
+    return 1
+  fi
+  if [ "${MYOS_PORT_BUILDING:-}" = "$_pr_name" ]; then
+    # The build itself. A record that is still here is of what the build
+    # is about to replace (the script was run so by hand, nothing
+    # watching): gone, whatever comes of the build.
+    for _pr_piece in $(myos_port_pieces "$_pr_name"); do
+      if [ -e "$(myos_requires_stamp "$_pr_piece")" ] && ! myos_piece_is_current "$_pr_piece"; then
+        rm -rf "$(myos_requires_stamp "$_pr_piece")" "$(myos_requires_store "$_pr_piece")"
+      fi
+    done
+    return 1
+  fi
+  # The ports under it first: a record is asked of them as they are now.
+  # (One of them built an arch at a time, for the arches of this run.)
+  (
+    myos_ports_lib
+    for dep in $(myos_key_lines "$_pr_name" | sed -n 's/^dep-hash-unknown://p'); do
+      myos_port_load "$dep" 2>/dev/null && [ -n "$PORT_BUILD" ] || continue
+      script="$MYOS_ROOT/$(myos_port_build_script)"
+      if [ "$PORT_ARCH_JOBS" = 1 ]; then
+        arches="$(myos_port_pieces "$_pr_name" | sed -n 's/^.*://p' | tr '\n' ' ')"
+        env "MYOS_$(printf '%s' "$dep" | tr '[:lower:]-' '[:upper:]_')_ARCHES=${arches:-$MYOS_ARCHES}" "$script" || exit 1
+      else
+        "$script" || exit 1
+      fi
+    done
+  ) || exit 1
+  _pr_todo=""
+  for _pr_piece in $(myos_port_pieces "$_pr_name"); do
+    if ! myos_piece_is_current "$_pr_piece" && ! myos_requires_revalidate "$_pr_piece"; then
+      _pr_todo="$_pr_todo $_pr_piece"
+    fi
+  done
+  if [ -z "$_pr_todo" ]; then
+    return 0
+  fi
+  # The build, watched. What it writes is no longer what the old records
+  # are of.
+  _pr_dir="$MYOS_ROOT/target/.myos-build/$_pr_name"
+  rm -rf "$_pr_dir"
+  mkdir -p "$_pr_dir"
+  myos_requires_shims
+  for _pr_piece in $_pr_todo; do
+    rm -rf "$(myos_requires_stamp "$_pr_piece")" "$(myos_requires_store "$_pr_piece")"
+  done
+  # Every compile writes every header it reads to the log, the same few
+  # thousand lines a few thousand times: a process beside the build keeps
+  # the different ones (requires.py compact; a build without it only has
+  # a larger log).
+  python3 "$MYOS_ROOT/scripts/requires.py" compact "$_pr_dir/headers" $$ </dev/null >/dev/null 2>&1 &
+  _pr_compactor=$!
+  _pr_status=0
+  (
+    MYOS_PORT_BUILDING="$_pr_name" MYOS_LINK_LOG="$_pr_dir"
+    CC_PRINT_HEADERS=1 CC_PRINT_HEADERS_FILE="$_pr_dir/headers"
+    PATH="$MYOS_ROOT/target/.myos-build/bin:$PATH"
+    export MYOS_PORT_BUILDING MYOS_LINK_LOG CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE PATH
+    # cargo's linker of a myos target is rust-lld by name, which rustc
+    # finds beside itself before any PATH: by its path here.
+    for _pr_target in "$MYOS_ROOT"/targets/*.json; do
+      [ -f "$_pr_target" ] || continue
+      _pr_target="${_pr_target##*/}"
+      export "CARGO_TARGET_$(printf '%s' "${_pr_target%.json}" | tr '[:lower:]-' '[:upper:]_')_LINKER=$MYOS_ROOT/target/.myos-build/bin/rust-lld"
+    done
+    case "$0" in
+      */*) exec "$0" "$@" ;;
+      *) exec "./$0" "$@" ;;
+    esac
+  ) || _pr_status=$?
+  kill "$_pr_compactor" 2>/dev/null || true
+  wait "$_pr_compactor" 2>/dev/null || true
+  if [ "$_pr_status" != 0 ]; then
+    exit "$_pr_status"
+  fi
+  for _pr_piece in $_pr_todo; do
+    if ! myos_piece_is_current "$_pr_piece"; then
+      echo "error: $_pr_piece: its build ended well and left it not current" >&2
+      exit 1
+    fi
+    # (Without one it is as a port was before there were records: built
+    # when its key next changes.)
+    if ! myos_requires_record "$_pr_piece" "$_pr_dir"; then
+      rm -rf "$(myos_requires_stamp "$_pr_piece")" "$(myos_requires_store "$_pr_piece")"
+      myos_requires_say "$_pr_piece" "no record" "what its build required could not be written down (above)"
+    fi
+  done
+  rm -rf "$_pr_dir"
+  return 0
+}
 
 # riscv64 userspace is rv64gc with the lp64d ABI (hard float), as Linux's:
 # clang's default for a bare riscv64 triple is rv64imac with soft float
@@ -1933,12 +2093,12 @@ myos_x11_dev_is_current() (
   done
 )
 
-# The llvm-libs port's development tree as a package: nothing but that
-# port's outputs and the staging script.
+# The llvm port's development tree as a package: nothing but that port's
+# outputs and the staging script.
 myos_llvm_dev_version_hash() (
   h="$(
     {
-      myos_dep_hash llvm-libs
+      myos_dep_hash llvm
       find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
     } | myos_hash
@@ -2454,32 +2614,26 @@ myos_libsoup_is_current() (
 # "Cache keys"): mlibc and libc++, GLib, the image, text and drawing
 # libraries, the X libraries and font stack, GTK 3, libsoup (libsoup,
 # libxml2, libpsl and nghttp2; not GIO's TLS backend or LibreSSL, which
-# only its programs link: issue #664), SQLite, zlib; the cross compilers
-# and meson helpers. A libc fix rebuilds none of it (#773), and a change
-# to one of those interfaces only when it is to what the build read of it:
-# the port keeps a requirement record (PORT_REQUIRES, "Requirement
-# records" above), for which the key is in two halves.
-myos_webkitgtk_dep_lines() {
-  myos_dep_hash mlibc compile
-  myos_dep_hash libcxx compile
-  myos_dep_hash glib compile
-  myos_dep_hash image-libs compile
-  myos_dep_hash cairo-pango compile
-  myos_dep_hash x11-xft mlibc
-  myos_dep_hash gtk3 compile
-  myos_dep_hash libsoup compile
-  myos_dep_hash sqlite compile
-  # (WebKit compiles against zlib itself, not only through GLib.)
-  myos_dep_hash zlib mlibc
-}
-myos_webkitgtk_own_inputs() {
-  find "$(myos_port_dir webkitgtk)" -type f -print0 2>/dev/null \
-    | sort -z | xargs -0 sha256sum
-  myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-    _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross myos_mlibc_meson_build
-}
+# only its programs link: issue #664), SQLite; the cross compilers and
+# meson helpers. A libc fix rebuilds none of it (#773).
 myos_webkitgtk_version_hash() (
-  h="$({ myos_webkitgtk_dep_lines; myos_webkitgtk_own_inputs; } | myos_hash)"
+  h="$(
+    {
+      myos_dep_hash mlibc compile
+      myos_dep_hash libcxx compile
+      myos_dep_hash glib compile
+      myos_dep_hash image-libs compile
+      myos_dep_hash cairo-pango compile
+      myos_dep_hash x11-xft mlibc
+      myos_dep_hash gtk3 compile
+      myos_dep_hash libsoup compile
+      myos_dep_hash sqlite compile
+      find "$(myos_port_dir webkitgtk)" -type f -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
+        _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross myos_mlibc_meson_build
+    } | myos_hash
+  )"
   printf '%s' "$h"
 )
 
@@ -2494,65 +2648,25 @@ myos_webkitgtk_is_current() (
   done
 )
 
-# LLVM, clang and lld compiled for myos (packages/llvm-libs), against mlibc
-# and libc++: its patches and scripts, the LLVM pin (toolchain/libcxx's:
-# one version in the tree) and the cross compilers its build writes; and
-# what it compiles against of mlibc and libc++, their compile flavours. A
-# change to those is seldom one to what the build read of them: the port
-# keeps a requirement record (PORT_REQUIRES, "Requirement records" above),
-# for which the key is in two halves.
-myos_llvm_libs_dep_lines() {
-  myos_dep_hash mlibc compile
-  myos_dep_hash libcxx compile
-}
-myos_llvm_libs_own_inputs() {
-  sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
-  # Not its notes: they are not in what is built, and a rebuild is hours.
-  find "$(myos_port_dir llvm-libs)" -type f ! -name README.md -print0 2>/dev/null \
-    | sort -z | xargs -0 sha256sum
-  myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-    _myos_write_cross_driver myos_sh_quote
-}
-myos_llvm_libs_version_hash() (
-  h="$({ myos_llvm_libs_dep_lines; myos_llvm_libs_own_inputs; } | myos_hash)"
-  printf '%s' "$h"
-)
-
-# Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
-# arches MYOS_LLVM_LIBS_ARCHES lists (all by default).
-if myos_self_host; then
-  MYOS_LLVM_LIBS_ARCHES="$(uname -m)"
-fi
-MYOS_LLVM_LIBS_ARCHES="${MYOS_LLVM_LIBS_ARCHES:-x86_64 aarch64 riscv64}"
-myos_llvm_libs_is_current() (
-  h="$(myos_self_host || myos_llvm_libs_version_hash)"
-  for arch in $MYOS_LLVM_LIBS_ARCHES; do
-    stamp="$MYOS_ROOT/target/.myos-llvm-libs-${arch}-version"
-    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
-    [ -f "$MYOS_ROOT/target/llvm-libs-${arch}/link/inputs" ] || return 1
-  done
-)
-
-# LLVM's compiler on myos (packages/llvm): the program linked from the
-# llvm-libs port's objects and libraries, with the development tree it
-# ships. Its script, and the whole of what it links and packages: mlibc,
-# libc++ and that port; the cross compiler its link runs. A record of the
-# lines (PORT_REQUIRES: a program's requirements are its dependencies
-# whole) says which of them a relink is for.
-myos_llvm_dep_lines() {
-  myos_dep_hash mlibc
-  myos_dep_hash libcxx
-  myos_dep_hash llvm-libs
-}
-myos_llvm_own_inputs() {
-  # Not its tests nor its notes: neither is in what is built.
-  find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
-    | sort -z | xargs -0 sha256sum
-  myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-    _myos_write_cross_driver myos_sh_quote
-}
+# LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
+# patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
+# the tree), and the whole of mlibc and libc++, which the program links
+# and whose development files the package ships; the cross compilers its
+# build writes.
 myos_llvm_version_hash() (
-  h="$({ myos_llvm_dep_lines; myos_llvm_own_inputs; } | myos_hash)"
+  h="$(
+    {
+      myos_dep_hash mlibc
+      myos_dep_hash libcxx
+      sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
+      # Not its tests nor its notes: neither is in what is built, and
+      # a rebuild is hours.
+      find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
+        _myos_write_cross_driver myos_sh_quote
+    } | myos_hash
+  )"
   printf '%s' "$h"
 )
 
@@ -2575,15 +2689,15 @@ myos_llvm_is_current() (
 # nightly (its source is that nightly's tarball), the port's pin, patches
 # and scripts, the std's sources (its wiring is applied to the compiler's
 # library/ and its libc patch to the vendored crate), and the whole of
-# what the programs link: mlibc, libc++, LibreSSL and the llvm-libs
-# port's LLVM libraries; the cross compilers its build writes.
+# what the programs link: mlibc, libc++, LibreSSL and the llvm port's
+# LLVM libraries; the cross compilers its build writes.
 myos_rustc_version_hash() (
   h="$(
     {
       myos_dep_hash mlibc
       myos_dep_hash libcxx
       myos_dep_hash libressl mlibc
-      myos_dep_hash llvm-libs
+      myos_dep_hash llvm
       myos_sysroot_version_hash
       sha256sum "$MYOS_ROOT/rust-toolchain.toml"
       # Not its tests nor its notes: neither is in what is built, and

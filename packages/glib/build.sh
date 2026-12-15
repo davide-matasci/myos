@@ -22,7 +22,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/glib/versions.env
 . "$HERE/versions.env"
 
-if myos_glib_is_current; then
+if myos_glib_is_current || myos_port_reuse glib; then
   echo "glib libs up to date"
   exit 0
 fi

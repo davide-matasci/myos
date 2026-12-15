@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 libc="${1:-newlib}"
 case "$libc" in
   newlib)
-    if myos_c_smokes_is_current; then
+    if myos_c_smokes_is_current || myos_port_reuse c-smokes newlib; then
       echo "c smokes up to date"
       exit 0
     fi
@@ -27,7 +27,7 @@ case "$libc" in
     smokes="$MYOS_C_SMOKES"
     suffix="" ;;
   mlibc)
-    if myos_c_smokes_mlibc_is_current; then
+    if myos_c_smokes_mlibc_is_current || myos_port_reuse c-smokes-mlibc mlibc; then
       echo "c smokes (mlibc) up to date"
       exit 0
     fi

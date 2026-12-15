@@ -14,7 +14,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/x11-fonts/versions.env
 . "$HERE/versions.env"
 
-if myos_x11_fonts_is_current; then
+if myos_x11_fonts_is_current || myos_port_reuse x11-fonts; then
   echo "x11-fonts up to date"
   exit 0
 fi

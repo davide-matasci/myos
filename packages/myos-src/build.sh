@@ -34,7 +34,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/ripgrep/versions.env
 . "$ROOT/ports/ripgrep/versions.env"
 
-if myos_myos_src_is_current; then
+if myos_myos_src_is_current || myos_port_reuse myos-src; then
   echo "myos-src up to date"
   exit 0
 fi

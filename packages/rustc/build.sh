@@ -21,13 +21,13 @@
 #             Rust's CI built for this commit, downloaded too
 #   std       for <arch>-unknown-myos-mlibc, by stage 1
 #   stage 2   the compiler and cargo for myos, by stage 1, linked against
-#             that std and the llvm-libs port's LLVM
+#             that std and the llvm package's LLVM
 #
-# LLVM for myos is the one the llvm package's compiler is linked from
-# (packages/llvm-libs: upstream LLVM of the major this compiler is
-# written for, not the fork its source carries): the libraries that port
-# compiles, static, against mlibc and libc++ (target/llvm-libs-<arch>/dev),
-# with their llvm-config for the build machine. cargo's TLS is the mlibc build of
+# LLVM for myos is the llvm package's (packages/llvm: upstream LLVM of
+# the major this compiler is written for, not the fork its source
+# carries): the libraries that port keeps beside its program, static,
+# against mlibc and libc++ (target/llvm-<arch>/dev), with their
+# llvm-config for the build machine. cargo's TLS is the mlibc build of
 # LibreSSL; curl, libgit2, libssh2 and zlib are the copies their crates
 # carry.
 #
@@ -35,7 +35,7 @@
 # runs on, built by the rustc app, which is this nightly and stands in
 # for the beta (stage 0: the build system sees the same version and
 # builds as a distribution does from its own last release), against the
-# LLVM libraries there (MYOS_LLVM_DEV: the ones packages/llvm-libs/build.sh
+# LLVM libraries there (MYOS_LLVM_DEV: the ones packages/llvm/build.sh
 # made there, or the llvm-dev app's):
 #
 #   stage 1   the compiler for myos, from this source, by the rustc app
@@ -53,7 +53,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/rustc/versions.env
 . "$HERE/versions.env"
 
-if myos_rustc_is_current; then
+if myos_rustc_is_current || myos_port_reuse rustc; then
   echo "rustc up to date"
   exit 0
 fi
@@ -66,7 +66,7 @@ else
   "$ROOT/toolchain/mlibc/build.sh"
   "$ROOT/toolchain/libcxx/build.sh"
   "$ROOT/ports/libressl/build.sh"
-  MYOS_LLVM_LIBS_ARCHES="$MYOS_RUSTC_ARCHES" "$ROOT/packages/llvm-libs/build.sh"
+  MYOS_LLVM_ARCHES="$MYOS_RUSTC_ARCHES" "$ROOT/packages/llvm/build.sh"
   myos_ensure_llvm_bin
 fi
 # The binutils: newlib's tool wrappers, <triple>-ar and -strip, over
@@ -92,6 +92,8 @@ else
   # machine (the std port's linker too, targets/*.json).
   RUST_LLD="$(dirname "$(rustc "+$MYOS_NIGHTLY" --print target-libdir)")/bin/rust-lld"
   [ -x "$RUST_LLD" ] || { echo "error: no rust-lld in the $MYOS_NIGHTLY toolchain" >&2; exit 1; }
+  # (Run by its path: through the build's watch, which keeps the links.)
+  RUST_LLD="$(myos_watched_linker "$RUST_LLD")"
 fi
 
 # myos in the source, on the pristine tree: once per set of patches, so
@@ -206,7 +208,7 @@ bare_targets() {
 }
 
 build_arch() (
-  arch="$1" triple="$1-unknown-myos-mlibc" out="$T/rustc-$1" tc="$T/rustc-tc-$1" llvm="$T/llvm-libs-$1/dev"
+  arch="$1" triple="$1-unknown-myos-mlibc" out="$T/rustc-$1" tc="$T/rustc-tc-$1" llvm="$T/llvm-$1/dev"
   if myos_self_host; then
     # The compiler built is the one of the machine that builds it, by the
     # rustc app (stage 0), against the LLVM libraries there.

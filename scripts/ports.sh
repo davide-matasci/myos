@@ -70,7 +70,7 @@ EOF
 myos_port_load() {
   PORT_KIND=port PORT_CORE=0 PORT_DEPS="" PORT_RDEPS="" PORT_BUILD="" PORT_STAMP="" PORT_OUTPUTS="" PORT_FILES="" PORT_TEST_FILES=""
   PORT_READY="" PORT_BIN="" PORT_WATCH="" PORT_PREPARE="" PORT_TEST="" PORT_HOST=""
-  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LINK_OUTPUTS="" PORT_LIBRARY=0 PORT_REQUIRES=0
+  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LINK_OUTPUTS="" PORT_LIBRARY=0
   while read -r _pl_role _pl_name _pl_dir; do
     if [ "$_pl_name" = "$1" ]; then
       PORT_NAME="$_pl_name" PORT_DIR="$_pl_dir" PORT_ROLE="$_pl_role"
@@ -167,9 +167,9 @@ myos_port_outputs_stamp() {
   fi
 }
 
-# The requirement record of the loaded port (PORT_REQUIRES, docs/ports.md
-# "Requirement records"): `.myos-<name>-requires`, one per arch for a port
-# built an arch at a time, for the ARCHes given (default: all).
+# The requirement record of the loaded port (docs/ports.md "Requirement
+# records"): `.myos-<name>-requires`, one per arch for a port built an
+# arch at a time, for the ARCHes given (default: all).
 myos_port_requires_stamp() {
   if [ "$PORT_ARCH_JOBS" = 1 ]; then
     # shellcheck disable=SC2086
@@ -180,20 +180,6 @@ myos_port_requires_stamp() {
   else
     echo "target/.myos-$PORT_NAME-requires"
   fi
-}
-
-# The target/ files whose presence means NAME was built (PORT_READY, or
-# every output that is no glob), for every arch or for ARCH alone: what
-# `ready_files` gives the Rust side (src/ports.rs).
-myos_port_ready() {
-  myos_port_load "$1" || return 1
-  _rd_arches="${2:-$MYOS_ARCHES}"
-  for _rd_o in ${PORT_READY:-$PORT_OUTPUTS}; do
-    case "$_rd_o" in *[*?[]*) continue ;; esac
-    for _rd_arch in $_rd_arches; do
-      echo "target/$(myos_port_expand "$_rd_o" "$_rd_arch")"
-    done
-  done | sort -u
 }
 
 # The outputs of NAME that the ports over it only link, never compile
@@ -220,7 +206,7 @@ myos_port_outputs() {
   # shellcheck disable=SC2086
   myos_port_outputs_stamp $_po_arches
   # shellcheck disable=SC2086
-  [ "$PORT_REQUIRES" != 1 ] || myos_port_requires_stamp $_po_arches
+  myos_port_requires_stamp $_po_arches
   for _po_o in $PORT_OUTPUTS; do
     for _po_arch in $_po_arches; do
       _po_path="target/$(myos_port_expand "$_po_o" "$_po_arch")"

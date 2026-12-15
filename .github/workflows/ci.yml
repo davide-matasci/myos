@@ -103,9 +103,10 @@ jobs:
           chmod +x scripts/*.sh
           ./scripts/check-posix-sh.sh
 
-  # What decides whether WebKitGTK and LLVM are compiled again or reused
-  # (docs/ports.md, "Requirement records"): its tests, on a checkout the
-  # script makes, with the image's clang. Half a minute.
+  # What decides whether a port whose key changed is compiled again,
+  # linked again, repackaged or reused (docs/ports.md, "Requirement
+  # records"): its tests, on a checkout the script makes, with the
+  # image's clang and lld. Two minutes.
   requires:
     if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease'
     runs-on: ubuntu-latest

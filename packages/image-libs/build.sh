@@ -16,7 +16,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/image-libs/versions.env
 . "$HERE/versions.env"
 
-if myos_image_libs_is_current; then
+if myos_image_libs_is_current || myos_port_reuse image-libs; then
   echo "image libraries up to date"
   exit 0
 fi

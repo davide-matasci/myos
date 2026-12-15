@@ -1,6 +1,6 @@
 """Tests of scripts/requires.py: what a header may gain and still be the
-header a build read, and what a record's check answers for a tree that
-changed under it. `python3 scripts/requires-test.py` (scripts/test-requires.sh
+header a build read, what a record's check answers for a tree that
+changed under it, and the links of a build, kept and run again. `python3 scripts/requires-test.py` (scripts/test-requires.sh
 runs it, with the tests of the shell side)."""
 import contextlib
 import importlib.util
@@ -239,49 +239,50 @@ class Log(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("cc") and shutil.which("ar") and shutil.which("nm"), "needs cc, ar and nm")
-class Records(unittest.TestCase):
-    """A record made of a small tree, checked after the tree changed."""
+class Tree(unittest.TestCase):
+    """A small checkout: a dependency under target/dep, the port's own
+    outputs under target/own, its build's log under build/."""
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="myos-requires-test.")
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="myos-requires-test."))
         self.addCleanup(shutil.rmtree, self.root)
         self.old_root, requires.ROOT = requires.ROOT, self.root
         self.addCleanup(setattr, requires, "ROOT", self.old_root)
-        self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { int a; };\nint dep_f(struct dep_s *s);\nint dep_g(void);\n")
-        self.put("target/dep/include/dep/kinds.h", "enum dep_kind { DEP_A };\n")
-        self.put("target/dep/include/dep/unread.h", "struct dep_unread { int a; };\n")
-        self.put("target/dep/lib/pkgconfig/dep.pc", "prefix=%s/target/dep\nCflags: -I${prefix}/include\n" % self.root)
-        self.put("target/dep/bin/dep-tool", "#!/bin/sh\necho 1\n")
-        self.put("target/dep-host/bin/gen", "#!/bin/sh\necho 1\n")
-        self.put("target/dep/plugin/only-linked.h", "int only_linked;\n")
-        self.put("target/other/include/other.h", "int other;\n")
-        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 0; }\nint dep_g(void) { return 1; }\nint dep_h(void) { return 2; }\n")
-        self.archive("target/own/lib/libown.a", "int dep_f(void *s);\nint own_f(void) { return dep_f(0); }\n")
-        self.put("target/own/include/own.h", "int own_f(void);\n#ifdef OWN_WIDE\nlong own_w;\n#endif\n")
-        self.put("log", "\n".join(os.path.join(self.root, p) for p in (
-            "target/dep/include/dep.h", "target/dep/include/dep/kinds.h", "target/own/include/own.h")) + "\n/usr/include/stdio.h\n")
-        self.record()
+        self.dep_line = "1"
 
     def put(self, path, text):
         full = os.path.join(self.root, path)
         os.makedirs(os.path.dirname(full), exist_ok=True)
+        if os.path.lexists(full):
+            os.remove(full)
         with open(full, "w") as f:
             f.write(text)
 
-    def archive(self, path, source):
+    def get(self, path):
+        with open(os.path.join(self.root, path), "rb") as f:
+            return f.read()
+
+    def compile(self, path, source):
         full = os.path.join(self.root, path)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         c = os.path.join(self.root, "t.c")
         with open(c, "w") as f:
             f.write(source)
-        subprocess.run(["cc", "-c", c, "-o", c[:-2] + ".o"], check=True)
+        subprocess.run(["cc", "-ffreestanding", "-fno-stack-protector", "-fPIC", "-c", c, "-o", full], check=True)
+
+    def archive(self, path, source):
+        full = os.path.join(self.root, path)
+        self.compile("t.o", source)
         if os.path.exists(full):
             os.remove(full)
-        subprocess.run(["ar", "rcs", full, c[:-2] + ".o"], check=True, stderr=subprocess.DEVNULL)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        subprocess.run(["ar", "rcs", full, os.path.join(self.root, "t.o")], check=True, stderr=subprocess.DEVNULL)
 
-    SPEC = ("line dep outputs-compile:dep:1\nline quiet outputs:quiet:1\n"
-            "root dep target/dep\nroot dep target/dep-host\nskip dep target/dep/plugin\n"
-            "own target/own\nother other target/other\nother dep target/dep\n")
+    SPEC = ("image IMAGE\nline outputs-compile:dep:%s\nline outputs:quiet:%s\n"
+            "root dep target/dep\nroot dep target/dep-host\nown target/own\nother other target/other\n")
+
+    def spec(self, dep=None, quiet="1", image="IMAGE"):
+        return (self.SPEC % (dep or self.dep_line, quiet)).replace("IMAGE", image)
 
     def run_tool(self, fn, args, stdin):
         out, old = io.StringIO(), sys.stdin
@@ -296,56 +297,77 @@ class Records(unittest.TestCase):
             sys.stdin = old
         return status, out.getvalue().strip()
 
-    def record(self, library=True, spec=None):
-        args = {"--out": os.path.join(self.root, "record"), "--piece": "own", "--own": "OWN",
-                "--headers": os.path.join(self.root, "log")}
-        if library:
-            args["--library"] = True
-        return self.run_tool(requires.record, args, spec or self.SPEC)
+    def record(self, spec=None):
+        args = {"--out": os.path.join(self.root, "record"), "--piece": "own", "--own": "OWN", "--key": "KEY",
+                "--build": os.path.join(self.root, "build"), "--store": os.path.join(self.root, "store")}
+        return self.run_tool(requires.record, args, spec or self.spec())
 
-    def check(self, dep="2", quiet="1", own="OWN", piece="own", restamp=False):
-        args = {"--record": os.path.join(self.root, "record"), "--piece": piece, "--own": own, "--library": True}
-        if restamp:
-            args["--restamp"] = True
-        return self.run_tool(requires.check, args, "dep outputs-compile:dep:%s\nquiet outputs:quiet:%s\n" % (dep, quiet))
+    def check(self, dep="2", own="OWN", piece="own", spec=None, **more):
+        args = {"--record": os.path.join(self.root, "record"), "--piece": piece, "--own": own,
+                "--store": os.path.join(self.root, "store")}
+        return self.run_tool(requires.check, args, spec or self.spec(dep, **more))
+
+    def body(self):
+        return self.get("record").decode()
+
+
+class Records(Tree):
+    """A record made of a small tree, checked after the tree changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { int a; };\nint dep_f(struct dep_s *s);\nint dep_g(void);\n")
+        self.put("target/dep/include/dep/kinds.h", "enum dep_kind { DEP_A };\n")
+        self.put("target/dep/include/dep/unread.h", "struct dep_unread { int a; };\n")
+        self.put("target/dep/lib/pkgconfig/dep.pc", "prefix=%s/target/dep\nCflags: -I${prefix}/include\n" % self.root)
+        self.put("target/dep/bin/dep-tool", "#!/bin/sh\necho 1\n")
+        self.put("target/dep-host/bin/gen", "#!/bin/sh\necho 1\n")
+        self.put("target/other/include/other.h", "int other;\n")
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 0; }\nint dep_g(void) { return 1; }\nint dep_h(void) { return 2; }\n")
+        self.archive("target/own/lib/libown.a", "int dep_f(void *s);\nint own_f(void) { return dep_f(0); }\n")
+        self.put("target/own/include/own.h", "int own_f(void);\n#ifdef OWN_WIDE\nlong own_w;\n#endif\n")
+        self.put("build/headers", "\n".join(os.path.join(self.root, p) for p in (
+            "target/dep/include/dep.h", "target/dep/include/dep/kinds.h", "target/own/include/own.h")) + "\n/usr/include/stdio.h\n")
+        self.assertEqual(self.record()[0], 0)
 
     def test_nothing_changed(self):
-        self.assertEqual(self.check(dep="1"), (0, ""))
+        self.assertEqual(self.check(dep="1"), (0, "reuse: nothing it was built from changed"))
         status, why = self.check()
         self.assertEqual(status, 0)
-        self.assertIn("dep changed, and still supplies", why)
+        self.assertIn("reuse: dep changed, and still supplies", why)
 
     def test_what_the_record_holds(self):
-        with open(os.path.join(self.root, "record")) as f:
-            body = f.read()
+        body = self.body()
         self.assertNotIn(self.root, body)
         self.assertIn("\nh dep target/dep/include/dep.h ", body)
         self.assertIn("\ns dep target/dep/lib/libdep.a dep_f\n", body)
         self.assertIn("\nf dep target/dep/lib/pkgconfig/dep.pc ", body)
-        # Neither a header (read or not), a build host's tool, nor what is only linked.
-        for path in ("unread.h", "dep-host/bin/gen", "only-linked.h", "target/own/"):
-            self.assertNotIn(path, body.replace("root dep target/dep-host", ""))
+        # Neither a header that was not read, a build host's tool, its own
+        # files, nor anything of a link: it has no program.
+        for text in ("unread.h", "dep-host/bin/gen", "target/own/", "\nr ", "\no ", "\nstore ", "\nimage "):
+            self.assertNotIn(text, body)
 
     def test_compatible_changes(self):
         self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { int a; };\nint dep_new(void);\nint dep_f(struct dep_s *s);\nint dep_g(void);\n")
         self.put("target/dep/include/dep/unread.h", "struct dep_unread { long a; };\n")
         self.put("target/dep/include/dep/new.h", "struct dep_new { long a; };\n")
         self.put("target/dep-host/bin/gen", "#!/bin/sh\necho 2\n")
-        self.put("target/dep/plugin/only-linked.h", "long only_linked;\n")
         self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 5; }\nint dep_new(void) { return 3; }\n")
         self.assertEqual(self.check()[0], 0)
+        # The CI image: the tools of the build, not what it made.
+        self.assertEqual(self.check(image="ANOTHER"), (0, "reuse: nothing it was built from changed"))
 
     def test_a_checkout_elsewhere(self):
         self.put("target/dep/lib/pkgconfig/dep.pc", "prefix=/__w/myos/myos/target/dep\nCflags: -I${prefix}/include\n")
         self.assertEqual(self.check()[0], 0)
         self.put("target/dep/lib/pkgconfig/dep.pc", "prefix=/__w/myos/myos/target/dep\nCflags: -I${prefix}/include -DDEP_WIDE\n")
-        self.assertEqual(self.check(), (1, "dep: target/dep/lib/pkgconfig/dep.pc changed"))
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/lib/pkgconfig/dep.pc changed"))
 
     def test_a_header_it_read_changed(self):
         self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { long a; };\nint dep_f(struct dep_s *s);\nint dep_g(void);\n")
         status, why = self.check()
         self.assertEqual(status, 1)
-        self.assertIn("dep: target/dep/include/dep.h: a declaration the build read is gone or changed", why)
+        self.assertIn("recompile: dep: target/dep/include/dep.h: a declaration the build read is gone or changed", why)
         self.assertIn("(now there: struct dep_s { long a", why)
         # Whatever the port's key line says.
         self.assertEqual(self.check(dep="1")[0], 1)
@@ -357,11 +379,12 @@ class Records(unittest.TestCase):
 
     def test_a_header_gone(self):
         os.remove(os.path.join(self.root, "target/dep/include/dep/kinds.h"))
-        self.assertEqual(self.check(), (1, "dep: target/dep/include/dep/kinds.h is gone"))
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/include/dep/kinds.h is gone"))
 
     def test_a_new_header_named_as_one_it_read(self):
         self.put("target/dep/include/first/kinds.h", "enum dep_kind { DEP_A };\n")
-        self.assertEqual(self.check(), (1, "dep: target/dep/include/first/kinds.h is new, and named as a header the build read"))
+        self.assertEqual(self.check(), (
+            1, "recompile: dep: target/dep/include/first/kinds.h is new, and named as a header the build read"))
 
     def test_one_that_was_there_is_not_new(self):
         self.put("target/dep/include/second/dep.h", "int second;\n")
@@ -382,69 +405,395 @@ class Records(unittest.TestCase):
         self.assertEqual(self.check()[0], 0)
         self.put("target/dep/include/dep/wide.h", "int wide;\n")
         self.assertEqual(self.check(), (
-            1, "dep: target/dep/include/dep/wide.h is new, and a header the build read asks whether it is there"))
+            1, "recompile: dep: target/dep/include/dep/wide.h is new, and a header the build read asks whether it is there"))
 
     def test_a_symbol_gone(self):
         self.archive("target/dep/lib/libdep.a", "int dep_g(void) { return 1; }\n")
-        self.assertEqual(self.check(), (1, "dep: target/dep/lib/libdep.a no longer defines dep_f"))
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/lib/libdep.a no longer defines dep_f"))
+
+    def test_an_archive_that_holds_a_dependency_s_objects(self):
+        # Two archives made one: the dependency's objects as they were.
+        self.compile("t1.o", "int own_g(void) { return 3; }\n")
+        whole = os.path.join(self.root, "target/own/lib/libwhole.a")
+        subprocess.run(["ar", "-M"], check=True, text=True, input="CREATE %s\nADDLIB %s\nADDMOD %s\nSAVE\nEND\n" % (
+            whole, os.path.join(self.root, "target/dep/lib/libdep.a"), os.path.join(self.root, "t1.o")))
+        self.assertEqual(self.record()[0], 0)
+        self.assertRegex(self.body(), r"\ne dep target/dep/lib/libdep.a [0-9a-f]{64} target/own/lib/libwhole.a\n")
+        self.assertEqual(self.check()[0], 0)
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 5; }\nint dep_g(void) { return 1; }\n")
+        self.assertEqual(self.check(dep="3"), (
+            1, "recompile: dep: target/dep/lib/libdep.a changed, and target/own/lib/libwhole.a holds its objects"))
 
     def test_its_own_sources(self):
-        self.assertEqual(self.check(dep="1", own="OTHER")[0], 1)
+        self.assertEqual(self.check(dep="1", own="OTHER"), (1, "recompile: its own sources changed"))
         self.assertEqual(self.check(dep="1", piece="own:x86_64")[0], 1)
 
     def test_other_ports_in_the_key(self):
-        args = {"--record": os.path.join(self.root, "record"), "--piece": "own", "--own": "OWN", "--library": True}
-        status, why = self.run_tool(requires.check, args, "dep outputs-compile:dep:1\n")
-        self.assertEqual((status, why), (1, "the ports its key names changed"))
-        status, why = self.run_tool(requires.check, args, "dep outputs-compile:dep:1\nquiet dep-hash-unknown:quiet\n")
-        self.assertEqual(status, 1)
+        status, why = self.check(spec="line outputs-compile:dep:1\nroot dep target/dep\n")
+        self.assertEqual((status, why), (1, "recompile: the ports its key names changed"))
+        status, why = self.check(spec=self.spec("1") + "line dep-hash-unknown:quiet\n")
+        self.assertEqual((status, why), (1, "recompile: the outputs of a port it builds against are not known"))
 
     def test_no_record_or_one_not_understood(self):
-        with open(os.path.join(self.root, "record")) as f:
-            body = f.read()
+        body = self.body()
         self.put("record", body + "later something\n")
         self.assertEqual(self.check()[0], 1)
-        self.put("record", body.replace("myos-requires 1", "myos-requires 0"))
-        self.assertEqual(self.check(), (1, "no record of what its build required"))
-        # A library's record cut short reads as a program's: not whole.
+        self.put("record", body.replace("myos-requires 2", "myos-requires 1"))
+        self.assertEqual(self.check(), (1, "recompile: no record of what its build required"))
+        # One cut short.
         self.put("record", "".join(line for line in body.splitlines(True) if not line.startswith("names ")))
-        self.assertEqual(self.check(dep="1"), (1, "its record is not whole"))
+        self.assertEqual(self.check(dep="1"), (1, "recompile: its record is not whole"))
         os.remove(os.path.join(self.root, "record"))
-        self.assertEqual(self.check(dep="1"), (1, "no record of what its build required"))
+        self.assertEqual(self.check(dep="1"), (1, "recompile: no record of what its build required"))
 
-    def test_restamp(self):
-        self.assertEqual(self.check(restamp=True)[0], 0)
-        self.assertEqual(self.check(), (0, ""))
+    def test_the_record_follows_the_dependencies(self):
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.check(), (0, "reuse: nothing it was built from changed"))
         # And still a record: the next change is checked against what was read.
         self.put("target/dep/include/dep.h", "struct dep_s { long a; };\n")
         self.assertEqual(self.check(dep="3")[0], 1)
 
-    def test_a_header_of_a_port_the_key_does_not_cover(self):
-        self.put("log", os.path.join(self.root, "target/other/include/other.h") + "\n" + os.path.join(self.root, "target/dep/include/dep.h") + "\n")
-        status, why = self.record()
-        self.assertEqual(status, 2)
-        self.assertIn("other (target/other/include/other.h)", why)
-        self.put("log", os.path.join(self.root, "target/dep/plugin/only-linked.h") + "\n")
-        self.assertEqual(self.record()[0], 2)
+    def test_a_header_of_a_port_the_key_does_not_name(self):
+        # Read all the same (a port under one the key names): required
+        # as the others are, by what it declared.
+        self.put("build/headers", os.path.join(self.root, "target/other/include/other.h") + "\n" + os.path.join(self.root, "target/dep/include/dep.h") + "\n")
+        self.assertEqual(self.record()[0], 0)
+        self.assertIn("\nh other target/other/include/other.h ", self.body())
+        self.assertEqual(self.check()[0], 0)
+        self.put("target/other/include/other.h", "int other;\nint another;\n")
+        self.assertEqual(self.check()[0], 0)
+        self.put("target/other/include/other.h", "long other;\nint another;\n")
+        status, why = self.check()
+        self.assertEqual((status, why.split(": a declaration")[0]), (1, "recompile: other: target/other/include/other.h"))
 
     def test_compiles_that_were_not_logged(self):
-        self.put("log", "/usr/include/stdio.h\n")
-        status, why = self.record()
-        self.assertEqual(status, 2)
-        self.assertIn("were not logged", why)
-        os.remove(os.path.join(self.root, "log"))
-        self.assertEqual(self.record()[0], 2)
+        # No header of the dependency seen read (a build without clang,
+        # or one that reads none): every one of them as it is.
+        os.remove(os.path.join(self.root, "build/headers"))
+        self.assertEqual(self.record()[0], 0)
+        self.assertIn("\nH dep ", self.body())
+        self.assertEqual(self.check()[0], 0)
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 5; }\n")
+        self.assertEqual(self.check()[0], 0)
+        self.put("target/dep/include/dep/unread.h", "struct dep_unread { long a; };\n")
+        self.assertEqual(self.check(), (
+            1, "recompile: dep: its headers changed, and nothing says which of them the build read"))
 
-    def test_a_program_links_its_dependencies_whole(self):
-        self.assertEqual(self.record(library=False, spec="line dep outputs:dep:1\nline quiet outputs:quiet:1\n")[0], 0)
-        args = {"--record": os.path.join(self.root, "record"), "--piece": "own", "--own": "OWN"}
-        self.assertEqual(self.run_tool(requires.check, args, "dep outputs:dep:1\nquiet outputs:quiet:1\n"), (0, ""))
-        self.assertEqual(self.run_tool(requires.check, args, "dep outputs:dep:2\nquiet outputs:quiet:1\n"),
-                         (1, "dep changed, which it links whole"))
-        # Nor is it a library's record.
-        args["--library"] = True
-        self.assertEqual(self.run_tool(requires.check, args, "dep outputs:dep:1\nquiet outputs:quiet:1\n"),
-                         (1, "its record is not whole"))
+
+LLD = shutil.which("ld.lld")
+STRIP = shutil.which("llvm-strip") or shutil.which("strip")
+
+
+@unittest.skipUnless(LLD and STRIP, "no ld.lld or strip here")
+class Links(Tree):
+    """A program linked while its build is watched, and linked again from
+    the record when what it links changed."""
+
+    MAIN = "int dep_f(void *s);\nvoid _start(void) { volatile int x = dep_f(0); for (;;) x++; }\n"
+
+    def setUp(self):
+        super().setUp()
+        self.put("target/dep/include/dep.h", "int dep_f(void *s);\n")
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 11; }\n")
+        self.put("build/headers", os.path.join(self.root, "target/dep/include/dep.h") + "\n")
+        shim = os.path.join(self.root, "target/.myos-build/bin/ld.lld")
+        self.put("target/.myos-build/bin/ld.lld", "#!/bin/sh\nexec %s -B %s link \"$0\" \"$@\"\n" % (
+            sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "requires.py")))
+        os.chmod(shim, 0o755)
+        self.env = dict(os.environ, MYOS_ROOT=self.root, MYOS_LINK_LOG=os.path.join(self.root, "build"),
+                        PATH=os.path.dirname(shim) + os.pathsep + os.environ["PATH"])
+
+    def link(self, out="target/own/bin/prog", obj="work/main.o", strip="-s", watched=True, more=(), source=None):
+        """As a build script does: from the checkout, by relative paths."""
+        self.compile(obj, source or self.MAIN)
+        os.makedirs(os.path.dirname(os.path.join(self.root, out)), exist_ok=True)
+        cmd = ["ld.lld" if watched else LLD, "-o", out, "--entry=_start", "-z", "max-page-size=4096", obj,
+               "-L", "target/dep/lib", "-ldep"] + list(more)
+        subprocess.run(cmd, cwd=self.root, env=self.env, check=True)
+        if strip:
+            subprocess.run([STRIP, strip, os.path.join(self.root, out)], check=True)
+
+    def fresh(self, strip="-s"):
+        """What a build from scratch makes now, elsewhere."""
+        self.compile("elsewhere/main.o", self.MAIN)
+        out = os.path.join(self.root, "elsewhere/prog")
+        subprocess.run([LLD, "-o", out, "--entry=_start", "-z", "max-page-size=4096",
+                        os.path.join(self.root, "elsewhere/main.o"), "-L", os.path.join(self.root, "target/dep/lib"),
+                        "-ldep"], check=True)
+        if strip:
+            subprocess.run([STRIP, strip, out], check=True)
+        return self.get("elsewhere/prog")
+
+    def built(self):
+        self.link()
+        status, told = self.record()
+        self.assertEqual((status, "1 of 1 programs can be linked again" in told), (0, True), told)
+        # The build's own tree goes; the store stays.
+        shutil.rmtree(os.path.join(self.root, "work"))
+        shutil.rmtree(os.path.join(self.root, "build"))
+
+    def test_the_link_is_kept(self):
+        self.built()
+        body = self.body()
+        self.assertNotIn(self.root, body)
+        self.assertIn("\nstore KEY\n", body)
+        self.assertIn("\nr 1 ld.lld\n", body)
+        self.assertIn("\na 1 @ROOT@/work/main.o\n", body)
+        self.assertIn("\na 1 -L\na 1 @ROOT@/target/dep/lib\n", body)
+        self.assertRegex(body, r"\nx 1 dep [0-9a-f]{64} target/dep/lib/libdep.a\n")
+        self.assertRegex(body, r"\nx 1 own [0-9a-f]{64} @ROOT@/work/main.o\n")
+        self.assertRegex(body, r"\nl 1 \S*strip -s target/own/bin/prog\n")
+        self.assertNotIn("\na 1 -o", body)
+        self.assertEqual(len(os.listdir(os.path.join(self.root, "store"))), 1)
+
+    def test_linked_again_when_what_it_links_changed(self):
+        self.built()
+        before = self.get("target/own/bin/prog")
+        self.assertEqual(before, self.fresh())
+        # A header it did not need to change for, and the archive as it was.
+        self.put("target/dep/include/dep.h", "int dep_f(void *s);\nint dep_new(void);\n")
+        self.assertEqual(self.check(), (0, "reuse: dep changed, and still supplies what its build required"))
+        self.assertEqual(self.get("target/own/bin/prog"), before)
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 12345; }\n")
+        status, why = self.check(dep="3")
+        self.assertEqual((status, why), (
+            0, "relink: dep changed, and still supplies what its compiles required: linked target/own/bin/prog again"))
+        self.assertNotEqual(self.get("target/own/bin/prog"), before)
+        self.assertEqual(self.get("target/own/bin/prog"), self.fresh())
+        self.assertEqual(os.stat(os.path.join(self.root, "target/own/bin/prog")).st_mode & 0o111, 0o111)
+        # The record is of the archive as it is now.
+        self.assertEqual(self.check(dep="3"), (0, "reuse: nothing it was built from changed"))
+
+    def test_not_stripped_and_other_arguments(self):
+        self.put("work/version.map", "{ global: _start; local: *; };\n")
+        self.link(strip=None, more=["--version-script=work/version.map", "-Map", "work/prog.map", "--gc-sections"])
+        self.assertEqual(self.record()[0], 0)
+        body = self.body()
+        self.assertIn("\nl 1 - - target/own/bin/prog\n", body)
+        self.assertIn("\na 1 --version-script=@ROOT@/work/version.map\n", body)
+        self.assertNotIn("prog.map", body)
+        self.assertEqual(len(os.listdir(os.path.join(self.root, "store"))), 2)
+
+    def test_a_link_that_fails_now(self):
+        self.built()
+        self.archive("target/dep/lib/libdep.a", "int dep_other(void) { return 1; }\n")
+        status, why = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("recompile: linking target/own/bin/prog again failed:", why)
+        self.assertIn("dep_f", why)
+
+    def test_without_the_store(self):
+        self.built()
+        before = self.get("target/own/bin/prog")
+        shutil.move(os.path.join(self.root, "store"), os.path.join(self.root, "elsewhere-store"))
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 12345; }\n")
+        self.assertEqual(self.check(), (3, "store: KEY"))
+        self.assertEqual(self.get("target/own/bin/prog"), before)
+        # Not needed while nothing it links changed.
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 11; }\n")
+        self.put("target/dep/include/dep.h", "int dep_f(void *s);\nint dep_new(void);\n")
+        self.assertEqual(self.check()[0], 0)
+        shutil.move(os.path.join(self.root, "elsewhere-store"), os.path.join(self.root, "store"))
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 12345; }\n")
+        self.assertEqual(self.check(dep="3")[0], 0)
+        self.assertEqual(self.get("target/own/bin/prog"), self.fresh())
+        # Nor is an object that is no longer the one the link read.
+        (name,) = os.listdir(os.path.join(self.root, "store"))
+        with open(os.path.join(self.root, "store", name), "ab") as f:
+            f.write(b"more")
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 54321; }\n")
+        self.assertEqual(self.check(dep="4"), (3, "store: KEY"))
+        self.assertEqual(os.listdir(os.path.join(self.root, "store")), [])
+
+    def test_a_program_no_kept_link_makes(self):
+        # Linked past the watch (a linker run by its path), or changed
+        # after its link in a way no strip does.
+        self.link(watched=False, source=self.MAIN.replace("x++", "x--"))
+        self.link(out="target/own/bin/patched", obj="work/patched.o", strip=None)
+        with open(os.path.join(self.root, "target/own/bin/patched"), "ab") as f:
+            f.write(b"signed")
+        status, told = self.record()
+        self.assertEqual((status, "0 of 2 programs can be linked again" in told), (0, True), told)
+        body = self.body()
+        self.assertIn("\no target/own/bin/patched\no target/own/bin/prog\n", body)
+        self.assertNotIn("\nr ", body)
+        self.assertNotIn("\nstore ", body)
+        # What only its compiles could read changed: reused. What a link
+        # takes: built.
+        self.put("target/dep/include/dep.h", "int dep_f(void *s);\nint dep_new(void);\n")
+        self.assertEqual(self.check()[0], 0)
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 12345; }\n")
+        self.assertEqual(self.check(dep="3"), (
+            1, "recompile: dep changed what a program links, and no link of target/own/bin/patched, target/own/bin/prog was kept"))
+
+    def test_an_object_written_again_after_the_link(self):
+        # A new file under its name: the link kept the one it read.
+        self.link()
+        self.compile("work/main.o", self.MAIN.replace("x++", "x--"))
+        status, told = self.record()
+        self.assertEqual((status, "1 of 1 programs" in told), (0, True), told)
+
+    def test_an_object_changed_in_place_after_the_link(self):
+        # The same file with other bytes: what the link read is nowhere,
+        # and linking what is there does not make the program.
+        self.link()
+        self.compile("work/other.o", self.MAIN.replace("x++", "x--"))
+        with open(os.path.join(self.root, "work/main.o"), "r+b") as f:
+            f.write(self.get("work/other.o"))
+            f.truncate()
+        status, told = self.record()
+        self.assertEqual((status, "0 of 1 programs" in told), (0, True), told)
+
+    def test_a_link_of_a_link(self):
+        # A relocatable link of the build, then the program of it.
+        self.compile("work/part.o", "int dep_f(void *s);\nint part(void) { return dep_f(0); }\n")
+        self.compile("work/main.o", "int part(void);\nvoid _start(void) { volatile int x = part(); for (;;) x++; }\n")
+        os.makedirs(os.path.join(self.root, "target/own/bin"))
+        subprocess.run(["ld.lld", "-r", "-o", "work/whole.o", "work/part.o", "target/dep/lib/libdep.a", "--whole-archive"],
+                       cwd=self.root, env=self.env, check=True)
+        subprocess.run(["ld.lld", "-o", "target/own/bin/prog", "--entry=_start", "work/main.o", "work/whole.o"],
+                       cwd=self.root, env=self.env, check=True)
+        status, told = self.record()
+        self.assertEqual((status, "1 of 1 programs can be linked again" in told), (0, True), told)
+        body = self.body()
+        self.assertIn("\nr 1 ld.lld\n", body)
+        self.assertIn("\nx 2 link 1 @ROOT@/work/whole.o\n", body)
+        shutil.rmtree(os.path.join(self.root, "work"))
+        before = self.get("target/own/bin/prog")
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 12345; }\n")
+        self.assertEqual(self.check()[0], 0)
+        self.assertNotEqual(self.get("target/own/bin/prog"), before)
+
+    def test_a_response_file(self):
+        self.compile("work/main.o", self.MAIN)
+        os.makedirs(os.path.join(self.root, "target/own/bin"))
+        self.put("work/args", "--entry=_start \"work/main.o\"\n-L target/dep/lib -ldep\n")
+        subprocess.run(["ld.lld", "-o", "target/own/bin/prog", "@work/args"], cwd=self.root, env=self.env, check=True)
+        status, told = self.record()
+        self.assertEqual((status, "1 of 1 programs can be linked again" in told), (0, True), told)
+        self.assertIn("\na 1 @ROOT@/work/main.o\n", self.body())
+
+    def test_a_question_is_no_link(self):
+        done = subprocess.run(["ld.lld", "--version"], cwd=self.root, env=self.env, stdout=subprocess.PIPE, check=True)
+        self.assertIn(b"LLD", done.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "build/links")))
+        # Nor is a link that fails kept, and its status is the linker's.
+        self.compile("work/main.o", self.MAIN)
+        done = subprocess.run(["ld.lld", "-o", "work/prog", "work/main.o"], cwd=self.root, env=self.env,
+                              stderr=subprocess.PIPE)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(os.listdir(os.path.join(self.root, "build/links")) if os.path.isdir(
+            os.path.join(self.root, "build/links")) else [], [])
+
+    def test_a_program_of_the_build_machine(self):
+        self.put("t-host.c", "int main(void) { return 0; }\n")
+        os.makedirs(os.path.join(self.root, "target/own/bin"))
+        if subprocess.run(["cc", os.path.join(self.root, "t-host.c"), "-o", os.path.join(self.root, "target/own/bin/tool")],
+                          stderr=subprocess.DEVNULL).returncode != 0:
+            self.skipTest("no C library to link a program of this machine")
+        if requires.elf(os.path.join(self.root, "target/own/bin/tool")) is None or not requires.elf(
+                os.path.join(self.root, "target/own/bin/tool")).host():
+            self.skipTest("this machine's programs name no dynamic linker")
+        self.assertEqual(self.record()[0], 0)
+        self.assertIn("\nimage IMAGE\n", self.body())
+        self.assertNotIn("\no ", self.body())
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.check(image="ANOTHER"), (
+            1, "recompile: its outputs hold programs of the build machine, built in another CI image"))
+
+
+class Copies(Tree):
+    """Outputs that are a dependency's files as they are."""
+
+    def setUp(self):
+        super().setUp()
+        for name, text in (("a.h", "int a;\n"), ("sub/b.h", "int b;\n"), ("sub/deep/c.h", "int c;\n"), ("empty.h", "")):
+            self.put("target/dep/include/" + name, text)
+            self.put("target/own/sdk/include/" + name, text)
+        self.put("target/dep/lib/one.txt", "one\n")
+        self.put("target/dep/lib/two.txt", "two\n")
+        self.put("target/own/sdk/lib/one.txt", "one\n")
+        self.put("target/own/sdk/include/more/own.h", "int own;\n")
+        self.put("target/own/empty.h", "")
+        os.symlink("a.h", os.path.join(self.root, "target/dep/include/link.h"))
+        os.symlink("a.h", os.path.join(self.root, "target/own/sdk/include/link.h"))
+        self.put("build/headers", os.path.join(self.root, "target/dep/include/a.h") + "\n")
+        self.assertEqual(self.record()[0], 0)
+
+    def test_what_is_a_copy(self):
+        body = self.body()
+        self.assertIn("\nt dep target/dep/include target/own/sdk/include\n", body)
+        self.assertRegex(body, r"\nc dep target/dep/include/sub/deep/c.h target/own/sdk/include/sub/deep/c.h [0-9a-f]{64}\n")
+        self.assertRegex(body, r"\nc dep target/dep/include/empty.h target/own/sdk/include/empty.h ")
+        self.assertRegex(body, r"\nc dep target/dep/include/link.h target/own/sdk/include/link.h ")
+        self.assertRegex(body, r"\nc dep target/dep/lib/one.txt target/own/sdk/lib/one.txt ")
+        # One file of two is no directory copied; an empty file alone is
+        # no copy; its own file is its own.
+        self.assertNotIn("\nt dep target/dep/lib ", body)
+        self.assertNotIn(" target/own/empty.h ", body)
+        self.assertNotIn("own.h", body)
+        # A file that is no header may have been read too: as it was.
+        self.assertIn("\nf dep target/dep/lib/one.txt ", body)
+        self.assertNotIn("\nd ", body)
+
+    def test_copied_again(self):
+        self.put("target/dep/include/sub/b.h", "int b;\nint b2;\n")
+        self.put("target/dep/include/sub/new/d.h", "int d;\n")
+        os.remove(os.path.join(self.root, "target/dep/include/sub/deep/c.h"))
+        os.remove(os.path.join(self.root, "target/dep/include/link.h"))
+        os.symlink("sub/b.h", os.path.join(self.root, "target/dep/include/link.h"))
+        status, why = self.check()
+        self.assertEqual((status, why), (
+            0, "repackage: dep changed, and still supplies what its compiles required: copied 4 of its files anew"))
+        self.assertEqual(self.get("target/own/sdk/include/sub/b.h"), b"int b;\nint b2;\n")
+        self.assertEqual(self.get("target/own/sdk/include/sub/new/d.h"), b"int d;\n")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "target/own/sdk/include/sub/deep/c.h")))
+        self.assertEqual(os.readlink(os.path.join(self.root, "target/own/sdk/include/link.h")), "sub/b.h")
+        self.assertEqual(self.get("target/own/sdk/include/more/own.h"), b"int own;\n")
+        self.assertEqual(self.check(), (0, "reuse: nothing it was built from changed"))
+        # And the next change is of the copies as they are now.
+        self.put("target/dep/include/sub/new/d.h", "int d;\nint d2;\n")
+        self.assertEqual(self.check(dep="3")[0], 0)
+        self.assertEqual(self.get("target/own/sdk/include/sub/new/d.h"), b"int d;\nint d2;\n")
+
+    def test_a_copy_whose_file_is_gone(self):
+        os.remove(os.path.join(self.root, "target/dep/lib/one.txt"))
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/lib/one.txt is gone"))
+        self.put("target/dep/lib/one.txt", "one\n")
+        os.remove(os.path.join(self.root, "target/dep/include/a.h"))
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/include/a.h is gone"))
+
+    def test_a_copy_of_one_of_two_files_that_were_the_same(self):
+        # The same header for two arches: the copy is of the one whose
+        # path is most like its own, while nothing tells them apart.
+        for arch in ("x86_64", "aarch64"):
+            self.put("target/dep-%s/include/conf.h" % arch, "int conf;\n")
+            self.put("target/dep-%s/include/only.h" % arch, "int only_%s;\n" % arch)
+            self.put("target/own/%s/include/conf.h" % arch, "int conf;\n")
+            self.put("target/own/%s/include/only.h" % arch, "int only_%s;\n" % arch)
+        spec = self.spec().replace("root dep target/dep-host\n", "root dep target/dep-x86_64\nroot dep target/dep-aarch64\n")
+        self.assertEqual(self.record(spec)[0], 0)
+        body = self.body()
+        self.assertIn("\nt dep target/dep-x86_64 target/own/x86_64\n", body)
+        self.assertIn("\nt dep target/dep-aarch64 target/own/aarch64\n", body)
+        self.assertIn("\nd dep target/dep-aarch64/include/conf.h target/own/x86_64/include/conf.h\n", body)
+        # Changed the same in both: copied again, each from its own.
+        for arch in ("x86_64", "aarch64"):
+            self.put("target/dep-%s/include/conf.h" % arch, "int conf;\nint more;\n")
+        spec = spec.replace("dep:1", "dep:2")
+        self.assertEqual(self.check(spec=spec)[0], 0)
+        self.assertEqual(self.get("target/own/aarch64/include/conf.h"), b"int conf;\nint more;\n")
+        # Apart: which of the two each was a copy of was never known.
+        self.put("target/dep-aarch64/include/conf.h", "int conf;\nint arm;\n")
+        status, why = self.check(spec=spec.replace("dep:2", "dep:3"))
+        self.assertEqual(status, 1)
+        self.assertIn("were the same file and no longer are", why)
+
+    def test_a_new_file_where_the_port_has_its_own(self):
+        self.put("target/dep/include/more/own.h", "int theirs;\n")
+        self.assertEqual(self.check(), (
+            1, "recompile: dep: target/dep/include/more/own.h is new, and target/own/sdk/include/more/own.h is another file"))
+        self.assertEqual(self.get("target/own/sdk/include/more/own.h"), b"int own;\n")
 
 
 if __name__ == "__main__":

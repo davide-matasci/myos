@@ -405,7 +405,7 @@ on a dispatch of `ci.yml` with `self_host: true` and on a pull request
 labelled `ci:self-host`; no changed path selects them, not even their
 own scripts and packages. A breakage is thus found up to a month late:
 label the pull request `ci:self-host` when a change is likely to matter
-to them (`packages/myos-src`, `packages/llvm`, `packages/llvm-libs`, `packages/rustc`,
+to them (`packages/myos-src`, `packages/llvm`, `packages/rustc`,
 `scripts/self-host*.sh`, the kernel's build, mlibc, the C++ runtimes).
 The image carries the Linux layer
 (`MYOS_CI_FEATURES=linux_compat`) when a `linux` test runs. Adding the

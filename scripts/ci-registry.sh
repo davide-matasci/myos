@@ -10,12 +10,15 @@
 # it without a download.
 # Cache ELFs, newlib prefixes, stamps — never *-src or *-myos-build trees.
 # skip-if-fresh (myos_*_is_current) stays the local truth after a pull.
-# A library port that keeps a requirement record (PORT_REQUIRES,
-# docs/ports.md "Requirement records") has one more tag, `req-<hash of
-# its own inputs>`, on its last push: where the registry has nothing at
-# its key, a pull takes that build instead, made for other keys of its
-# dependencies, and the port's build script asks the record whether it
-# still serves before it builds anything.
+# A port's requirement record (docs/ports.md "Requirement records") is
+# packed with its outputs, and a push leaves two more things for it: the
+# tag `req-<hash of the port's own inputs>` on the artifact (the last
+# build from these sources, whatever its dependencies were: what a build
+# script takes with `pull-candidate` where there is nothing at the key,
+# and asks the record of before it builds anything), and the store of
+# the objects its links read, an artifact of its own, `relink-<the key
+# it was built at>` (large, and only read to link a program again:
+# `pull-store`).
 #
 # Usage:
 #   ./scripts/ci-registry.sh pull PORT
@@ -24,6 +27,8 @@
 #   ./scripts/ci-registry.sh exists PORT    exit 0 when the registry has PORT at its hash
 #   ./scripts/ci-registry.sh plan PORT...   the ports the registry lacks, in order, each with `missing` or `undefined` (the CI plan)
 #   ./scripts/ci-registry.sh outputs PORT   PORT's output hash (recorded from its files when current)
+#   ./scripts/ci-registry.sh pull-candidate PIECE   the last build of PIECE from its own sources as they are; 1 when there is none
+#   ./scripts/ci-registry.sh pull-store PIECE KEY   the objects the links of PIECE's build at KEY read; 1 when there are none
 # PORT is a port with a descriptor and a build script (`scripts/ports.sh
 # --list`: its stamp and PORT_OUTPUTS are cached, keyed by its
 # myos_<name>_version_hash), or one of the pieces cached the same way:
@@ -68,7 +73,7 @@ ORAS_OUTPUTS_ANNOTATION="org.myos.ci.outputs"
 ALL_PORTS="$(myos_port_build_order all | tr '\n' ' ')linux-compat kernels"
 
 usage() {
-  echo "usage: $0 pull|push|current|exists|outputs PORT | plan PORT... | login" >&2
+  echo "usage: $0 pull|push|current|exists|outputs|pull-candidate PORT | pull-store PORT KEY | plan PORT... | login" >&2
   echo "  PORT: $ALL_PORTS all" >&2
   exit 2
 }
@@ -206,59 +211,96 @@ port_members() (
   esac
 )
 
-# Whether PIECE is of a library port that keeps a requirement record: a
-# build of it for other keys of its dependencies may still serve.
+# Whether PIECE keeps a requirement record: a port's piece (the sysroot,
+# the kernels and the Linux layer are keyed by their sources alone).
 requires_piece() (
   case "$1" in
-    sysroot|newlib|linux-compat|kernels) return 1 ;;
+    sysroot|linux-compat|kernels) return 1 ;;
   esac
-  myos_port_load "${1%%:*}" 2>/dev/null || return 1
-  [ "$PORT_REQUIRES" = 1 ] && [ "$PORT_LIBRARY" = 1 ]
+  myos_port_load "${1%%:*}" 2>/dev/null
 )
 
-# The tag of PIECE's last push built from its own inputs as they are now,
-# whatever its dependencies were then.
-requires_tag() (
-  printf 'req-%s' "$(myos_requires_own "$1")"
-)
-
-# Where the registry has nothing of PIECE at its key: the build its
-# `req-` tag names, pulled for the port's build script to ask its
-# requirement record (myos_requires_revalidate: reused when what it
-# required is all still there, else built). Not over a build that is
-# current here (one the registry does not have yet), nor when a build
-# from the same inputs is here already, which the script asks the same
-# way.
-pull_candidate() (
-  port="$1"
-  requires_piece "$port" || return 0
-  if port_is_current "$port"; then
-    return 0
+# The artifact at REF, unpacked into the checkout: 0, or 1 when the
+# registry has none (or it is not whole).
+pull_ref() (
+  ref="$1"
+  ensure_oras
+  if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] && ! oras_login; then
+    return 1
   fi
-  tag="$(requires_tag "$port")"
-  rec="$(myos_requires_stamp "$port")"
-  if [ -f "$rec" ] && grep -F -x "own ${tag#req-}" "$rec" >/dev/null; then
-    echo "registry candidate ${port}: the build here, for its build script to check"
-    return 0
-  fi
-  ref="$(registry_ref "$port" "$tag")"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
-  tarball=""
+  status=1
   if oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
     for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
       [ -f "$f" ] || continue
-      tarball="$f"
+      mkdir -p "$ROOT/target"
+      tar -C "$ROOT" --zstd --no-same-owner -xf "$f" 2>/dev/null && status=0
       break
     done
   fi
-  if [ -z "$tarball" ]; then
-    echo "registry candidate ${port}: none"
-  elif tar -C "$ROOT" --zstd --no-same-owner -xf "$tarball" 2>/dev/null; then
-    echo "registry candidate ${port}: a build for other dependencies, for its build script to check"
+  rm -rf "$tmp"
+  return "$status"
+)
+
+# The last build of PIECE from its own sources as they are now (its
+# `req-` tag), for its build script to ask the record of
+# (myos_requires_revalidate): 1 when the registry has none. What it
+# leaves under target/ is not current, and nothing but that script
+# should take it for more.
+cmd_candidate() (
+  port="$1"
+  requires_piece "$port" || return 1
+  ref="$(registry_ref "$port" "req-$(myos_key_own "${port%%:*}")")"
+  rec="$(myos_requires_stamp "$port")"
+  if pull_ref "$ref" && [ -f "$rec" ]; then
+    rewrite_manifest_paths "$port"
+    echo "registry candidate ${port}: a build from the same sources, for other dependencies"
+    return 0
+  fi
+  # (Not whole: nothing a record could speak for.)
+  rm -f "$rec"
+  echo "registry candidate ${port}: none"
+  return 1
+)
+
+# The objects the links of PIECE's build at KEY read (its record's `store`
+# line), into target/.myos-<piece>-relink: 1 when the registry has none.
+cmd_store() (
+  port="$1" key="$2"
+  requires_piece "$port" || return 1
+  if pull_ref "$(registry_ref "$port" "relink-$key")"; then
+    echo "registry store ${port} ${key}"
+    return 0
+  fi
+  echo "registry store ${port}: none at ${key}"
+  return 1
+)
+
+# After a push of PIECE to REF: its `req-` tag, and the store of its
+# links when it was built here (a build that was reused has none: its
+# record names the store of the build it is).
+push_requires() (
+  port="$1" ref="$2"
+  requires_piece "$port" || return 0
+  rec="$(myos_requires_stamp "$port")" store="$(myos_requires_store "$port")"
+  [ -f "$rec" ] || return 0
+  oras tag "$ref" "req-$(myos_key_own "${port%%:*}")" >/dev/null 2>&1 \
+    || echo "registry push ${port}: its req- tag was not set"
+  key="$(sed -n 's/^store //p' "$rec" | head -n 1)"
+  if [ -z "$key" ] || [ ! -d "$store" ]; then
+    return 0
+  fi
+  sref="$(registry_ref "$port" "relink-$key")"
+  if oras manifest fetch "$sref" >/dev/null 2>&1; then
+    return 0
+  fi
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
+  if tar -C "$ROOT" -I 'zstd -T0' -cf "$tmp/store.tar.zst" "${store#"$ROOT"/}" \
+    && (cd "$tmp" && oras push "$sref" --artifact-type "$ORAS_ARTIFACT_TYPE" \
+      "store.tar.zst:${ORAS_LAYER_TYPE}" >/dev/null 2>&1); then
+    echo "registry push ${port}: the store of its links, relink-${key}"
   else
-    # Not whole: nothing a record could speak for.
-    rm -f "$rec"
-    echo "registry candidate ${port}: extract failed"
+    echo "registry push ${port}: the store of its links was not pushed"
   fi
   rm -rf "$tmp"
 )
@@ -598,9 +640,6 @@ cmd_pull() (
     rm -rf "$tmp"
     mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: ${miss} ${hash}"
-    if [ "$miss" = "no manifest" ]; then
-      pull_candidate "$port"
-    fi
     return 0
   fi
   mkdir -p "$ROOT/target"
@@ -740,11 +779,7 @@ cmd_push() (
     fi
   fi
   echo "registry push ${port} ${hash}"
-  # The build to try where a later key has none (pull_candidate).
-  if requires_piece "$port"; then
-    oras tag "$ref" "$(requires_tag "$port")" >/dev/null 2>&1 \
-      || echo "registry push ${port}: its req- tag was not set"
-  fi
+  push_requires "$port" "$ref"
 )
 
 # The CI plan: of the pieces of the PORTs given, in build order, the ones
@@ -857,6 +892,14 @@ case "$CMD" in
   outputs)
     [ -n "$PORT" ] || usage
     cmd_outputs "$PORT"
+    ;;
+  pull-candidate)
+    [ -n "$PORT" ] || usage
+    cmd_candidate "$PORT"
+    ;;
+  pull-store)
+    [ -n "$PORT" ] && [ -n "${3:-}" ] || usage
+    cmd_store "$PORT" "$3"
     ;;
   pull|push)
     [ -n "$PORT" ] || usage

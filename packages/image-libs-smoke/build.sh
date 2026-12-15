@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/image-libs-smoke/port.env
 . "$HERE/port.env" # PORT_LIBC: the libc myos_write_cross_cc links
 
-if myos_image_libs_smoke_is_current; then
+if myos_image_libs_smoke_is_current || myos_port_reuse image-libs-smoke; then
   echo "image-libs-smoke up to date"
   exit 0
 fi

@@ -29,7 +29,7 @@ pack_dropbear_aliases() (
   done
 )
 
-if myos_dropbear_is_current; then
+if myos_dropbear_is_current || myos_port_reuse dropbear; then
   echo "dropbear ELFs up to date"
   pack_dropbear_aliases
   exit 0

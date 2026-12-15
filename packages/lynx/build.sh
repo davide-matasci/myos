@@ -8,7 +8,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/lynx/versions.env
 . "$HERE/versions.env"
 
-if myos_lynx_is_current; then
+if myos_lynx_is_current || myos_port_reuse lynx; then
   echo "lynx ELFs up to date"
   exit 0
 fi

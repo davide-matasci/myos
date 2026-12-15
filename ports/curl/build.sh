@@ -41,7 +41,7 @@ ensure_ca_bundle() (
   curl -fsSL "$CACERT_URL" -o "$ca"
 )
 
-if myos_curl_elfs_current; then
+if myos_curl_elfs_current || myos_port_reuse curl; then
   echo "curl ELFs up to date"
   ensure_ca_bundle
   pack_curl_aliases

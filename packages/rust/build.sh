@@ -13,7 +13,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/rust/versions.env
 . "$HERE/versions.env"
 
-if myos_rust_is_current; then
+if myos_rust_is_current || myos_port_reuse rust; then
   echo "rust up to date"
   exit 0
 fi

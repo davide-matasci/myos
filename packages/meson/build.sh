@@ -10,7 +10,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 
-if myos_meson_is_current; then
+if myos_meson_is_current || myos_port_reuse meson; then
   echo "meson up to date"
   exit 0
 fi

@@ -27,33 +27,17 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/libressl/versions.env
 . "$ROOT/ports/libressl/versions.env"
 
-if myos_webkitgtk_is_current; then
+if myos_webkitgtk_is_current || myos_port_reuse webkitgtk; then
   echo "webkitgtk up to date"
   exit 0
 fi
 
+"$HERE/fetch.sh"
 "$ROOT/toolchain/mlibc/build.sh"
 "$ROOT/toolchain/libcxx/build.sh"
 "$ROOT/packages/glib/build.sh"
 "$ROOT/packages/gtk3/build.sh"
 "$ROOT/packages/libsoup/build.sh"
-
-# The arches to build: not the ones whose build, made for other keys of
-# the ports under it, still has what it required of them (PORT_REQUIRES,
-# docs/ports.md "Requirement records").
-todo=""
-for arch in ${MYOS_WEBKITGTK_ARCHES:-x86_64 aarch64 riscv64}; do
-  if MYOS_WEBKITGTK_ARCHES="$arch" myos_webkitgtk_is_current; then
-    echo "webkitgtk ($arch) up to date"
-  elif ! myos_requires_revalidate "webkitgtk:$arch"; then
-    todo="$todo $arch"
-  fi
-done
-if [ -z "$todo" ]; then
-  exit 0
-fi
-
-"$HERE/fetch.sh"
 myos_ensure_llvm_bin
 # The binutils: newlib's tool wrappers, <triple>-ar and -strip, over
 # LLVM's (as packages/glib).
@@ -301,6 +285,7 @@ EOF
   ninja -C "$cmake" -d keeprsp -j"$(nproc)" MyosProgram >>"$cmake/ninja.log" 2>&1 \
     || { grep -n "error" "$cmake/ninja.log" | head -30 >&2 || true; tail -20 "$cmake/ninja.log" >&2; exit 1; }
   install_webkit
+  rm -rf "$cmake"
 )
 
 # What surf links (in $out): the headers and pkg-config files WebKit's
@@ -380,16 +365,12 @@ build_arch() (
     pc="$pc:$T/$m-mlibc-$arch/lib/pkgconfig"
   done
   echo "==> webkitgtk ($arch, mlibc)"
-  # Every compile logs the headers it reads, for the record; in WebKit's
-  # build tree, which a failed run leaves for the next to go on in.
-  myos_requires_begin "webkitgtk:$arch" "$T/webkitgtk-cmake-$arch"
   rm -rf "$build" "$out"
   mkdir -p "$out/lib/pkgconfig" "$out/include"
   myos_mlibc_meson_cross "$arch" "$build" "$out/lib/pkgconfig" "$T/glib-mlibc-$arch/lib/pkgconfig"
   build_libs
   build_webkit
-  myos_requires_record "webkitgtk:$arch" "$T/webkitgtk-cmake-$arch"
-  rm -rf "$build" "$T/webkitgtk-cmake-$arch"
+  rm -rf "$build"
   echo "webkitgtk ($arch) -> $out"
 )
 
@@ -397,7 +378,11 @@ build_arch() (
 # job (PORT_ARCH_JOBS).
 build_icu_host
 hash="$(myos_webkitgtk_version_hash)"
-for arch in $todo; do
+for arch in ${MYOS_WEBKITGTK_ARCHES:-x86_64 aarch64 riscv64}; do
+  if MYOS_WEBKITGTK_ARCHES="$arch" myos_webkitgtk_is_current; then
+    echo "webkitgtk ($arch) up to date"
+    continue
+  fi
   build_arch "$arch"
   echo "$hash" >"$T/.myos-webkitgtk-$arch-version"
 done

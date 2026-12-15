@@ -15,7 +15,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/libedit/versions.env
 . "$HERE/versions.env"
 
-if myos_libedit_is_current; then
+if myos_libedit_is_current || myos_port_reuse libedit; then
   echo "libedit libs up to date"
   exit 0
 fi

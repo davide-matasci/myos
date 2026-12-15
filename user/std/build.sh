@@ -8,7 +8,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 "$ROOT/toolchain/std/fetch-sysroot.sh"
 mkdir -p "$ROOT/target"
 
-if myos_std_hello_is_current; then
+if myos_std_hello_is_current || myos_port_reuse std-hello; then
   echo "std example ELFs up to date"
   exit 0
 fi

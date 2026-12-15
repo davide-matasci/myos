@@ -13,7 +13,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/gtk3-smoke/port.env
 . "$HERE/port.env" # PORT_LIBC: the libc myos_write_cross_cc links
 
-if myos_gtk3_smoke_is_current; then
+if myos_gtk3_smoke_is_current || myos_port_reuse gtk3-smoke; then
   echo "gtk3-smoke up to date"
   exit 0
 fi

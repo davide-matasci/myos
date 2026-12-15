@@ -1,40 +1,56 @@
+#!/usr/bin/env python3
 """What a port's build required of the ports under it, and whether they
 still supply it (docs/ports.md, "Requirement records").
 
-  requires.py record --out FILE --piece PIECE --own HASH [--headers LOG] [--library] <SPEC
-  requires.py check --record FILE --piece PIECE --own HASH [--library] [--restamp] <LINES
+  requires.py record --out FILE --piece PIECE --own HASH --key KEY [--build DIR --store DIR] <SPEC
+  requires.py check --record FILE --piece PIECE --own HASH [--store DIR] <SPEC
+  requires.py link TOOL ARG...
   requires.py compact LOG PID
   requires.py chunks FILE
 
-`record` writes the record of a build that has just ended: the headers its
-compiles read of each port its key names (clang's CC_PRINT_HEADERS log),
-each as the list of its declarations; the symbols its archives leave to
-them; their other files; the names its build saw and the headers the
-ones it read ask for. SPEC says what is whose:
-`line DEP KEYLINE` (a dependency as the port's key has it), `root DEP
-PATH` (an output of a port it builds against), `skip DEP PATH` (one it
-only links), `own PATH` (an output of the port itself), `other PORT PATH`
-(an output of any port: a header read from one that no `root` covers is
-an error, of a port it is not said to build against).
-`check` reads the record of an artifact and the key lines its
-dependencies have now (`DEP KEYLINE`), and says whether what it required
-is all still there: exit 0 when it is (the artifact can be reused), 1 with
-the requirement that fails otherwise, 2 when it cannot tell. Paths are
-relative to the checkout (MYOS_ROOT); a record says nothing of the
-machine it was made on.
+`record` writes the record of a build that has just ended. Of each port
+its key names: the headers its compiles read (clang's CC_PRINT_HEADERS
+log in DIR), each as the list of its declarations; the symbols its
+archives leave to them; their other files; the names its build saw and
+the headers the ones it read ask for. Of its own outputs: every link
+that made a program of them (`link`, below, kept each in DIR), proved
+by running it again, with the inputs that are the port's own kept in
+the store; the files that are copies of a dependency's; the programs
+no kept link makes. SPEC says what is whose: `line KEYLINE` (a
+dependency as the port's key has it), `root PIECE PATH` (an output of
+a port the key names), `own PATH` (an output of the port itself),
+`other PORT PATH` (an output of any other port), `image HASH` (the CI
+image, as the key has it).
+`check` reads the record of an artifact and the same SPEC as it is now,
+and says in one line what the artifact needs, the reason after it:
+`reuse` (what it required is all still there), `relink` or `repackage`
+(it is, and the programs that link a changed file were linked again
+from the store, the copies of a changed file copied again: done, and
+the record is of the dependencies as they are now), exit 0; `recompile`
+with the requirement that fails, exit 1; exit 3 when the links need a
+store that is not there. Paths are relative to the checkout (MYOS_ROOT);
+a record says nothing of the machine it was made on.
+`link` stands where a build finds its linker (the name it is run by is
+TOOL's): it runs the linker, and where a build is being recorded
+(MYOS_LINK_LOG) keeps what the link read and how it was run.
 `compact` runs beside a build (while process PID lives) and keeps the
 compilers' log small: see compact().
 """
 import hashlib
+import json
 import os
 import re
+import shlex
+import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 # The first line of a record. Another number when what a record holds, or
 # how it is compared, changes: the records there are then none (a build).
-VERSION = "myos-requires 1"
+VERSION = "myos-requires 2"
 ROOT = os.environ.get("MYOS_ROOT", os.getcwd())
 
 # ---- A header as its declarations -------------------------------------------
@@ -362,6 +378,65 @@ def symbols(path, undefined=False):
     return names
 
 
+def members(path):
+    """Where the members of the archive PATH lie in it: [(offset, size)].
+    A file that is no archive (an object) is its one member."""
+    full, out = os.path.join(ROOT, path), []
+    try:
+        with open(full, "rb") as f:
+            if f.read(8) != b"!<arch>\n":
+                return [(0, os.path.getsize(full))]
+            while True:
+                head = f.read(60)
+                if len(head) < 60 or head[58:60] != b"`\n":
+                    break
+                name, size, at = head[:16].rstrip(), int(head[48:58]), f.tell()
+                # (BSD's long names are the first bytes of the member.)
+                skip = int(name[3:]) if name.startswith(b"#1/") else 0
+                if name not in (b"/", b"//", b"/SYM64/") and size > skip:
+                    out.append((at + skip, size - skip))
+                f.seek(at + size + (size & 1))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def part_hash(path, at, size):
+    h = hashlib.sha256()
+    with open(os.path.join(ROOT, path), "rb") as f:
+        f.seek(at)
+        while size > 0:
+            block = f.read(min(size, 1 << 20))
+            if not block:
+                break
+            h.update(block)
+            size -= len(block)
+    return h.hexdigest()
+
+
+def embedded(own, theirs):
+    """The archives and objects among THEIRS (a dependency's) one of whose
+    members is, byte for byte, a member of an archive among OWN:
+    {theirs: the archive that holds it}. Members are compared by size
+    first, so that only the candidates are read."""
+    sizes = {}
+    for path in own:
+        for at, size in members(path):
+            sizes.setdefault(size, []).append((path, at))
+    hashed, found = {}, {}
+    for path in theirs:
+        for at, size in members(path):
+            if size not in sizes:
+                continue
+            if size not in hashed:
+                hashed[size] = {part_hash(p, a, size): p for p, a in sizes[size]}
+            holder = hashed[size].get(part_hash(path, at, size))
+            if holder is not None:
+                found[path] = holder
+                break
+    return found
+
+
 def walk(path):
     """The files of an output (a file, or a tree), relative to the checkout."""
     full = os.path.join(ROOT, path)
@@ -418,8 +493,8 @@ def logged(line):
 # ---- The compilers' log --------------------------------------------------------
 #
 # Every compile appends every header it reads to the log: a few thousand
-# different lines, written a few thousand times each (LLVM's build, 3,800
-# compiles: 2,300 lines, 275 MB; a quarter of its build tree). So the log
+# different lines, written a few thousand times each, hundreds of
+# megabytes for a large build. So the log
 # is kept as three things beside each other: LOG, where the compilers
 # write; LOG.<n>, parts of it moved aside; and LOG.set, the different
 # lines of the parts folded so far. A build's headers are the lines of all
@@ -548,6 +623,571 @@ def compact(log, pid):
         compact_round(log, seen, quiet)
 
 
+
+
+# ---- Programs ------------------------------------------------------------------
+
+MACHINES = {62: "x86_64", 183: "aarch64", 243: "riscv64"}
+# The dynamic linker a myos program names (docs/mlibc.md); a program that
+# names another is the build machine's.
+LD_SO = "/lib/ld.so"
+
+
+class Elf:
+    """A program or shared object: its machine, the dynamic linker it
+    names, and a fingerprint of what it loads."""
+
+    def __init__(self, machine, interp, print_):
+        self.machine, self.interp, self.print = machine, interp, print_
+
+    def host(self):
+        return self.interp is not None and self.interp != LD_SO
+
+
+def elf(full):
+    """FULL as a program or shared object (ELF64, little endian), or None.
+    The fingerprint is of its PT_LOAD segments past the file's header: a
+    strip rewrites the header (where the section table is) and the
+    sections no segment holds, and leaves what is loaded as it was, so a
+    stripped program has the fingerprint of the link that made it."""
+    try:
+        with open(full, "rb") as f:
+            head = f.read(64)
+            if len(head) < 64 or head[:6] != b"\x7fELF\x02\x01":
+                return None
+            kind, machine = struct.unpack_from("<HH", head, 16)
+            if kind not in (2, 3):
+                return None
+            phoff, = struct.unpack_from("<Q", head, 32)
+            phentsize, phnum = struct.unpack_from("<HH", head, 54)
+            f.seek(phoff)
+            table = f.read(phentsize * phnum)
+            interp, h = None, hashlib.sha256()
+            for i in range(phnum):
+                ptype, flags, offset, vaddr, _, filesz, memsz, _ = struct.unpack_from(
+                    "<IIQQQQQQ", table, i * phentsize)
+                if ptype == 3:
+                    f.seek(offset)
+                    interp = f.read(filesz).rstrip(b"\0").decode("utf-8", "surrogateescape")
+                elif ptype == 1:
+                    h.update(struct.pack("<QQQI", vaddr, filesz, memsz, flags))
+                    start = max(offset, 64)
+                    f.seek(start)
+                    left = offset + filesz - start
+                    while left > 0:
+                        block = f.read(min(left, 1 << 20))
+                        if not block:
+                            break
+                        h.update(block)
+                        left -= len(block)
+    except (OSError, struct.error):
+        return None
+    return Elf(machine, interp, h.hexdigest())
+
+
+def raw_hash(full):
+    """A file by its bytes (a symbolic link by where it leads)."""
+    if os.path.islink(full):
+        return sha(b"link:" + os.fsencode(os.readlink(full)))
+    h = hashlib.sha256()
+    with open(full, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def same_bytes(a, b):
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                x, y = fa.read(1 << 20), fb.read(1 << 20)
+                if x != y:
+                    return False
+                if not x:
+                    return True
+    except OSError:
+        return False
+
+
+def qw(word):
+    """A word (a path, an argument) as one field of a record's line."""
+    return quote(word) if word else "%"
+
+
+def uqw(field):
+    return "" if field == "%" else unquote(field)
+
+
+# ---- The links of a build --------------------------------------------------------
+#
+# A build finds its linker by name, and while it is recorded the name
+# leads here first (myos_port_reuse puts target/.myos-build/bin before
+# the rest of PATH, and cargo's linker of the myos targets there): link()
+# runs the linker that is next in PATH with one more argument, lld's
+# --dependency-file, which lists every file the link read, and then
+# keeps in MYOS_LINK_LOG the arguments, the files (a hard link each, so
+# that an object the build removes or writes anew is still what the link
+# read) and what the output is. Nothing here changes what the link makes,
+# and a link is never failed for what could not be kept.
+
+# The linker's arguments that write a file beside the output (or print
+# one): not said again when a link is run again.
+WRITES = ("Map", "reproduce", "why-extract", "dependency-file", "thinlto-cache-dir")
+
+
+def find_tool(name, skip=None):
+    """The program NAME in PATH, past the directory SKIP."""
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        path = os.path.join(d or ".", name)
+        if os.path.isfile(path) and os.access(path, os.X_OK) and os.path.realpath(d or ".") != skip:
+            return path
+    return None
+
+
+def shims():
+    return os.path.realpath(os.path.join(ROOT, "target", ".myos-build", "bin"))
+
+
+def linker(name):
+    """The linker a kept link is run again with: NAME as a build finds
+    it; rust-lld (rustc runs its own, which is in no PATH) from the
+    toolchain of the checkout, or else the system's lld, which it is."""
+    path = find_tool(name, shims())
+    if path is None and name == "rust-lld":
+        try:
+            sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=ROOT, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, check=True).stdout.decode().strip()
+            lib = os.path.join(sysroot, "lib", "rustlib")
+            for host in sorted(os.listdir(lib)):
+                if os.access(os.path.join(lib, host, "bin", "rust-lld"), os.X_OK):
+                    return os.path.join(lib, host, "bin", "rust-lld")
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        path = find_tool("ld.lld", shims())
+    return path
+
+
+def response_files(args):
+    """ARGs with the response files among them (@file) read out."""
+    out = []
+    for a in args:
+        if a.startswith("@") and os.path.isfile(a[1:]):
+            with open(a[1:], "r", encoding="utf-8", errors="surrogateescape") as f:
+                out += response_files(shlex.split(f.read()))
+        else:
+            out.append(a)
+    return out
+
+
+def depfile(path):
+    """What lld's dependency file says: the output, and every file the
+    link read (names as Make has them: a space and a # after a
+    backslash, a $ twice)."""
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+        rule = f.read().split("\n\n", 1)[0].replace("\\\n", "\n")
+    words = [re.sub(r"\\(.)", r"\1", w).replace("$$", "$") for w in re.findall(r"(?:\\.|[^\s\\])+", rule)]
+    if not words or not words[0].endswith(":"):
+        raise ValueError("no rule in the dependency file")
+    return words[0][:-1], words[1:]
+
+
+def absolute(cwd, path):
+    return os.path.normpath(os.path.join(cwd, path))
+
+
+def said_again(words, cwd, inputs, out):
+    """The arguments of a link as they are said to run it again from
+    anywhere: without the output and what else it writes, and with the
+    files it read and the directories it searched by their whole path."""
+    kept, i = [], 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if w in ("-o", "--output") or w.lstrip("-") in WRITES and w.startswith("-"):
+            i += 1
+            continue
+        if w.startswith("--output=") or (w.startswith("-") and w.lstrip("-").split("=", 1)[0] in WRITES):
+            continue
+        if w.startswith("-o") and not w.startswith("--") and absolute(cwd, w[2:]) == out:
+            continue
+        if w in ("-M", "--print-map"):
+            continue
+        prev = kept[-1] if kept else ""
+        if w.startswith("-L") and len(w) > 2:
+            if os.path.isdir(absolute(cwd, w[2:])):
+                w = "-L" + absolute(cwd, w[2:])
+        elif prev in ("-L", "--library-path"):
+            if os.path.isdir(absolute(cwd, w)):
+                w = absolute(cwd, w)
+        elif w.startswith("-") and "=" in w:
+            head, path = w.split("=", 1)
+            full = absolute(cwd, path)
+            if path and (full in inputs or (head == "--library-path" and os.path.isdir(full))):
+                w = head + "=" + full
+        elif w and absolute(cwd, w) in inputs:
+            w = absolute(cwd, w)
+        kept.append(w)
+    return kept
+
+
+def keep_link(log, tool, real, words, dep):
+    cwd = os.getcwd()
+    target, read_ = depfile(dep)
+    out = absolute(cwd, target)
+    inputs = []
+    os.makedirs(os.path.join(log, "in"), exist_ok=True)
+    os.makedirs(os.path.join(log, "links"), exist_ok=True)
+    for path in dict.fromkeys(absolute(cwd, p) for p in read_):
+        st = os.stat(path)
+        ident = "%d.%d.%d.%d" % (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        place = os.path.join(log, "in", ident)
+        if not os.path.exists(place):
+            try:
+                os.link(path, place)
+            except OSError:
+                # (Another file system, or a file that is not ours to link.)
+                tmp = "%s.tmp.%d" % (place, os.getpid())
+                shutil.copyfile(path, tmp)
+                os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+                os.replace(tmp, place)
+        inputs.append([path, ident])
+    made = elf(out)
+    info = {
+        "tool": tool, "real": real, "out": out, "sha": raw_hash(out),
+        "print": made.print if made else None,
+        "args": said_again(words, cwd, {p for p, _ in inputs}, out), "inputs": inputs,
+    }
+    name = os.path.join(log, "links", "%020d.%d.json" % (time.time_ns(), os.getpid()))
+    with open(name + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
+        json.dump(info, f)
+    os.replace(name + ".tmp", name)
+
+
+def link(argv):
+    name, args = os.path.basename(argv[0]), argv[1:]
+    # (MYOS_LINK_REAL: the linker a build script runs by its path,
+    # myos_watched_linker.)
+    real = os.environ.pop("MYOS_LINK_REAL", None) or find_tool(name, os.path.realpath(os.path.dirname(argv[0])))
+    if real is None:
+        print("%s: no %s in PATH past this one" % (argv[0], name), file=sys.stderr)
+        return 127
+    log, words = os.environ.get("MYOS_LINK_LOG"), None
+    if log and os.path.isdir(log):
+        try:
+            words = response_files(args)
+        except (OSError, ValueError):
+            words = None
+    # lld's ELF linker alone, and a link, not a question (--version).
+    if (words is None or (name == "rust-lld" and words[:2] != ["-flavor", "gnu"])
+            or any(w.lstrip("-").split("=", 1)[0] in ("dependency-file", "version", "help", "v") and w.startswith("-")
+                   for w in words)):
+        os.execv(real, [real] + args)
+    dep = os.path.join(log, "dep.%d.%d" % (os.getpid(), time.time_ns()))
+    status = subprocess.call([real] + args + ["--dependency-file=" + dep])
+    if status == 0:
+        try:
+            keep_link(log, name, real, words, dep)
+        except Exception as e:  # pylint: disable=broad-except
+            # The build goes on: its record has one link less.
+            try:
+                with open(os.path.join(log, "not-kept"), "a", encoding="utf-8", errors="surrogateescape") as f:
+                    f.write("%s: %r\n" % (" ".join(args[:40]), e))
+            except OSError:
+                pass
+    try:
+        os.unlink(dep)
+    except OSError:
+        pass
+    return status if status >= 0 else 128 - status
+
+
+def to_token(text):
+    """TEXT with the checkout's path as a name for it: a record is of no
+    machine."""
+    return re.sub(re.escape(ROOT.rstrip("/")) + r"(?=/|$)", "@ROOT@", text)
+
+
+def from_token(text):
+    return text.replace("@ROOT@", ROOT.rstrip("/"))
+
+
+def run_link(tool, words, inputs, out, tmp):
+    """Run a kept link again into OUT. WORDS are its arguments
+    (said_again), INPUTS the files it read: {where it found one: the file
+    to give it now}. A file that is no longer where it was (an object of
+    the build, kept in the store) is given by a link in a directory of
+    TMP shaped like the one it was in, which is searched before it.
+    The linker's complaint, or None when it made OUT."""
+    shadow = tempfile.mkdtemp(prefix="shadow.", dir=tmp)
+    for was, now in inputs.items():
+        if now != was:
+            place = shadow + was
+            os.makedirs(os.path.dirname(place), exist_ok=True)
+            os.symlink(now, place)
+    args, prev = [], ""
+    for w in words:
+        if w.startswith("-L") and len(w) > 2:
+            if os.path.isdir(shadow + w[2:]):
+                args.append("-L" + shadow + w[2:])
+        elif prev in ("-L", "--library-path"):
+            if os.path.isdir(shadow + w):
+                args += [shadow + w, prev]
+        elif w.startswith("-") and "=" in w:
+            head, path = w.split("=", 1)
+            if path.startswith("/") and os.path.lexists(shadow + path):
+                if head == "--library-path":
+                    args.append(head + "=" + shadow + path)
+                else:
+                    w = head + "=" + shadow + path
+        elif w.startswith("/") and os.path.lexists(shadow + w):
+            w = shadow + w
+        args.append(w)
+        prev = w
+    flavor = args[:2] if args[:1] == ["-flavor"] else []
+    rest = os.path.join(shadow, "args")
+    with open(rest, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write("\n".join('"%s"' % re.sub(r'(["\\])', r"\\\1", a) for a in args[len(flavor):] + ["-o", out]) + "\n")
+    done = subprocess.run([tool] + flavor + ["@" + rest], cwd=shadow, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    shutil.rmtree(shadow, ignore_errors=True)
+    if done.returncode != 0 or not os.path.isfile(out):
+        text = done.stdout.decode("utf-8", "replace").strip().splitlines()
+        return brief(text[0] if text else "the linker failed (%d)" % done.returncode)
+    return None
+
+
+# What a build does to a program after its link: nothing, or a strip.
+STRIPS = ("triple", "llvm-strip", "strip")
+STRIP_FLAGS = ("-s", "--strip-debug", "--strip-unneeded", "-")
+
+
+def strip_tool(kind, machine):
+    if kind == "triple":
+        path = os.path.join(ROOT, "target", "newlib-bin", "%s-unknown-myos-strip" % MACHINES.get(machine, "none"))
+        return path if os.access(path, os.X_OK) else None
+    return shutil.which(kind)
+
+
+def strip(raw, out, kind, flag, machine):
+    """OUT: RAW after the strip KIND FLAG (`-`: none). False when it
+    cannot be done here."""
+    shutil.copyfile(raw, out)
+    if kind == "-":
+        return True
+    tool = strip_tool(kind, machine)
+    if tool is None:
+        return False
+    done = subprocess.run([tool] + ([flag] if flag != "-" else []) + [out], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return done.returncode == 0
+
+
+def which_strip(raw, installed, machine, tmp):
+    """The step that makes the installed program of the link's output:
+    (kind, flag), or None when none of the ones known does."""
+    if same_bytes(raw, installed):
+        return ("-", "-")
+    out = os.path.join(tmp, "stripped")
+    for kind in STRIPS:
+        for flag in STRIP_FLAGS:
+            if strip(raw, out, kind, flag, machine) and same_bytes(out, installed):
+                return (kind, flag)
+    return None
+
+
+# ---- A record ------------------------------------------------------------------
+#
+#   myos-requires 2
+#   piece PIECE
+#   own HASH                    what the port is built from beside the ports under it
+#   store KEY                   the key its store of objects was made at (the registry's name for it)
+#   image HASH                  its outputs hold programs of the build machine, built in this CI image
+#   line KEYLINE                a dependency as the key had it: `outputs[-FLAVOUR]:PIECE:HASH`
+#   h DEP PATH HASH CHUNK...    a header its compiles read, as its declarations
+#   H DEP HASH                  the headers of a port none of which was seen read: all of them
+#   i NAME                      a header one of those asks for (__has_include)
+#   n DEP PATH                  a header not read, named as one read or asked for
+#   s DEP PATH NAME...          symbols its archives leave to an archive of a dependency
+#   f DEP PATH HASH             another file of a dependency
+#   e DEP PATH HASH OWN         an archive of a dependency whose objects the archive OWN holds
+#   names BITS HEX              the names the build saw
+#   r ID TOOL                   a link that makes a program, proved by running it again
+#   a ID WORD                   its arguments, in order
+#   x ID dep HASH PATH          a file it read: of a dependency,
+#   x ID own HASH WAS           of the build (in the store by HASH; WAS: where the link found it),
+#   x ID self HASH WAS PATH     one of the port's outputs,
+#   x ID link ID2 WAS           the output of the link ID2
+#   l ID STRIP FLAG PATH        a program it makes: its output after the strip (`- -`: none)
+#   c DEP FROM TO HASH          an output that is a copy of a dependency's file
+#   d DEP FROM TO               ... which another of their files was too: the same file while it is
+#   t DEP FROM TO               ... every file under a directory of a dependency, under a directory
+#   o PATH                      a program no kept link makes
+#   k DEP HASH                  for those: the archives, objects and shared objects of a dependency
+
+
+class Input:
+    def __init__(self, kind, was, digest="", ref=None, place=None):
+        self.kind, self.was, self.sha, self.ref, self.place = kind, was, digest, ref, place
+
+
+class Recipe:
+    def __init__(self, tool, words):
+        self.id, self.tool, self.words, self.inputs, self.outs = None, tool, words, [], []
+        self.real, self.name = None, None
+
+
+class Record:
+    def __init__(self):
+        self.piece = self.own = self.store = self.image = ""
+        self.lines, self.compile, self.recipes = [], [], {}
+        self.copies, self.same, self.trees, self.opaque, self.links = [], [], [], [], {}
+
+    def body(self):
+        body = [VERSION, "piece " + self.piece, "own " + self.own]
+        if self.store:
+            body.append("store " + self.store)
+        if self.image:
+            body.append("image " + self.image)
+        body += ["line " + line for line in self.lines] + self.compile
+        for rid in sorted(self.recipes):
+            r = self.recipes[rid]
+            body.append("r %d %s" % (rid, r.tool))
+            body += ["a %d %s" % (rid, qw(w)) for w in r.words]
+            for x in r.inputs:
+                if x.kind == "dep":
+                    body.append("x %d dep %s %s" % (rid, x.sha, qw(x.ref)))
+                elif x.kind == "own":
+                    body.append("x %d own %s %s" % (rid, x.sha, qw(x.was)))
+                elif x.kind == "self":
+                    body.append("x %d self %s %s %s" % (rid, x.sha, qw(x.was), qw(x.ref)))
+                else:
+                    body.append("x %d link %d %s" % (rid, x.ref, qw(x.was)))
+            body += ["l %d %s %s %s" % (rid, kind, flag, qw(path)) for kind, flag, path in r.outs]
+        body += ["c %s %s %s %s" % (dep, qw(frm), qw(to), digest) for dep, frm, to, digest in self.copies]
+        body += ["d %s %s %s" % (dep, qw(frm), qw(to)) for dep, frm, to in self.same]
+        body += ["t %s %s %s" % (dep, qw(frm), qw(to)) for dep, frm, to in self.trees]
+        body += ["o " + qw(path) for path in self.opaque]
+        body += ["k %s %s" % (dep, self.links[dep]) for dep in sorted(self.links)]
+        return body
+
+    @staticmethod
+    def parse(body):
+        """The record of BODY's lines, or the line that is not known."""
+        rec = Record()
+        for raw in body[1:]:
+            word, _, rest = raw.partition(" ")
+            fields = rest.split(" ")
+            try:
+                if word == "piece":
+                    rec.piece = rest
+                elif word == "own":
+                    rec.own = rest
+                elif word == "store":
+                    rec.store = rest
+                elif word == "image":
+                    rec.image = rest
+                elif word == "line":
+                    rec.lines.append(rest)
+                elif word in ("h", "H", "i", "n", "s", "f", "e", "names"):
+                    rec.compile.append(raw)
+                elif word == "r":
+                    rec.recipes[int(fields[0])] = Recipe(fields[1], [])
+                elif word == "a":
+                    rec.recipes[int(fields[0])].words.append(uqw(fields[1]))
+                elif word == "x":
+                    r, kind = rec.recipes[int(fields[0])], fields[1]
+                    if kind == "dep":
+                        r.inputs.append(Input(kind, "@ROOT@/" + uqw(fields[3]), fields[2], uqw(fields[3])))
+                    elif kind == "own":
+                        r.inputs.append(Input(kind, uqw(fields[3]), fields[2]))
+                    elif kind == "self":
+                        r.inputs.append(Input(kind, uqw(fields[3]), fields[2], uqw(fields[4])))
+                    elif kind == "link" and int(fields[2]) in rec.recipes:
+                        r.inputs.append(Input(kind, uqw(fields[3]), "", int(fields[2])))
+                    else:
+                        return raw
+                elif word == "l":
+                    rec.recipes[int(fields[0])].outs.append((fields[1], fields[2], uqw(fields[3])))
+                elif word == "c":
+                    rec.copies.append((fields[0], uqw(fields[1]), uqw(fields[2]), fields[3]))
+                elif word == "d":
+                    rec.same.append((fields[0], uqw(fields[1]), uqw(fields[2])))
+                elif word == "t":
+                    rec.trees.append((fields[0], uqw(fields[1]), uqw(fields[2])))
+                elif word == "o":
+                    rec.opaque.append(uqw(rest))
+                elif word == "k":
+                    rec.links[fields[0]] = fields[1]
+                else:
+                    return raw
+            except (IndexError, KeyError, ValueError):
+                return raw
+        return rec
+
+
+class Spec:
+    """What is whose, as the caller says it on stdin (the module's text)."""
+
+    def __init__(self, text):
+        self.lines, self.roots, self.own, self.others, self.image = [], Roots(), [], Roots(), ""
+        self.order = []
+        for raw in text.splitlines():
+            word, _, rest = raw.partition(" ")
+            if word == "line":
+                self.lines.append(rest)
+                if piece_of(rest) and piece_of(rest) not in self.order:
+                    self.order.append(piece_of(rest))
+            elif word == "root":
+                dep, path = rest.split(" ", 1)
+                self.roots.add(path, dep)
+                if dep not in self.order:
+                    self.order.append(dep)
+            elif word == "own":
+                self.own.append(rest.rstrip("/"))
+            elif word == "other":
+                port, path = rest.split(" ", 1)
+                self.others.add(path, port)
+            elif word == "image":
+                self.image = rest
+            elif raw.strip():
+                fail("bad line: " + raw)
+
+    def files(self):
+        """{dependency: the files of its outputs}."""
+        files = {}
+        for root, dep in sorted(self.roots.owner.items()):
+            files.setdefault(dep, []).extend(walk(root))
+        return files
+
+    def mine(self, path):
+        return any(path == m or path.startswith(m + "/") for m in self.own)
+
+
+def piece_of(line):
+    """The piece a key line is of (`outputs[-FLAVOUR]:PIECE:HASH`)."""
+    fields = line.split(":")
+    return ":".join(fields[1:-1]) if len(fields) >= 3 and fields[0].startswith("outputs") else ""
+
+
+def tree_hash(paths, one=file_hash):
+    return sha("".join("%s %s\n" % (one(p), p) for p in sorted(paths)).encode("utf-8", "surrogateescape"))
+
+
+def link_files(paths):
+    """Of a dependency's files, the ones a link takes whole: archives,
+    objects, shared objects."""
+    return [p for p in paths if not is_tool(p) and (
+        is_archive(p) or (not os.path.islink(os.path.join(ROOT, p)) and is_program(os.path.join(ROOT, p))))]
+
+
+def rel(path):
+    """PATH relative to the checkout, or None when it is not under it."""
+    root = ROOT.rstrip("/") + "/"
+    return path[len(root):] if path.startswith(root) else None
+
+
 # ---- record ------------------------------------------------------------------
 
 
@@ -556,122 +1196,371 @@ def fail(message):
     sys.exit(2)
 
 
-def record(args):
-    piece, own, out = args["--piece"], args["--own"], args["--out"]
-    lines, deps, skip, mine, others = [], Roots(), [], [], Roots()
-    order, placed = [], []
-    for raw in sys.stdin.read().splitlines():
-        word, _, rest = raw.partition(" ")
-        if word == "line":
-            lines.append(rest)
-            dep = rest.split(" ", 1)[0]
-            if dep not in order:
-                order.append(dep)
-        elif word == "root":
-            dep, path = rest.split(" ", 1)
-            deps.add(path, dep)
-            if "root %s %s" % (dep, quote(path.rstrip("/"))) not in placed:
-                placed.append("root %s %s" % (dep, quote(path.rstrip("/"))))
-            # (Also of a port the key leaves out on purpose: what was
-            # read of it is required of it all the same.)
-            if dep not in order:
-                order.append(dep)
-        elif word == "skip":
-            dep, path = rest.split(" ", 1)
-            skip.append(path.rstrip("/"))
-            placed.append("skip %s %s" % (dep, quote(path.rstrip("/"))))
-        elif word == "own":
-            mine.append(rest.rstrip("/"))
-        elif word == "other":
-            port, path = rest.split(" ", 1)
-            others.add(path, port)
-        elif raw.strip():
-            fail("bad line: " + raw)
-    body = [VERSION, "piece " + piece, "own " + own] + ["line " + line for line in lines]
-    if "--library" not in args:
-        # A program links its dependencies whole: their key lines are all
-        # it requires, and any change to one is a relink.
-        write(out, body)
-        return
-    body += placed
+class Links:
+    """The links a build kept (keep_link), and which of them make the
+    port's programs. A link is kept in the record when running it again
+    here, from the files it read, gives the program that is installed:
+    as it is, or after a strip."""
 
-    def skipped(path):
-        return any(path == s or path.startswith(s + "/") for s in skip)
-
-    # The headers the compiles read, by the port they are of.
-    headers, strangers = {}, {}
-    lines = logged_lines(args["--headers"]) if "--headers" in args else None
-    if lines is None:
-        fail("%s: no log of the headers its compiles read (myos_requires_begin)" % piece)
-    for line in lines:
-        for path in logged(line):
-            if not os.path.isfile(os.path.join(ROOT, path)) or any(
-                    path == m or path.startswith(m + "/") for m in mine):
+    def __init__(self, build, spec, mine, store, tmp):
+        self.build, self.spec, self.mine, self.store, self.tmp = build, spec, mine, store, tmp
+        self.caps, self.by_print, self.by_sha = [], {}, {}
+        self.recipes, self.raws, self.kept, self.hashes, self.stored = {}, {}, [], {}, 0
+        self.by_content = {}
+        for path, digest in mine.items():
+            self.by_content.setdefault(digest, path)
+        try:
+            names = sorted(os.listdir(os.path.join(build, "links")))
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".json"):
                 continue
-            dep = deps.find(path)
-            if dep is not None and not skipped(path):
+            try:
+                with open(os.path.join(build, "links", name), "r", encoding="utf-8", errors="surrogateescape") as f:
+                    cap = json.load(f)
+            except (OSError, ValueError):
+                continue
+            cap["name"] = name
+            self.caps.append(cap)
+            if cap["print"]:
+                self.by_print.setdefault(cap["print"], []).append(cap)
+            self.by_sha.setdefault(cap["sha"], []).append(cap)
+
+    def recipe(self, cap):
+        """The link CAP with every file it read placed (a dependency's,
+        the port's own output, another link's output, the build's own),
+        or None when one of them is no longer what the link read."""
+        name = cap["name"]
+        if name in self.recipes:
+            return self.recipes[name]
+        self.recipes[name] = None
+        r = Recipe(cap["tool"], cap["args"])
+        r.real, r.name = cap["real"], name
+        for was, ident in cap["inputs"]:
+            place = os.path.join(self.build, "in", ident)
+            try:
+                st = os.stat(place)
+            except OSError:
+                return None
+            if ident.split(".", 2)[2] != "%d.%d" % (st.st_mtime_ns, st.st_size):
+                return None  # written again in place since
+            if ident not in self.hashes:
+                self.hashes[ident] = raw_hash(place)
+            digest, path = self.hashes[ident], rel(was)
+            earlier = [c for c in self.by_sha.get(digest, []) if c["name"] < name]
+            if path is not None and not self.spec.mine(path) and (
+                    self.spec.roots.find(path) or self.spec.others.find(path)):
+                r.inputs.append(Input("dep", was, digest, path))
+                continue
+            sub = self.recipe(earlier[-1]) if earlier else None
+            if sub is not None:
+                r.inputs.append(Input("link", was, digest, sub))
+            elif path is not None and self.mine.get(path) == digest:
+                r.inputs.append(Input("self", was, digest, path))
+            elif digest in self.by_content:
+                r.inputs.append(Input("self", was, digest, self.by_content[digest]))
+            else:
+                r.inputs.append(Input("own", was, digest, place=place))
+        self.recipes[name] = r
+        return r
+
+    def raw(self, r):
+        """What running R again makes: a file, or None."""
+        if r.name in self.raws:
+            return self.raws[r.name]
+        self.raws[r.name] = None
+        inputs = {}
+        for x in r.inputs:
+            if x.kind in ("dep", "self"):
+                now = os.path.join(ROOT, x.ref)
+            elif x.kind == "own":
+                now = x.place
+            else:
+                now = self.raw(x.ref)
+                if now is None or raw_hash(now) != x.sha:
+                    return None
+            inputs[x.was] = now
+        out = os.path.join(self.tmp, "raw.%d" % len(self.raws))
+        if run_link(r.real, r.words, inputs, out, self.tmp) is None:
+            self.raws[r.name] = out
+        return self.raws[r.name]
+
+    def keep(self, r):
+        """R in the record: the links whose output it reads first, and
+        its own objects in the store."""
+        if r.id is not None:
+            return
+        for x in r.inputs:
+            if x.kind == "link":
+                self.keep(x.ref)
+        r.id = len(self.kept) + 1
+        self.kept.append(r)
+        for x in r.inputs:
+            if x.kind == "own":
+                dest = os.path.join(self.store, x.sha)
+                if not os.path.exists(dest):
+                    os.makedirs(self.store, exist_ok=True)
+                    # (The same file where it can be: a large build's
+                    # objects are not on the disk twice. What is linked
+                    # again is what its name says, or nothing: check.)
+                    try:
+                        os.link(x.place, dest + ".tmp")
+                    except OSError:
+                        shutil.copyfile(x.place, dest + ".tmp")
+                    os.replace(dest + ".tmp", dest)
+                    self.stored += 1
+
+    def program(self, path, made):
+        """The link that makes the installed program PATH, kept; False
+        when no link the build kept does."""
+        full = os.path.join(ROOT, path)
+        for cap in reversed(self.by_print.get(made.print, [])[-3:]):
+            r = self.recipe(cap)
+            raw = self.raw(r) if r is not None else None
+            step = which_strip(raw, full, made.machine, self.tmp) if raw is not None else None
+            if step is not None:
+                self.keep(r)
+                r.outs.append((step[0], step[1], path))
+                return True
+        return False
+
+
+def size_key(path):
+    full = os.path.join(ROOT, path)
+    return -1 if os.path.islink(full) else os.path.getsize(full)
+
+
+def alike(a, b):
+    """How much the paths A and B are of the same place: the directories
+    they end with in common, then the words the rest have in common
+    (`x11-libs-x86_64` and `x11-dev-x86_64`, not `x11-libs-aarch64`)."""
+    a, b, tail = a.split("/"), b.split("/"), 0
+    while tail < min(len(a), len(b)) and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    wa = set(re.split(r"[^A-Za-z0-9]+", "/".join(a[:len(a) - tail])))
+    wb = set(re.split(r"[^A-Za-z0-9]+", "/".join(b[:len(b) - tail])))
+    return (tail, len(wa & wb) / (len(wa | wb) or 1))
+
+
+def find_copies(mine, files):
+    """The outputs that are a dependency's file as it is, under its name:
+    {output: (dependency, its file, hash)}, and, where more than one of
+    their files is that, the others: {output: [(dependency, file)]} (the
+    copy is of the one most alike in its path; nothing says it is not
+    of another, so they have to stay the same file: check). An empty
+    file only beside another that is copied between the same two
+    directories."""
+    names = {os.path.basename(path) for path in mine}
+    cands, hashes, copies, others = {}, {}, {}, {}
+    for dep in sorted(files):
+        for path in files[dep]:
+            if os.path.basename(path) in names:
+                cands.setdefault((os.path.basename(path), size_key(path)), []).append((dep, path))
+    for to, digest in mine.items():
+        same = []
+        for dep, frm in cands.get((os.path.basename(to), size_key(to)), ()):
+            if frm not in hashes:
+                hashes[frm] = raw_hash(os.path.join(ROOT, frm))
+            if hashes[frm] == digest:
+                same.append((dep, frm))
+        if same:
+            same.sort(key=lambda c: alike(c[1], to), reverse=True)
+            copies[to] = (same[0][0], same[0][1], digest)
+            others[to] = same[1:]
+    solid = {(os.path.dirname(frm), os.path.dirname(to))
+             for to, (_, frm, _) in copies.items() if size_key(to) != 0}
+    copies = {to: c for to, c in copies.items()
+              if size_key(to) != 0 or (os.path.dirname(c[1]), os.path.dirname(to)) in solid}
+    return copies, {to: others[to] for to in copies if others[to]}
+
+
+def find_trees(copies, roots):
+    """The directories of a dependency every file under which is copied
+    to the same place under one directory of the outputs (which may
+    hold more): [(dependency, its directory, the output's)], each the
+    highest that is so. A file that comes to such a directory later is
+    copied too (check)."""
+    memo = {}
+
+    def mirrored(d, o):
+        """Whether D is so copied to O, and how many files."""
+        if (d, o) not in memo:
+            memo[(d, o)] = (False, 0)
+            count, full = 0, os.path.join(ROOT, d)
+            try:
+                entries = sorted(os.listdir(full))
+            except OSError:
+                return memo[(d, o)]
+            for e in entries:
+                if os.path.isdir(os.path.join(full, e)) and not os.path.islink(os.path.join(full, e)):
+                    ok, n = mirrored(d + "/" + e, o + "/" + e)
+                    if not ok:
+                        return memo[(d, o)]
+                    count += n
+                elif copies.get(o + "/" + e, ("", ""))[1] != d + "/" + e:
+                    return memo[(d, o)]
+                else:
+                    count += 1
+            memo[(d, o)] = (True, count)
+        return memo[(d, o)]
+
+    trees = set()
+    for to, (dep, frm, _) in copies.items():
+        d, o = os.path.dirname(frm), os.path.dirname(to)
+        if not d or not o or not mirrored(d, o)[0]:
+            continue
+        while (os.path.basename(d) == os.path.basename(o) and os.path.dirname(o)
+               and roots.find(os.path.dirname(d)) == dep and mirrored(os.path.dirname(d), os.path.dirname(o))[0]):
+            d, o = os.path.dirname(d), os.path.dirname(o)
+        trees.add((dep, d, o))
+    return sorted(trees)
+
+
+def record(args):
+    piece, out = args["--piece"], args["--out"]
+    spec = Spec(sys.stdin.read())
+    rec = Record()
+    rec.piece, rec.own, rec.lines = piece, args["--own"], list(spec.lines)
+    build, store = args.get("--build"), args.get("--store")
+    files = spec.files()
+
+    # The headers the compiles read, by the port they are of: one the
+    # key names, or another (a port under one of those, whose headers
+    # theirs bring), required the same.
+    headers, strangers = {}, {}
+    for line in (logged_lines(os.path.join(build, "headers")) if build else None) or ():
+        for path in logged(line):
+            if not os.path.isfile(os.path.join(ROOT, path)) or spec.mine(path):
+                continue
+            dep = spec.roots.find(path)
+            if dep is not None:
                 headers.setdefault(path, dep)
-            elif others.find(path) is not None:
-                strangers.setdefault(others.find(path), path)
-    if strangers:
-        fail("%s was compiled against what its key does not cover: %s" % (
-            piece, ", ".join("%s (%s)" % kv for kv in sorted(strangers.items()))))
-    if not headers and order:
-        fail("%s: the log names no header of %s: its compiles were not logged" % (piece, ", ".join(order)))
+            elif spec.others.find(path) is not None:
+                strangers.setdefault(path, spec.others.find(path))
     seen, asks = set(), set()
-    for path, dep in sorted(headers.items()):
+    for path, dep in sorted(list(headers.items()) + list(strangers.items())):
         data = read(path)
         scan(data, seen, asks)
-        body.append("h %s %s %s %s" % (dep, quote(path), sha(data), " ".join(c.fp for c in chunks(data))))
-    files = {}
-    for root, dep in sorted(deps.owner.items()):
-        files.setdefault(dep, []).extend(p for p in walk(root) if not skipped(p))
+        rec.compile.append("h %s %s %s %s" % (dep, quote(path), sha(data), " ".join(c.fp for c in chunks(data))))
+    # A port none of whose headers was seen read: the build read none
+    # (a Rust program's), or by a compiler that does not say (any but
+    # clang). Nothing tells the two apart, so all of them are required
+    # as they are.
+    for dep in spec.order:
+        own = [p for p in files.get(dep, []) if is_header(p)]
+        if own and dep not in headers.values():
+            rec.compile.append("H %s %s" % (dep, tree_hash(own)))
     # Its own installed headers are its interface: the ports over it
     # compile against them beside its dependencies' headers.
-    for root in mine:
+    mine = {}
+    for root in spec.own:
         for path in walk(root):
-            if is_header(path):
+            mine[path] = raw_hash(os.path.join(ROOT, path))
+            if is_header(path) and not os.path.islink(os.path.join(ROOT, path)):
                 scan(read(path), seen, asks)
-    body += ["i " + quote(name) for name in sorted(asks)]
+    rec.compile += ["i " + quote(name) for name in sorted(asks)]
     # The headers it did not read that are named as one it read, or that
     # one of those asks for (__has_include): there already. A header of
     # such a name that comes later may be found in the place of the one
     # read, or change what the one that asks declares.
     read_names = {os.path.basename(path) for path in headers}
-    for dep in order:
+    for dep in spec.order:
         for path in sorted(files.get(dep, [])):
             if is_header(path) and path not in headers and (
                     os.path.basename(path) in read_names or asked(path, asks)):
-                body.append("n %s %s" % (dep, quote(path)))
+                rec.compile.append("n %s %s" % (dep, quote(path)))
     # What its own archives leave undefined, and which archive of a
     # dependency defines it.
     defined, undefined = set(), set()
-    for root in mine:
-        for path in walk(root):
-            if is_archive(path):
-                defined |= symbols(path)
-                undefined |= symbols(path, undefined=True)
+    for path in sorted(mine):
+        if is_archive(path) and not os.path.islink(os.path.join(ROOT, path)):
+            defined |= symbols(path)
+            undefined |= symbols(path, undefined=True)
     undefined -= defined
-    for dep in order:
+    for dep in spec.order:
         for path in sorted(files.get(dep, [])):
-            if is_archive(path):
+            if undefined and is_archive(path):
                 names = sorted(undefined & symbols(path))
                 if names:
                     undefined -= set(names)
-                    body.append("s %s %s %s" % (dep, quote(path), " ".join(names)))
+                    rec.compile.append("s %s %s %s" % (dep, quote(path), " ".join(names)))
+
+    # An archive of its own that holds objects of a dependency's (two
+    # archives made one, x11-dev's libX11.a) holds them as they were:
+    # that archive of the dependency is required as it is.
+    copies, others = find_copies(mine, files)
+    archives = [p for p in sorted(mine) if p.endswith(".a") and p not in copies
+                and not os.path.islink(os.path.join(ROOT, p))]
+    for dep in spec.order if archives else ():
+        theirs = [p for p in sorted(files.get(dep, []))
+                  if is_archive(p) and not os.path.islink(os.path.join(ROOT, p))]
+        for path, holder in sorted(embedded(archives, theirs).items()):
+            rec.compile.append("e %s %s %s %s" % (dep, quote(path), raw_path_hash(path), quote(holder)))
+
+    # The programs among its outputs, and the links that make them.
+    tmp = tempfile.mkdtemp(prefix="requires.", dir=os.path.dirname(os.path.abspath(out)))
+    try:
+        links = Links(build or "", spec, mine, store or "", tmp)
+        hosts = 0
+        for path in sorted(mine):
+            full = os.path.join(ROOT, path)
+            made = None if os.path.islink(full) or path in copies else elf(full)
+            if made is None:
+                continue
+            if made.host():
+                hosts += 1
+            elif not (build and store and links.program(path, made)):
+                rec.opaque.append(path)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    linked = set()
+    for r in links.kept:
+        rec.recipes[r.id] = r
+        r.words = [to_token(w) for w in r.words]
+        for x in r.inputs:
+            x.was = to_token(x.was)
+            if x.kind == "link":
+                x.ref = x.ref.id
+            elif x.kind == "dep":
+                linked.add(x.ref)
+    if links.stored or any(x.kind == "own" for r in links.kept for x in r.inputs):
+        rec.store = args["--key"]
+    if hosts:
+        rec.image = spec.image
+    rec.copies = sorted((dep, frm, to, digest) for to, (dep, frm, digest) in copies.items())
+    rec.same = sorted((dep, frm, to) for to, more in others.items() for dep, frm in more)
+    rec.trees = find_trees(copies, spec.roots)
+    if rec.opaque:
+        rec.links = {dep: tree_hash(link_files(files.get(dep, [])), raw_path_hash) for dep in spec.order}
+
     # Their other files (the pkg-config files, the data), whole: nothing
-    # says which of them the build read.
-    for dep in order:
+    # says which of them the build read (one it ships as it is too: it
+    # may have read it all the same).
+    for dep in spec.order:
         for path in sorted(files.get(dep, [])):
             full = os.path.join(ROOT, path)
-            if is_header(path) or is_archive(path) or is_tool(path):
+            if is_header(path) or is_archive(path) or is_tool(path) or path in headers or path in linked:
                 continue
             if not os.path.islink(full) and is_program(full):
                 continue
-            body.append("f %s %s %s" % (dep, quote(path), file_hash(path)))
+            rec.compile.append("f %s %s %s" % (dep, quote(path), file_hash(path)))
     names = Names.of(seen)
-    body.append("names %d %s" % (names.bits, bytes(names.data).hex()))
-    write(out, body)
+    rec.compile.append("names %d %s" % (names.bits, bytes(names.data).hex()))
+    write(out, rec.body())
+    told, kept = [], sum(len(r.outs) for r in links.kept)
+    if kept or rec.opaque:
+        told.append("%d of %d programs can be linked again" % (kept, kept + len(rec.opaque)))
+    if rec.opaque:
+        told.append("not %s" % ", ".join(rec.opaque[:3]) + (" (and %d more)" % (len(rec.opaque) - 3)
+                                                             if len(rec.opaque) > 3 else ""))
+    if rec.copies:
+        told.append("%d files are copies of a dependency's" % len(rec.copies))
+    print("; ".join(["%d headers read" % (len(headers) + len(strangers))] + told))
+
+
+def raw_path_hash(path):
+    return raw_hash(os.path.join(ROOT, path))
 
 
 def write(path, body):
@@ -695,124 +1584,275 @@ def load(path):
     return body
 
 
-def check(args):
-    body = load(args["--record"])
-    if body is None:
-        print("no record of what its build required")
-        return 1
-    now = {}
-    for raw in sys.stdin.read().splitlines():
-        if raw.strip():
-            dep, line = raw.split(" ", 1)
-            now.setdefault(dep, []).append(line)
-    was, items, names, own, piece, library = {}, [], None, "", "", False
-    roots, skip, asks = {}, [], set()
-    for raw in body[1:]:
+def say(verdict, why):
+    print("%s: %s" % (verdict, why))
+    return 0 if verdict in ("reuse", "relink", "repackage") else 1
+
+
+def some(items, limit=3):
+    items = list(items)
+    return ", ".join(items[:limit]) + (" (and %d more)" % (len(items) - limit) if len(items) > limit else "")
+
+
+def compiled(rec, spec):
+    """Whether what the compiles of REC's build took of its dependencies
+    is all still there: None, or the requirement that fails."""
+    items, asks, names = [], set(), None
+    for raw in rec.compile:
         word, _, rest = raw.partition(" ")
-        if word == "own":
-            own = rest
-        elif word == "piece":
-            piece = rest
-        elif word == "line":
-            dep, line = rest.split(" ", 1)
-            was.setdefault(dep, []).append(line)
-        elif word == "root":
-            dep, path = rest.split(" ", 1)
-            roots.setdefault(dep, []).append(unquote(path))
-        elif word == "skip":
-            skip.append(unquote(rest.split(" ", 1)[1]))
-        elif word in ("h", "n", "f", "s"):
-            items.append((word, rest.split(" ")))
-        elif word == "i":
+        if word == "i":
             asks.add(unquote(rest))
         elif word == "names":
             bits, data = rest.split(" ", 1)
             names = Names(int(bits), bytes.fromhex(data))
-            library = True
         else:
-            print("its record has a line this check does not know: %s" % brief(raw))
-            return 1
-    if piece != args["--piece"]:
-        print("the record is of %s" % (piece or "nothing"))
-        return 1
-    if library != ("--library" in args):
-        print("its record is not whole")
-        return 1
-    if own != args["--own"]:
-        print("its own sources changed")
-        return 1
-    if any(line.startswith("dep-hash-unknown:") for lines in now.values() for line in lines):
-        print("the outputs of a port it builds against are not known")
-        return 1
-    if sorted(was) != sorted(now):
-        print("the ports its key names changed")
-        return 1
-    changed = [dep for dep in was if sorted(was[dep]) != sorted(now[dep])]
-    if not library:
-        if changed:
-            print("%s changed, which it links whole" % ", ".join(changed))
-            return 1
-        return 0
-    cache = {}
+            items.append((word, rest.split(" ")))
+    if names is None:
+        return "its record is not whole"
+    files, cache = spec.files(), {}
     known = {unquote(fields[1]) for word, fields in items if word in ("h", "n")}
     read_names = {os.path.basename(unquote(fields[1])) for word, fields in items if word == "h"}
     # Every requirement, also of a port whose line is what it was: the
     # lines say where to look first, the files what is there.
     for word, fields in items:
-        dep, path = fields[0], unquote(fields[1])
+        dep = fields[0]
         if word == "n":
             continue
-        full = os.path.join(ROOT, path)
-        if not os.path.lexists(full):
-            print("%s: %s is gone" % (dep, path))
-            return 1
+        if word == "H":
+            if tree_hash([p for p in files.get(dep, []) if is_header(p)]) != fields[1]:
+                return "%s: its headers changed, and nothing says which of them the build read" % dep
+            continue
+        path = unquote(fields[1])
+        if not os.path.lexists(os.path.join(ROOT, path)):
+            return "%s: %s is gone" % (dep, path)
         if word == "h":
             data = read(path)
-            if sha(data) == fields[2]:
-                continue
-            why = compatible(fields[3:], chunks(data), names)
-            if why:
-                print("%s: %s: %s" % (dep, path, why))
-                return 1
+            if sha(data) != fields[2]:
+                why = compatible(fields[3:], chunks(data), names)
+                if why:
+                    return "%s: %s: %s" % (dep, path, why)
         elif word == "f":
             if file_hash(path) != fields[2]:
-                print("%s: %s changed" % (dep, path))
-                return 1
+                return "%s: %s changed" % (dep, path)
+        elif word == "e":
+            if raw_path_hash(path) != fields[2]:
+                return "%s: %s changed, and %s holds its objects" % (dep, path, unquote(fields[3]))
         else:
             if path not in cache:
                 cache[path] = symbols(path)
             gone = [n for n in fields[2:] if n not in cache[path]]
             if gone:
-                print("%s: %s no longer defines %s" % (
-                    dep, path, ", ".join(gone[:5]) + (" (and %d more)" % (len(gone) - 5) if len(gone) > 5 else "")))
-                return 1
+                return "%s: %s no longer defines %s" % (dep, path, some(gone, 5))
     # A header that was not there: named as one the build read, a compile
     # may now find it first; one a header the build read asks for
     # (__has_include), that header now declares something else.
-    for dep in sorted(roots):
-        for root in roots[dep]:
-            for path in walk(root):
-                if (not is_header(path) or path in known
-                        or any(path == s or path.startswith(s + "/") for s in skip)):
-                    continue
-                if os.path.basename(path) in read_names:
-                    print("%s: %s is new, and named as a header the build read" % (dep, path))
-                    return 1
-                if asked(path, asks):
-                    print("%s: %s is new, and a header the build read asks whether it is there" % (dep, path))
-                    return 1
-    if changed:
-        print("%s changed, and still %s what its build required" % (
-            ", ".join(changed), "supplies" if len(changed) == 1 else "supply"))
-    if "--restamp" in args and changed:
-        # Good for the dependencies as they are now.
-        keep = [raw for raw in body if not raw.startswith("line ")]
-        fresh = ["line %s %s" % (dep, line) for dep in was for line in now[dep]]
-        write(args["--record"], keep[:3] + fresh + keep[3:])
-    return 0
+    for dep in sorted(files):
+        for path in files[dep]:
+            if not is_header(path) or path in known:
+                continue
+            if os.path.basename(path) in read_names:
+                return "%s: %s is new, and named as a header the build read" % (dep, path)
+            if asked(path, asks):
+                return "%s: %s is new, and a header the build read asks whether it is there" % (dep, path)
+    return None
+
+
+def copy_file(src, dst):
+    """DST: SRC as it is (a symbolic link as one), in the place of what
+    was there, with that file's mode when there was one."""
+    tmp = "%s.tmp.%d" % (dst, os.getpid())
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), tmp)
+    else:
+        shutil.copyfile(src, tmp)
+        shutil.copymode(dst if os.path.isfile(dst) and not os.path.islink(dst) else src, tmp)
+    os.replace(tmp, dst)
+
+
+def check(args):
+    body = load(args["--record"])
+    if body is None:
+        return say("recompile", "no record of what its build required")
+    spec = Spec(sys.stdin.read())
+    rec = Record.parse(body)
+    if not isinstance(rec, Record):
+        return say("recompile", "its record has a line this check does not know: %s" % brief(rec))
+    if rec.piece != args["--piece"]:
+        return say("recompile", "the record is of %s" % (rec.piece or "nothing"))
+    if rec.own != args["--own"]:
+        return say("recompile", "its own sources changed")
+    if any(line.startswith("dep-hash-unknown:") for line in spec.lines):
+        return say("recompile", "the outputs of a port it builds against are not known")
+    was = {piece_of(line): line for line in rec.lines}
+    now = {piece_of(line): line for line in spec.lines}
+    if "" in was or "" in now or sorted(was) != sorted(now):
+        return say("recompile", "the ports its key names changed")
+    changed = [dep for dep in was if was[dep] != now[dep]]
+    if rec.image and rec.image != spec.image:
+        return say("recompile", "its outputs hold programs of the build machine, built in another CI image")
+    why = compiled(rec, spec)
+    if why:
+        return say("recompile", why)
+
+    # What it links and what it copies, of the files as they are now.
+    hashes = {}
+
+    def now_hash(path):
+        if path not in hashes:
+            full = os.path.join(ROOT, path)
+            hashes[path] = raw_hash(full) if os.path.lexists(full) else None
+        return hashes[path]
+
+    files = spec.files()
+    recopy, remove, add = [], [], []
+    copied = {to: frm for _, frm, to, _ in rec.copies}
+    for dep, frm, to in rec.same:
+        if to in copied and now_hash(frm) != now_hash(copied[to]):
+            return say("recompile", "%s: %s and %s were the same file and no longer are: nothing says which of them "
+                       "%s is a copy of" % (dep, frm, copied[to], to))
+    for dep, frm, to, digest in rec.copies:
+        if now_hash(frm) is None:
+            if not any(d == dep and frm.startswith(tree + "/") for d, tree, _ in rec.trees):
+                return say("recompile", "%s: %s is gone, which %s is a copy of" % (dep, frm, to))
+            remove.append((dep, frm, to, digest))
+        elif now_hash(frm) != digest:
+            recopy.append((dep, frm, to, digest))
+    for dep, tree, under in rec.trees:
+        for frm in files.get(dep, []):
+            if frm.startswith(tree + "/") and under + frm[len(tree):] not in copied:
+                to = under + frm[len(tree):]
+                if os.path.lexists(os.path.join(ROOT, to)):
+                    return say("recompile", "%s: %s is new, and %s is another file" % (dep, frm, to))
+                add.append((dep, frm, to, now_hash(frm)))
+    if rec.opaque:
+        for dep in sorted(set(rec.links) | set(spec.order)):
+            if rec.links.get(dep) != tree_hash(link_files(files.get(dep, [])), raw_path_hash):
+                return say("recompile", "%s changed what a program links, and no link of %s was kept" % (
+                    dep, some(rec.opaque, 2)))
+    # (A copy that changes is read from where it is copied from.)
+    fresh = {to: os.path.join(ROOT, frm) for _, frm, to, _ in recopy}
+    changing, dirty, more = set(fresh), [], True
+    while more:
+        more = False
+        for rid in sorted(rec.recipes):
+            r, again = rec.recipes[rid], False
+            for x in r.inputs:
+                if x.kind == "dep":
+                    if now_hash(x.ref) is None:
+                        return say("recompile", "%s is gone, which the link of %s read" % (
+                            x.ref, some(o[2] for o in r.outs)))
+                    again = again or now_hash(x.ref) != x.sha
+                elif x.kind == "link":
+                    again = again or x.ref in dirty
+                elif x.kind == "self":
+                    again = again or x.ref in changing
+            if again and rid not in dirty:
+                dirty.append(rid)
+                changing.update(path for _, _, path in r.outs)
+                more = True
+    dirty.sort()
+    if not dirty and not recopy and not remove and not add:
+        if changed:
+            rec.lines = list(spec.lines)
+            write(args["--record"], rec.body())
+            return say("reuse", "%s changed, and still %s what its build required" % (
+                some(changed, 6), "supplies" if len(changed) == 1 else "supply"))
+        return say("reuse", "nothing it was built from changed")
+
+    # The links to run: the ones that read a changed file, and the ones
+    # whose output those read.
+    run = set(dirty)
+    for rid in sorted(rec.recipes, reverse=True):
+        if rid in run:
+            run.update(x.ref for x in rec.recipes[rid].inputs if x.kind == "link")
+    # (An object of the store is the bytes it is named after, or it is
+    # not there: one written since is not linked.)
+    store = args.get("--store") or ""
+    lacking = set()
+    for x in {x.sha: x for rid in run for x in rec.recipes[rid].inputs if x.kind == "own"}.values():
+        kept = os.path.join(store, x.sha)
+        if not os.path.isfile(kept):
+            lacking.add(x.sha)
+        elif raw_hash(kept) != x.sha:
+            os.unlink(kept)
+            lacking.add(x.sha)
+    if lacking:
+        print("store: %s" % rec.store)
+        return 3
+    tmp = tempfile.mkdtemp(prefix="requires.", dir=os.path.dirname(os.path.abspath(args["--record"])))
+    try:
+        raws, made_new = {}, {}
+        for rid in sorted(run):
+            r, inputs = rec.recipes[rid], {}
+            tool = linker(r.tool)
+            if tool is None:
+                return say("recompile", "no %s here to link %s again" % (r.tool, some(o[2] for o in r.outs)))
+            for x in r.inputs:
+                if x.kind == "dep":
+                    now_ = os.path.join(ROOT, x.ref)
+                elif x.kind == "own":
+                    now_ = os.path.join(store, x.sha)
+                elif x.kind == "link":
+                    now_ = raws[x.ref]
+                elif x.ref in fresh:
+                    now_ = fresh[x.ref]
+                elif x.ref in changing or now_hash(x.ref) != x.sha:
+                    # (One of its programs that a later link makes: not
+                    # a thing a build here does.)
+                    return say("recompile", "%s is not the file that was linked" % x.ref)
+                else:
+                    now_ = os.path.join(ROOT, x.ref)
+                inputs[from_token(x.was)] = now_
+            raws[rid] = os.path.join(tmp, "raw.%d" % rid)
+            why = run_link(tool, [from_token(w) for w in r.words], inputs, raws[rid], tmp)
+            if why:
+                return say("recompile", "linking %s again failed: %s" % (some(o[2] for o in r.outs) or "an object", why))
+            if rid not in dirty:
+                continue
+            made = elf(raws[rid])
+            for kind, flag, path in r.outs:
+                fresh[path] = made_new[path] = os.path.join(tmp, "out.%d" % len(made_new))
+                if not strip(raws[rid], fresh[path], kind, flag, made.machine if made else 0):
+                    return say("recompile", "no %s here to strip %s" % (kind, path))
+        # From here on the outputs change: a failure leaves no record of
+        # what they are, and the port is built.
+        try:
+            for path, new in made_new.items():
+                shutil.copymode(os.path.join(ROOT, path), new)
+                os.replace(new, os.path.join(ROOT, path))
+            for dep, frm, to, _ in recopy + add:
+                copy_file(os.path.join(ROOT, frm), os.path.join(ROOT, to))
+            for dep, frm, to, _ in remove:
+                os.unlink(os.path.join(ROOT, to))
+        except OSError as e:
+            os.unlink(args["--record"])
+            return say("recompile", "its outputs could not be written: %s" % e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    hashes.clear()
+    for rid in dirty:
+        for x in rec.recipes[rid].inputs:
+            if x.kind in ("dep", "self"):
+                x.sha = now_hash(x.ref)
+    gone = {to for _, _, to, _ in remove}
+    rec.copies = sorted((dep, frm, to, now_hash(frm)) for dep, frm, to, _ in rec.copies + add if to not in gone)
+    rec.same = [x for x in rec.same if x[2] not in gone]
+    rec.lines = list(spec.lines)
+    write(args["--record"], rec.body())
+    told = []
+    if dirty:
+        programs = [path for rid in dirty for _, _, path in rec.recipes[rid].outs]
+        told.append("linked %s again" % some(programs))
+    if recopy or add or remove:
+        told.append("copied %d of its files anew" % (len(recopy) + len(add) + len(remove)))
+    return say("relink" if dirty else "repackage", "%s changed, and still %s what its compiles required: %s" % (
+        some(changed, 6) or "a dependency", "supplies" if len(changed) == 1 else "supply", ", ".join(told)))
 
 
 def main(argv):
+    if len(argv) >= 2 and argv[1] == "link" and len(argv) >= 3:
+        return link(argv[2:])
     if len(argv) < 2 or argv[1] not in ("record", "check", "compact", "chunks") or (
             argv[1] == "compact" and len(argv) != 4):
         print(__doc__, file=sys.stderr)
@@ -827,12 +1867,9 @@ def main(argv):
     args, rest = {}, argv[2:]
     while rest:
         flag = rest.pop(0)
-        if flag in ("--library", "--restamp"):
-            args[flag] = True
-        elif rest:
-            args[flag] = rest.pop(0)
-        else:
+        if not rest:
             fail("no value for " + flag)
+        args[flag] = rest.pop(0)
     return record(args) or 0 if argv[1] == "record" else check(args)
 
 

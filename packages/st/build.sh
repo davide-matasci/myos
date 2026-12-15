@@ -13,7 +13,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/st/versions.env
 . "$HERE/versions.env"
 
-if myos_st_is_current; then
+if myos_st_is_current || myos_port_reuse st; then
   echo "st up to date"
   exit 0
 fi

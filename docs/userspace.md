@@ -473,11 +473,9 @@ libraries in place of an LLVM built there).
   `target/libcxx-<arch>`: what every C++ program of myos links, clang
   and lld among them. Twenty minutes under emulation.
 - **LLVM, clang and lld** (`packages/llvm/build.sh`, the script of the
-  build machine, which compiles them with `packages/llvm-libs/build.sh`
-  into `target/llvm-libs-<arch>` and links one program, the llvm app's,
-  with clang's headers and the target's development tree beside it), by
-  the llvm app's clang against that mlibc and those runtimes, into
-  `target/llvm-<arch>`. A
+  build machine: one program, the llvm app's, with clang's headers and
+  the target's development tree beside it), by the llvm app's clang
+  against that mlibc and those runtimes, into `target/llvm-<arch>`. A
   native build: the table generators it makes run as they are built,
   where the build machine builds them twice. 3760 compiles and links:
   three and a half to four and a half hours where the machine runs on the host's CPU (four
@@ -493,7 +491,7 @@ libraries in place of an LLVM built there).
   before), and the one build of the compiler it makes is the result,
   where the build machine builds two (one for itself, which builds the
   one for myos). It links the LLVM libraries the step before left in
-  `target/llvm-libs-<arch>/dev`, or the ones of the `llvm-dev` package
+  `target/llvm-<arch>/dev`, or the ones of the `llvm-dev` package
   (`packages/llvm-dev`: the same libraries and headers as CI built
   them, with their `llvm-config`). 33 minutes where the machine runs on
   the host's CPU (four of them), with 12 GiB of memory (four rustc at a

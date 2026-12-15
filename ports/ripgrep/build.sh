@@ -17,7 +17,7 @@ else
   export PATH="$ROOT/target/newlib-bin:$RUST_LLD_BIN:$PATH"
 fi
 
-if myos_ripgrep_is_current; then
+if myos_ripgrep_is_current || myos_port_reuse ripgrep; then
   echo "ripgrep ELFs up to date"
   for triple in $MYOS_USER_TRIPLES; do
     src="$ROOT/target/rg-${triple}"

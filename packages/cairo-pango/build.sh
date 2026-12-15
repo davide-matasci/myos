@@ -20,7 +20,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/cairo-pango/versions.env
 . "$HERE/versions.env"
 
-if myos_cairo_pango_is_current; then
+if myos_cairo_pango_is_current || myos_port_reuse cairo-pango; then
   echo "cairo-pango up to date"
   exit 0
 fi

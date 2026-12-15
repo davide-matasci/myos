@@ -91,7 +91,7 @@ scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OO
 cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa   # host unit tests (ext2fs needs e2fsprogs, fatvol dosfstools and mtools)
 cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib   # netd's patched smoltcp (user/net/smoltcp/prepare.sh lays it out)
 cargo test --manifest-path user/mkinitramfs/Cargo.toml          # the packer myos runs on itself (scripts/self-host.sh)
-./scripts/test-requires.sh                 # the requirement records: which change under a port rebuilds it (docs/ports.md; needs clang)
+scripts/test-requires.sh                   # the ports' requirement records: what is reused, linked again or compiled (docs/ports.md)
 ```
 
 - Test on every arch you could have affected; arch-specific code needs all
@@ -178,15 +178,16 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   artifacts on GHCR keyed by a hash of its inputs: its own sources and the
   outputs of the ports it builds against, so a change to a dependency that
   leaves its outputs the same rebuilds nothing above it,
-  `scripts/ci-registry.sh`, `docs/ports.md` "Cache keys";
+  `scripts/ci-registry.sh`, `docs/ports.md` "Cache keys"; a port whose
+  key did change is asked its requirement record before it is built, and
+  is reused, linked again or repackaged while the ports under it still
+  supply what its build required, each with the reason in the job's
+  summary, `docs/ports.md` "Requirement records";
   its plan job, `scripts/ci-ports-plan.sh`, starts a toolchain or port job
   only for what the registry lacks, the ports over a changed one in a
   second stage, once its outputs are known; a port too long for one job, WebKitGTK,
   is built and cached an arch at a time, `PORT_ARCH_JOBS` in
-  `docs/ports.md`; WebKitGTK and LLVM's libraries keep a record of what
-  their build read of the ports under them, and a change to one of those
-  compiles them again only when it is to that, `PORT_REQUIRES` and
-  "Requirement records" there) and `ci-runtime.yml` (build job → boot jobs).
+  `docs/ports.md`) and `ci-runtime.yml` (build job → boot jobs).
   A pull request's jobs read those registry caches and push nothing to
   them (nor the CI image): only a push to master, the daily run and a
   dispatch of master do. What a pull request's run builds goes from job to
@@ -249,7 +250,8 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
 - Changing a port's pin or build script changes its cache key; CI rebuilds
   it. The ports matrix of `ci-ports.yml` and the pack/assert lists of the
   build and boot jobs come from the descriptors. Adding a port touches
-  `ports/<name>/` (with its `port.env` and `test.sh`),
+  `ports/<name>/` (with its `port.env` and `test.sh`; its `build.sh`
+  starts with the `myos_<name>_is_current || myos_port_reuse <name>` test),
   `scripts/myos-c-userspace-lib.sh` (hash + freshness functions) and
   `THIRD_PARTY_NOTICES.md`; see "Adding a port" in `docs/ports.md` and
   follow an existing port such as `ports/lua`.
