@@ -9,11 +9,10 @@
 // - `release`: the committer date of `HEAD` in UTC, `YYYYMMDDHHMM`, so a
 //   later build has the greater number (`0` outside a git checkout);
 // - `commit`: the short hash, for people;
-// - `abi`: the native syscall ABI, the count of syscall numbers the kernel
-//   knows (`kernel/src/user/syscall.rs`). The numbers only grow
-//   (`AGENTS.md`), so a package built against `abi=N` runs on any kernel
-//   with `abi >= N`, and `get-myos` refuses an index whose `abi` is above
-//   the system's: its programs could call syscalls the kernel lacks.
+// - `abi`: high bits are the native ABI generation, low 16 bits are
+//   one more than the highest syscall number. Within a generation a
+//   kernel can run older binaries. Generation zero preserves the original
+//   index format and a break also makes old installers reject the index.
 
 use std::path::Path;
 use std::process::Command;
@@ -98,5 +97,41 @@ fn syscall_abi(manifest_dir: &Path) -> usize {
         let n: usize = value.trim_end_matches(';').trim().parse().expect("syscall number");
         max = Some(max.map_or(n, |m: usize| m.max(n)));
     }
-    max.expect("no syscall numbers in kernel/src/user/syscall.rs") + 1
+    let policy = std::fs::read_to_string(manifest_dir.join("toolchain/package-abi.env"))
+        .expect("read package ABI");
+    native_abi(&policy, max.expect("no syscall numbers in kernel/src/user/syscall.rs") + 1)
+}
+
+fn native_abi(policy: &str, calls: usize) -> usize {
+    let mut values = policy.lines().filter_map(|line| line.strip_prefix("kernel="));
+    let generation: usize = values.next().expect("missing kernel ABI").parse().expect("kernel ABI");
+    assert!(values.next().is_none(), "duplicate kernel ABI");
+    // Keep the result in the range of old get-myos's signed int.
+    assert!(generation < 32768 && calls < 65536, "native ABI out of range");
+    (generation << 16) | calls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_abi_generations() {
+        assert_eq!(native_abi("kernel=0\nmlibc=2", 96), 96);
+        assert_eq!(native_abi("kernel=1", 97), 65536 + 97);
+        assert!(native_abi("kernel=1", 1) > native_abi("kernel=0", 65535));
+    }
+
+    #[test]
+    #[should_panic]
+    fn no_implicit_break_on_overflow() {
+        native_abi("kernel=0", 65536);
+    }
+
+    #[test]
+    fn release_round_trip() {
+        let abi = native_abi("kernel=2", 97);
+        let r = Release { id: "42".into(), commit: "abc".into(), abi };
+        assert_eq!(Release::parse(&r.text()).unwrap().abi, abi);
+    }
 }

@@ -64,9 +64,6 @@ pub struct Port {
     pub rdeps: Vec<String>,
     /// Build script, repo-relative (`None`: nothing to build).
     pub build: Option<String>,
-    /// Version stamp the build script writes, `target/`-relative
-    /// (`PORT_STAMP`, default `.myos-<name>-version`).
-    pub stamp: String,
     pub outputs: Vec<String>,
     /// A `target/`-relative file whose presence means the outputs exist
     /// (default: every output that is no glob).
@@ -214,11 +211,6 @@ fn load_one(dir: &Path, role: Role) -> Option<Port> {
     let prepare = script("PORT_PREPARE");
     let list = |k: &str| get(k).split_whitespace().map(str::to_string).collect::<Vec<_>>();
     let bin = if get("PORT_BIN").is_empty() { name.clone() } else { get("PORT_BIN") };
-    let stamp = if get("PORT_STAMP").is_empty() {
-        format!(".myos-{name}-version")
-    } else {
-        get("PORT_STAMP")
-    };
     // The port's boot test script (`PORT_TEST`, docs/testing.md) is one
     // more checked-in file of the image (or the package), under the
     // directory the test runner walks in name order: the core image ports
@@ -264,7 +256,6 @@ fn load_one(dir: &Path, role: Role) -> Option<Port> {
         deps: list("PORT_DEPS"),
         rdeps: list("PORT_RDEPS"),
         build,
-        stamp,
         outputs: list("PORT_OUTPUTS"),
         ready: Some(get("PORT_READY")).filter(|s| !s.is_empty()),
         bin,

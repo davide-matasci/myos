@@ -112,7 +112,7 @@ kernel_inputs_hash() (
         # bundle current and its x86 boots ran the old script (PR #792).
         ./scripts/ports.sh --source-files all | xargs -r sha256sum
         # The port descriptors: which ports are in the image and what they ship.
-        sha256sum scripts/ports.sh
+        sha256sum scripts/ports.sh toolchain/package-abi.env
         for f in ports/*/port.env user/*/port.env toolchain/*/port.env packages/*/port.env; do
           [ -f "$f" ] && sha256sum "$f"
         done

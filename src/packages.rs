@@ -55,6 +55,27 @@ pub const MIRROR_PORT: u16 = 8765;
 /// packages of the image's ports are how the mechanism is tested while
 /// they are in the image.
 pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
+    prepare_packages(manifest_dir);
+    pack_arch(manifest_dir, arch)
+}
+
+// Checking for files alone can silently republish a binary from a previous
+// ABI generation. Ask the scripts once, in dependency order, so that the
+// same stamps govern a local mirror and a CI build. CI already did this.
+fn prepare_packages(manifest_dir: &Path) {
+    let list = Command::new("sh")
+        .args(["scripts/ports.sh", "--build-list", "package"])
+        .current_dir(manifest_dir)
+        .output()
+        .expect("list package builds");
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    for line in std::str::from_utf8(&list.stdout).expect("package build list").lines() {
+        let (_, script) = line.split_once(' ').expect("package build script");
+        run_build(manifest_dir, script);
+    }
+}
+
+fn pack_arch(manifest_dir: &Path, arch: &str) -> PathBuf {
     let out = manifest_dir.join("target/packages");
     std::fs::create_dir_all(&out).expect("create target/packages");
     let all = ports::load_all(manifest_dir);
@@ -134,12 +155,10 @@ fn pack(
     let file = format!("{arch}-{}.tar.gz", port.name);
     let gz = out.join(&file);
     let size = std::fs::metadata(&gz).expect("package size").len();
-    // The version is the port's input hash (its stamp); a user program
-    // has no stamp, its tarball's own hash stands in.
+    // A compatible cached binary can ship with new files (the SDK) or
+    // a different "needs" line. Version exactly what get-myos unpacks.
     let sha = sha256_file(&gz);
-    let version = std::fs::read_to_string(manifest_dir.join("target").join(&port.stamp))
-        .map(|s| s.trim().chars().take(12).collect::<String>())
-        .unwrap_or_else(|_| sha.chars().take(12).collect());
+    let version = sha[..12].to_string();
     let deps = if deps.is_empty() { "-".to_string() } else { deps.join(",") };
     let line = format!("{} {version} {size} {sha} {file} {deps}\n", port.name);
     built.insert(port.name.clone(), (line, version));
@@ -165,7 +184,7 @@ pub(crate) fn write_boot(manifest_dir: &Path, out: &Path, arch: &str) {
     let esp = crate::esp_limine_files(arch);
     let initramfs = crate::initramfs::build_initramfs_default(manifest_dir, arch, &esp);
     let mut list = format!("# myos {}", Release::of_build(manifest_dir).text());
-    let mut put = |file: String, data: &[u8]| -> String {
+    let put = |file: String, data: &[u8]| -> String {
         let path = out.join(&file);
         std::fs::write(&path, data).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
         format!("{} {} {file}\n", data.len(), sha256_file(&path))
@@ -231,10 +250,7 @@ fn check_rdeps(all: &[ports::Port]) {
     }
 }
 
-/// Run a port's build script when a ready file for `arch` is missing: a
-/// package (`packages/`) is not built by `build.rs` like the image's ports,
-/// so a local `cargo run -- packages` builds it here (the scripts skip
-/// themselves when current; CI has them from the registry).
+/// Catch missing inputs, including those supplied by image ports.
 fn ensure_built(manifest_dir: &Path, port: &ports::Port, arch: &str) {
     let Some(script) = &port.build else {
         return;
@@ -249,12 +265,16 @@ fn ensure_built(manifest_dir: &Path, port: &ports::Port, arch: &str) {
     };
     assert!(std::env::var_os("MYOS_CI_MIRRORS").is_none(), "missing prebuilt package input {ready}");
     eprintln!("==> packages: {ready} missing; running {script}");
+    run_build(manifest_dir, script);
+}
+
+fn run_build(manifest_dir: &Path, script: &str) {
     let status = Command::new("sh")
         .arg(manifest_dir.join(script))
         .current_dir(manifest_dir)
         .status()
         .unwrap_or_else(|e| panic!("run {script}: {e}"));
-    assert!(status.success(), "{script} failed; the {} package cannot be built", port.name);
+    assert!(status.success(), "{script} failed");
 }
 
 /// Build the packages of every architecture (`cargo run -- packages`).
@@ -265,14 +285,15 @@ pub fn build_all(manifest_dir: &Path) -> PathBuf {
     if let Ok(arches) = std::env::var("MYOS_CI_MIRRORS") {
         std::thread::scope(|scope| {
             for arch in arches.split_whitespace() {
-                scope.spawn(move || build(manifest_dir, arch));
+                scope.spawn(move || pack_arch(manifest_dir, arch));
             }
         });
         return manifest_dir.join("target/packages");
     }
+    prepare_packages(manifest_dir);
     let mut out = PathBuf::new();
     for arch in ["x86_64", "aarch64", "riscv64"] {
-        out = build(manifest_dir, arch);
+        out = pack_arch(manifest_dir, arch);
     }
     out
 }

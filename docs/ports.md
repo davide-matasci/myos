@@ -30,10 +30,10 @@ port the registry lacks (`scripts/ci-ports-plan.sh`).
    model.
 2. Add `myos_<name>_version_hash` / `myos_<name>_is_current` to
    `scripts/myos-c-userspace-lib.sh` (copy an existing pair; dashes become
-   underscores). The first hashes the port's inputs: its own files and,
-   for every port it builds against, that port's outputs (`myos_dep_hash
-   <dep>`, "Cache keys" below; `myos_sysroot_version_hash` for the Rust
-   sysroot); the second checks that its outputs exist and match.
+   underscores). The first hashes the port's files and ordinary build
+   dependencies (`myos_dep_hash`). For a package, pass its runtime
+   requirements to `myos_package_hash` as below. The second checks that
+   its outputs exist and match.
 3. Add a boot test: `test.sh` in the port directory with
    `PORT_TEST=test.sh` (`docs/testing.md`), and `host.sh` with
    `PORT_HOST=host.sh` when the test needs a peer on the host. A
@@ -142,10 +142,11 @@ each of the thousands of files in a source package.
 
 A port's **input hash** is its cache key: its stamp (`PORT_STAMP`, what
 its build script writes when done and `myos_<name>_is_current` compares),
-the tag of its artifact on GHCR (`scripts/ci-registry.sh`) and its package
-version (`docs/packages.md`). `myos_<name>_version_hash` computes it from
+and the tag of its artifact on GHCR (`scripts/ci-registry.sh`). The
+installable package has its own [content version](packages.md#versions).
+`myos_<name>_version_hash` computes the key from
 the port's own sources (its directory, the build glue it uses) and, for
-every port it builds against, that port's **output hash**
+each ordinary build dependency, that port's **output hash**
 (`myos_dep_hash <dep>`): a hash of the files the dependency leaves under
 `target/` (its `PORT_OUTPUTS`, by relative path and content, the stamps
 left out). The dependency's sources are not in the key: a change to them
@@ -161,13 +162,40 @@ the keys as below. The Rust sysroot, the kernels bundle and the Linux
 layer are keyed by their sources alone (nothing builds against them
 through `myos_dep_hash`).
 
-Every key also carries the CI image's `Dockerfile` (`myos_hash`): the
-ports are built by the image's compiler, so a change to the image
-rebuilds them all once, on the pull request that makes it, instead of
-each port when its own sources next change (issue #534, where a newer
-clang surfaced a test's bug in an unrelated pull request). It is the
-file's content, not the host's compiler, so a clone on another machine
-still pulls what CI built.
+### Toolchain compatibility
+
+Image programs and the toolchain still track their build inputs,
+including the CI Dockerfile for C builds. Optional packages and the dual
+libc archives they share with the image use compatibility generations
+from `toolchain/package-abi.env`. Update these in the same change as
+the interface or fix. Both local builds and CI read them. Detecting a
+layout or semantic change requires maintainer review.
+
+| Change | What to bump |
+|---|---|
+| Kernel fix, new syscall, compatible libc addition, host compiler or CI image update | Nothing |
+| Incompatible syscall, kernel structure layout or calling convention | `kernel` for all native packages |
+| Incompatible SDK interface or embedded header code that must be recompiled | The affected `newlib`, `mlibc`, `libcxx` or `rust` generation |
+| A fix that installed static programs must pick up | The corresponding `*_static` generation, both libc entries for a shared fix |
+
+Use increasing decimal numbers. A static fix can require rebuilding a
+program from source when the port does not cache its objects. For example,
+`myos_package_hash newlib` (dmenu) takes the kernel, newlib and
+newlib_static generations. `myos_package_hash compile mlibc libcxx`
+(WebKitGTK) takes the two interfaces and the kernel. Surf embeds both
+runtimes, so `myos_package_hash mlibc libcxx` takes both static generations
+as well. Arguments after `compile` describe compile-only dependencies.
+A call without arguments suits data or scripts. An upstream pin or build
+recipe remains an input, including LLVM's own source pin and the Rust
+compiler's nightly. The LLVM package takes the SDK at packing time.
+
+The new key format causes a one-time cache miss. On later hits CI tests
+the existing binaries against the new image. This checks runtime behaviour
+but does not prove a clean compile with the new compiler. The registry
+records the builder's revision separately. Run
+`sh scripts/check-package-abi.sh` to exercise the key rules.
+
+### Dependency output hashes
 
 A port built for both C libraries (zlib, pcre2, libressl, ncurses,
 x11-libs, x11-xft) has its outputs in two **flavours**: the mlibc one is
@@ -175,9 +203,8 @@ what lies under `target/<name>-mlibc-<arch>/`, the newlib one the rest
 (the newlib libraries, the smoke binaries). Its record carries each
 flavour's hash beside the whole one, and an mlibc port keys itself on the
 mlibc flavour alone (`myos_dep_hash <dep> mlibc`, an `outputs-mlibc:` line
-in its key): a libgloss change rebuilds the dual ports, whose newlib
-flavour changes, and nothing in the mlibc world, whose flavour is the same
-bytes (CI #2371 rebuilt gtk3 and WebKitGTK for a resolver fix, #680). A
+in its key): a change in just the newlib outputs leaves mlibc consumers alone.
+Newlib packages likewise select the newlib flavour. A
 record made before the flavours were (the registry's artifacts of that
 time) has none; a dependent then takes the whole hash, as before, so no
 key changed when the flavours came, and the mlibc ports' keys move to the
@@ -197,23 +224,12 @@ LibreSSL, which WebKit links and never compiles against: issue #664);
 and takes the rest, the headers, the pkg-config files and the data, by
 content. Its record carries `compile=<hash>`.
 
-A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
-GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
-keys itself on the compile flavour of every port it compiles against
-(`myos_dep_hash <dep> compile`; the `mlibc` flavour of a port built for
-both libraries, whose archives are bytes of its own), a **program**
-(python, the smokes, surf) on the whole hash of every port it links, the
-libc first. A static library contains none of the libc: WebKit's archive
-refers to `malloc` and `write` by name, and the libc's code is copied in
-only when a program is linked. So a change to the libc's C that leaves
-its headers and its symbols the same (a fix in `toolchain/libmyos`, a
-sysdep) rebuilds mlibc and libgloss and relinks the programs, minutes,
-and no library over them: before, it rebuilt every port over the libc,
-WebKitGTK's three jobs of hours among them, for an archive that came out
-the same (#773). A header change still rebuilds everything over it, as a
-header can carry a struct's layout or inline code; a function the libc
-gains changes its symbols, so a dependent whose configure probes for it
-by linking is rebuilt too.
+A **library port** (`PORT_LIBRARY=1`) normally takes the compile
+flavour of its non-SDK dependencies (`myos_dep_hash <dep> compile`).
+For a dependency built for both C libraries use its matching flavour.
+Programs take the outputs they link. SDK dependencies follow the
+generation rules above. In particular a static archive with unresolved
+references to libc can be reused when a program needs a new libc fix.
 
 For that a library port ships no program: one it built would carry the
 libc of its own build under a key that leaves the libc's bytes out. Its

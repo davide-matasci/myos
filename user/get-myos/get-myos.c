@@ -229,16 +229,20 @@ static void system_release(char *release, size_t rcap, char *abi, size_t acap) {
     fclose(f);
 }
 
-/* The index's packages were built against a syscall ABI this kernel has:
- * the numbers only grow, so a greater one means calls the kernel lacks. */
+/* See src/release.rs: same generation and enough syscall numbers.
+ * Old headerless mirrors predate the first generation break. */
 static int check_abi(void) {
     char rel[32], abi[16], srel[32], sabi[16];
     index_release(rel, sizeof rel, abi, sizeof abi);
     system_release(srel, sizeof srel, sabi, sizeof sabi);
-    if (abi[0] == '\0' || sabi[0] == '\0') {
-        return 0; /* an older index or image: nothing to compare */
+    if (abi[strspn(abi, "0123456789")] || sabi[strspn(sabi, "0123456789")]) {
+        return die("invalid syscall ABI", NULL);
     }
-    if (atoi(abi) > atoi(sabi)) {
+    unsigned long need = strtoul(abi, NULL, 10), have = strtoul(sabi, NULL, 10);
+    if (need > 0x7fffffff || have > 0x7fffffff || (need >> 16) != (have >> 16)) {
+        return die("incompatible syscall ABI generation: ", abi);
+    }
+    if (abi[0] && sabi[0] && need > have) {
         say("the mirror's packages need a newer myos: syscall ABI ", abi, NULL);
         return die("this system has ABI ", sabi);
     }

@@ -638,6 +638,11 @@ cmd_push() (
     echo "registry skip push ${port}: already present ${hash} (pushed meanwhile)"
     return 0
   fi
+  # A package tag may span several toolchain releases. Keep the actual
+  # builder revision on the artifact, outside the compatibility key.
+  if [ -n "${GITHUB_SHA:-}" ]; then
+    set -- "$@" --annotation "org.opencontainers.image.revision=$GITHUB_SHA"
+  fi
   # oras push rejects absolute file paths; push from $tmp with a relative name.
   set +e
   (

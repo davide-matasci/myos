@@ -35,6 +35,10 @@ cd "$ROOT"
 chmod +x scripts/*.sh ports/*/*.sh toolchain/*/*.sh 2>/dev/null || true
 
 stage="${1:-first}"
+# Verify the compatibility rules once, before scheduling expensive builds.
+if [ "$stage" = first ]; then
+  ./scripts/check-package-abi.sh
+fi
 matrix="$(./scripts/ports.sh --matrix)"
 ports="$(printf '%s\n' "$matrix" | python3 -c 'import json, sys
 for e in json.load(sys.stdin): print(e["port"])')"

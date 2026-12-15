@@ -175,7 +175,7 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
 
 - `ci.yml` calls `ci-ports.yml` (cross-builds each port, cached as OCI
   artifacts on GHCR keyed by a hash of its inputs: its own sources and the
-  outputs of the ports it builds against, so a change to a dependency that
+  SDK compatibility generations or dependency outputs, so a change that
   leaves its outputs the same rebuilds nothing above it,
   `scripts/ci-registry.sh`, `docs/ports.md` "Cache keys";
   its plan job, `scripts/ci-ports-plan.sh`, starts a toolchain or port job
@@ -263,13 +263,13 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   parameters (`set --`), or a string split on purpose when no element can
   hold a space. A sourced file cannot find itself: its sourcer sets `ROOT`
   to the checkout first.
-- **No ABI workarounds**: the kernel, the modules, libc and every port and
-  package are rebuilt from this tree together, so an ABI (the native
-  syscalls, the module `KernelApi` and its `#[repr(C)]` types in
-  `modules/abi`, libgloss and the shared `toolchain/libmyos`) is changed the right way: widen the field,
-  change the struct or the call. Never add a compatibility shim to keep
-  old binaries working (an appended `_hi` field, a second call beside the
-  old one). Bump `ABI_VERSION` (`modules/abi`) when the module ABI changes.
+- **No ABI workarounds**: change the field, struct or call directly.
+  Bump `ABI_VERSION` in `modules/abi` for a module ABI change. Cached
+  packages survive compatible upgrades. For a native syscall break bump
+  `kernel` in `toolchain/package-abi.env`. For an SDK break bump its
+  library generation there. Bump the corresponding `*_static` entries for
+  fixes that must reach existing static binaries (docs/ports.md, "Cache
+  keys").
 - **Optional stays optional**: features off by default (like `linux_compat`)
   must not change a default build; gate their code with `cfg(feature)`.
 - **No vendored upstream sources**: ports pin a version/revision (and

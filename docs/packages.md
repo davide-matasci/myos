@@ -81,14 +81,25 @@ commit date in UTC), its commit and its syscall **ABI**
   the mirror's packages, each with its version, dependencies, state
   (`installed`, `upgrade` or `-`) and installed versions, the current one
   marked `*`: `lua 59d0a0afbd96 - installed 59d0a0afbd96*,000000000000`.
-- Packages are rebuilt with every release. An ABI change is made
-  outright, not worked around (`AGENTS.md`). So `get-myos` refuses an
-  index whose ABI is above the system's, because its programs could call
-  syscalls this kernel lacks.
+- Releases can reuse binaries built with earlier compatible toolchains.
+  See [package cache keys](ports.md#cache-keys). The index still uses
+  the publishing image's syscall ceiling as a conservative requirement
+  for the whole set. In `abi`, the upper bits are the `kernel` generation
+  in `toolchain/package-abi.env` and the low 16 bits are one plus the
+  highest syscall number. Adding a syscall raises the ceiling without
+  invalidating binaries. An incompatible change needs a new generation,
+  even at the same count. `get-myos` rejects other generations in either
+  direction and higher ceilings within its own generation. Headerless
+  indexes belong to generation zero.
 
 ### Versions
 
-The version is the index's: the build's input hash. `ROOT/<name>` is a
+The version in the index is the first 12 hex digits of the package
+tarball's SHA-256. It includes the manifest with exact dependency
+versions, and SDK files such as the headers and libraries bundled with
+LLVM. Reusing a compiler binary still lets the package ship a new SDK.
+Moving from stamp-based versions causes a one-time version change for
+previously stamp-versioned apps. `ROOT/<name>` is a
 relative symlink to the current one (`ROOT/vim -> vim-f6df4b2886d8`), so
 an apps root needs a filesystem with symlinks: the tmpfs or ext2, not FAT.
 
@@ -189,7 +200,7 @@ included, so the mechanism is tested while a port is in the image.
 | File | Content |
 |------|---------|
 | `<arch>-<name>.tar.gz` | reproducible ustar: the port's files at their image paths and the manifest `app`. A multicall program's aliases are relative symlinks, since the tmpfs has no hard links |
-| `<arch>-index.txt` | a header, `# myos release=<YYYYMMDDHHMM> commit=<short hash> abi=<syscall count>`, then `name version size sha256 file deps` per package; `deps` is comma separated (`x11-libs@88095b575f5d`) or `-` |
+| `<arch>-index.txt` | a header, `# myos release=<YYYYMMDDHHMM> commit=<short hash> abi=<encoded syscall ABI>`, then `name version size sha256 file deps` per package; `deps` is comma separated (`x11-libs@88095b575f5d`) or `-` |
 | `<arch>-boot.txt` | the release's boot files, for `get-myos --upgrade` and `--install` (`docs/install.md`) |
 | `<arch>-kernel`, `<arch>-initramfs` | the kernel and the initramfs of a default build (no Linux layer) |
 | `<arch>-packages.txt` | the names of the ports the image does not carry: what there is to install |

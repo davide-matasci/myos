@@ -15,9 +15,36 @@ release_file() {
 }
 t -t smoke release release_file
 
+# A cached index from another generation must be refused, even if its
+# syscall count is lower. An older count in this generation is fine:
+# get-myos should reach package lookup in the empty index.
+get_myos_abi() {
+	r=/tmp/abi-apps
+	mkdir -p "$r/.get-myos" || return 1
+	abi=$(sed 's/.*abi=//' /lib/myos-release)
+	for need in $((abi - 1)) $((abi + 1)) $((abi ^ 65536)); do
+		echo "# myos release=1 commit=abc abi=$need" > "$r/.get-myos/index"
+		if get-myos -r "$r" absent > /tmp/abi.out 2>&1; then return 1; fi
+		case $need in
+			$((abi - 1))) why='not in the index' ;;
+			$((abi + 1))) why='newer myos' ;;
+			*) why='incompatible syscall ABI generation' ;;
+		esac
+		grep -q "$why" /tmp/abi.out || { cat /tmp/abi.out; return 1; }
+	done
+	rm -rf "$r" /tmp/abi.out
+}
+t -t smoke get_myos_abi get_myos_abi
+
 get_myos_list() {
 	get-myos -m $MIRROR -l > /tmp/get-myos-list || return 1
 	cat /tmp/get-myos-list
+	# Every package version includes the pinned dependencies in its tar.
+	while read -r name version size sha rest; do
+		[ "$name" = '#' ] && continue
+		[ "${#version}" = 12 ] || return 1
+		case $sha in "$version"*) ;; *) return 1 ;; esac
+	done < "$MYOS_APPS/.get-myos/index"
 	abi=$(sed 's/.*abi=//' /lib/myos-release)
 	grep -q "^mirror: release [0-9]* abi $abi\$" /tmp/get-myos-list || return 1
 	grep -q "^system: release [0-9]* abi $abi\$" /tmp/get-myos-list || return 1

@@ -6,7 +6,8 @@
 #   bin/llvm            clang, lld and the binutils in one program (LLVM's
 #                       multicall driver: the tool is the name it runs as)
 #   lib/clang/22        clang's own headers (its resource directory)
-#   lib/mlibc           what a myos program is built against: include/
+#   lib/mlibc           self-host only; the package takes the current SDK
+#                       directly from the toolchain ports: include/
 #                       (mlibc's headers, libc++'s in c++/v1) and lib/
 #                       (crt0.o, libc.a and its companions, the compiler
 #                       builtins, libc++.a, libunwind.a), from the mlibc
@@ -165,16 +166,20 @@ EOT
     || { grep -n "error" "$build/ninja.log" | head -30 >&2 || true; tail -20 "$build/ninja.log" >&2; exit 1; }
 
   rm -rf "$out"
-  mkdir -p "$out/bin" "$out/lib/clang" "$out/lib/mlibc/lib"
+  mkdir -p "$out/bin" "$out/lib/clang"
   cp "$build/bin/llvm" "$out/bin/llvm"
   "${arch}-unknown-myos-strip" -s "$out/bin/llvm"
   cp -r "$work/lib/clang/22" "$out/lib/clang/22"
-  # The development tree: mlibc's and libc++'s, as their ports built them.
-  cp -r "$T/mlibc-$arch/include" "$out/lib/mlibc/include"
-  mkdir -p "$out/lib/mlibc/include/c++"
-  cp -r "$T/libcxx-$arch/include/c++/v1" "$out/lib/mlibc/include/c++/v1"
-  cp "$T/mlibc-$arch/lib/"*.o "$T/mlibc-$arch/lib/"*.a "$out/lib/mlibc/lib/"
-  cp "$T/libcxx-$arch/lib/libc++.a" "$T/libcxx-$arch/lib/libunwind.a" "$out/lib/mlibc/lib/"
+  # Only self-host uses a private copy. A cached compiler must never
+  # pin the headers and libraries shipped by the llvm app.
+  if myos_self_host; then
+    mkdir -p "$out/lib/mlibc/lib"
+    cp -r "$T/mlibc-$arch/include" "$out/lib/mlibc/include"
+    mkdir -p "$out/lib/mlibc/include/c++"
+    cp -r "$T/libcxx-$arch/include/c++/v1" "$out/lib/mlibc/include/c++/v1"
+    cp "$T/mlibc-$arch/lib/"*.o "$T/mlibc-$arch/lib/"*.a "$out/lib/mlibc/lib/"
+    cp "$T/libcxx-$arch/lib/libc++.a" "$T/libcxx-$arch/lib/libunwind.a" "$out/lib/mlibc/lib/"
+  fi
   # LLVM's libraries and headers, and the tables its own llvm-config (a
   # myos program in a cross build) is compiled from, for files/llvm-config.
   mkdir -p "$out/dev/lib" "$out/dev/bin" "$out/dev/share/llvm-config"

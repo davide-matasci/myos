@@ -17,17 +17,15 @@ MYOS_NEWLIB_TAG="${NEWLIB_TAG:-newlib-4.4.0}"
 # undefined: a one-off `unknown-...` value, which no stamp or registry tag
 # ever matches, so the port is never current and the registry lacks it.
 # `keys=` names the scheme: every key changes with it (so every artifact
-# at a new key was pushed by the code that reads it). The CI image's
-# Dockerfile is in every key too: the ports are built by the image's
-# compiler, and a change to it (a newer clang) must rebuild them on the
-# pull request that makes it, not when their own sources next change
-# (issue #534: a compiler change surfaced a test's bug in an unrelated
-# pull request). The file's content, not the host's compiler, so a local
-# clone on another Ubuntu still pulls what CI built (`AGENTS.md`, "Fast
-# local setup").
+# at a new key was pushed by the code that reads it). Image builds track
+# the CI compiler. Packages pass their compatibility requirements instead.
 myos_hash() (
+  if [ "$#" = 0 ]; then
+    image="$(sha256sum "$MYOS_ROOT/Dockerfile")" || return 1
+    set -- "$image"
+  fi
   input="keys=outputs-2
-$(sha256sum "$MYOS_ROOT/Dockerfile")
+$1
 $(cat)"
   # In here-documents: the input can be longer than an argument may be
   # (printf is not a builtin of every shell).
@@ -46,6 +44,39 @@ EOF
     | sha256sum | awk '{print $1}'
 $input
 EOF
+)
+
+# A package is reusable across compiler and SDK releases. List the
+# runtimes it embeds; after "compile", list interfaces it only compiles
+# against. An archive like WebKit contains no libc. A program like surf
+# must also pick up requested static fixes. Keep the other inputs (port
+# sources, build flags and ordinary dependency hashes) in the pipeline.
+myos_package_hash() (
+  requirements="$(awk -F= -v deps="$*" '
+    /^#/ || /^$/ { next }
+    NF != 2 || $1 !~ /^[a-z_]+$/ || $2 !~ /^(0|[1-9][0-9]*)$/ || seen[$1]++ { bad = 1; next }
+    { value[$1] = $2 }
+    function need(key) {
+      if (!(key in value)) bad = 1
+      print key "=" value[key]
+    }
+    END {
+      print "package-abi=1"
+      if (deps != "") need("kernel")
+      n = split(deps, names, " ")
+      for (i = 1; i <= n; i++) {
+        if (names[i] == "compile") { compile = 1; continue }
+        need(names[i])
+        if (!compile) need(names[i] "_static")
+      }
+      if (bad) exit 1
+    }' "$MYOS_ROOT/toolchain/package-abi.env")" || {
+    echo "error: invalid package ABI for $*" >&2
+    # A caller may be testing freshness under 'if', with errexit off.
+    printf 'unknown-%s\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    return 1
+  }
+  myos_hash "$requirements"
 )
 
 # A build on myos itself (myos_self_host, toolchain/std/lib.sh): a port is
@@ -160,9 +191,8 @@ myos_piece_is_current() (
 # mlibc one is what lies under `target/<name>-mlibc-<arch>/` (its PORT_OUTPUTS
 # name the directories so), the newlib one the rest (the newlib libraries,
 # the smoke binaries, a `lib<x>-<triple>.a`). An mlibc port keys itself on
-# the mlibc flavour alone (`myos_dep_hash <dep> mlibc`): a libgloss change
-# rebuilds the dual ports, whose newlib flavour changes, and nothing in the
-# mlibc world (CI #2371 rebuilt WebKitGTK for the resolver fix of #680).
+# the mlibc flavour alone (`myos_dep_hash <dep> mlibc`); a newlib
+# package similarly uses the newlib flavour.
 # Every piece has a **compile flavour** too, its interface: what a port over
 # it compiles against. It takes a static library or an object by the names
 # and kinds of the symbols it defines (scripts/outputs-hash.py), not its bytes,
@@ -173,10 +203,8 @@ myos_piece_is_current() (
 # rest (the headers, the pkg-config files, the data) by content. A library
 # port (PORT_LIBRARY=1: it ships no program) keys itself on its
 # dependencies' compile flavours (`myos_dep_hash <dep> compile`), a program
-# on their whole hashes (what it links): a change to the libc's C that
-# leaves its headers and its symbols the same rebuilds the libc and
-# relinks the programs, and no library over it (CI rebuilt WebKitGTK and
-# the GTK stack for a libmyos fix, #773; docs/ports.md "Cache keys").
+# on their whole hashes (what it links). For SDK dependencies, packages
+# use myos_package_hash instead (docs/ports.md "Cache keys").
 # Args: FLAVOUR, and for `compile` the piece's NAME and ARCH.
 myos_outputs_flavour_filter() {
   case "${1:-}" in
@@ -443,7 +471,7 @@ MYOS_SBASE_MANIFEST="$MYOS_ROOT/target/sbase-manifest-x86_64.txt"
 MYOS_COREUTILS_MANIFEST="$MYOS_ROOT/target/coreutils-manifest-x86_64.txt"
 MYOS_SBASE_MIN_BUILT=90
 
-# Rust std is statically linked into uutils/ripgrep; include sysroot stamp.
+# Rust sysroot helpers and the self-host flag.
 # shellcheck source=toolchain/std/lib.sh
 . "$MYOS_ROOT/toolchain/std/lib.sh"
 
@@ -638,9 +666,8 @@ myos_get_alpine_version_hash() (
     {
       sha256sum "$MYOS_ROOT/packages/get-alpine/get-alpine.c" "$MYOS_ROOT/packages/get-alpine/build.sh" \
         "$MYOS_ROOT/user/get-myos/pkgtools.c" "$MYOS_ROOT/user/get-myos/pkgtools.h"
-      myos_dep_hash newlib
-      myos_dep_hash zlib
-    } | myos_hash
+      myos_dep_hash zlib newlib
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -918,9 +945,6 @@ myos_ubase_is_current() (
 myos_coreutils_version_hash() (
   h="$(
     {
-      # uutils links libstd from the myos sysroot: abi.rs etc. must bust this stamp
-      # (d72287e a2=0 fix was skipped in CI: "uutils coreutils up to date").
-      myos_sysroot_version_hash
       sha256sum "$MYOS_ROOT/packages/coreutils/build-uutils.sh"
       sha256sum "$MYOS_ROOT/packages/coreutils/build.sh"
       sha256sum "$MYOS_ROOT/packages/coreutils/prepare.sh"
@@ -931,7 +955,7 @@ myos_coreutils_version_hash() (
         | sort -z | xargs -0 sha256sum
       sha256sum "$MYOS_ROOT/packages/coreutils/bins.txt"
       sha256sum "$MYOS_ROOT/packages/coreutils/cargo-config.toml"
-    } | myos_hash
+    } | myos_package_hash rust
   )"
   printf '%s' "$h"
 )
@@ -1105,7 +1129,6 @@ myos_curl_is_current() {
 myos_tcc_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
       sha256sum "$(myos_port_dir tcc)/build.sh"
       sha256sum "$(myos_port_dir tcc)/prepare.sh"
       sha256sum "$(myos_port_dir tcc)/fetch.sh"
@@ -1113,7 +1136,7 @@ myos_tcc_version_hash() (
       find "$(myos_port_dir tcc)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       sha256sum "$MYOS_ROOT/ports/sbase/trunctfdf2.c" 2>/dev/null
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1134,15 +1157,14 @@ myos_tcc_is_current() (
 myos_vim_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash ncurses
+      myos_dep_hash ncurses newlib
       sha256sum "$(myos_port_dir vim)/build.sh"
       sha256sum "$(myos_port_dir vim)/prepare.sh"
       sha256sum "$(myos_port_dir vim)/fetch.sh"
       sha256sum "$(myos_port_dir vim)/versions.env"
       find "$(myos_port_dir vim)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1161,15 +1183,13 @@ myos_vim_is_current() (
 myos_ncurses_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash mlibc
       sha256sum "$(myos_port_dir ncurses)/build.sh"
       sha256sum "$(myos_port_dir ncurses)/prepare.sh"
       sha256sum "$(myos_port_dir ncurses)/fetch.sh"
       sha256sum "$(myos_port_dir ncurses)/versions.env"
       find "$(myos_port_dir ncurses)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile newlib mlibc
   )"
   printf '%s' "$h"
 )
@@ -1190,10 +1210,10 @@ myos_ncurses_is_current() (
 myos_clear_version_hash() (
   h="$(
     {
-      myos_dep_hash ncurses
+      myos_dep_hash ncurses newlib
       find "$(myos_port_dir clear)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1484,11 +1504,9 @@ myos_mlibc_meson_build() (
 myos_x11_libs_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash mlibc
       find "$(myos_port_dir x11-libs)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib compile mlibc
   )"
   printf '%s' "$h"
 )
@@ -1507,12 +1525,11 @@ myos_x11_libs_is_current() (
 myos_tinyx_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash x11-libs
-      myos_dep_hash zlib
+      myos_dep_hash x11-libs newlib
+      myos_dep_hash zlib newlib
       find "$(myos_port_dir tinyx)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1531,11 +1548,10 @@ myos_tinyx_is_current() (
 myos_x11_xft_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
       myos_dep_hash x11-libs
       find "$(myos_port_dir x11-xft)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib compile mlibc
   )"
   printf '%s' "$h"
 )
@@ -1555,7 +1571,7 @@ myos_x11_xft_is_current() (
 myos_x11_fonts_version_hash() (
   h="$(
     find "$(myos_port_dir x11-fonts)" -type f -print0 2>/dev/null \
-      | sort -z | xargs -0 sha256sum | myos_hash
+      | sort -z | xargs -0 sha256sum | myos_package_hash
   )"
   printf '%s' "$h"
 )
@@ -1587,11 +1603,10 @@ myos_myos_src_is_current() {
 myos_dwm_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash x11-xft
+      myos_dep_hash x11-xft newlib
       find "$(myos_port_dir dwm)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1609,11 +1624,10 @@ myos_dwm_is_current() (
 myos_st_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash x11-xft
+      myos_dep_hash x11-xft newlib
       find "$(myos_port_dir st)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1631,16 +1645,11 @@ myos_st_is_current() (
 myos_bottom_version_hash() (
   h="$(
     {
-      # Rust: the std sysroot, and the myos libc/errno/rustix crates the
-      # Rust ports share (packages/coreutils/prepare.sh); C: newlib (btm_smoke,
-      # and libgloss behind the libc crate).
-      myos_sysroot_version_hash
-      myos_dep_hash newlib
       find "$(myos_port_dir bottom)" "$MYOS_ROOT/ports/crates/libc" \
         "$MYOS_ROOT/packages/coreutils/crates" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       sha256sum "$MYOS_ROOT/packages/coreutils/prepare.sh" "$MYOS_ROOT/packages/coreutils/versions.env"
-    } | myos_hash
+    } | myos_package_hash newlib rust
   )"
   printf '%s' "$h"
 )
@@ -1658,11 +1667,10 @@ myos_bottom_is_current() (
 myos_dmenu_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash x11-xft
+      myos_dep_hash x11-xft newlib
       find "$(myos_port_dir dmenu)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1682,11 +1690,10 @@ myos_dmenu_is_current() (
 myos_x11_apps_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash x11-xft
+      myos_dep_hash x11-xft newlib
       find "$(myos_port_dir x11-apps)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1703,10 +1710,10 @@ myos_x11_apps_is_current() (
 myos_x11_dev_version_hash() (
   h="$(
     {
-      myos_dep_hash x11-libs
+      myos_dep_hash x11-libs newlib
       find "$(myos_port_dir x11-dev)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile newlib
   )"
   printf '%s' "$h"
 )
@@ -1728,7 +1735,7 @@ myos_llvm_dev_version_hash() (
       myos_dep_hash llvm
       find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -1745,14 +1752,12 @@ myos_llvm_dev_is_current() (
 myos_zlib_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash mlibc
       sha256sum "$MYOS_ROOT/ports/zlib/build.sh"
       sha256sum "$MYOS_ROOT/ports/zlib/fetch.sh"
       sha256sum "$MYOS_ROOT/ports/zlib/versions.env"
       find "$MYOS_ROOT/ports/zlib" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile newlib mlibc
   )"
   printf '%s' "$h"
 )
@@ -1774,11 +1779,9 @@ myos_zlib_is_current() (
 myos_libressl_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash mlibc
       find "$MYOS_ROOT/ports/libressl" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile newlib mlibc
   )"
   printf '%s' "$h"
 )
@@ -1810,11 +1813,9 @@ myos_libressl_is_current() (
 myos_pcre2_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash mlibc
       find "$(myos_port_dir pcre2)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile newlib mlibc
   )"
   printf '%s' "$h"
 )
@@ -1835,13 +1836,12 @@ myos_pcre2_is_current() (
 myos_nginx_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash zlib
-      myos_dep_hash pcre2
-      myos_dep_hash libressl
+      myos_dep_hash zlib newlib
+      myos_dep_hash pcre2 newlib
+      myos_dep_hash libressl newlib
       find "$(myos_port_dir nginx)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1859,15 +1859,14 @@ myos_nginx_is_current() (
 myos_git_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash zlib
+      myos_dep_hash zlib newlib
       sha256sum "$(myos_port_dir git)/build.sh"
       sha256sum "$(myos_port_dir git)/prepare.sh"
       sha256sum "$(myos_port_dir git)/fetch.sh"
       sha256sum "$(myos_port_dir git)/versions.env"
       find "$(myos_port_dir git)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1888,8 +1887,7 @@ myos_git_is_current() {
 myos_lynx_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash ncurses
+      myos_dep_hash ncurses newlib
       # versions.env content hashed below
       # shellcheck source=ports/lynx/versions.env
       # LYNX_VERSION may be unset when called from registry; hash the env file.
@@ -1899,10 +1897,10 @@ myos_lynx_version_hash() (
       sha256sum "$(myos_port_dir lynx)/fetch.sh"
       # LibreSSL is a lynx build dependency: its inputs, not its build
       # stamp, which a job that only pulls the artifacts lacks.
-      myos_dep_hash libressl
+      myos_dep_hash libressl newlib
       find "$(myos_port_dir lynx)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1919,13 +1917,12 @@ myos_lynx_is_current() (
 myos_lua_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
       sha256sum "$(myos_port_dir lua)/versions.env"
       sha256sum "$(myos_port_dir lua)/build.sh"
       sha256sum "$(myos_port_dir lua)/fetch.sh"
       find "$(myos_port_dir lua)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1943,10 +1940,9 @@ myos_lua_is_current() (
 myos_awk_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
       find "$(myos_port_dir awk)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -1964,10 +1960,9 @@ myos_awk_is_current() (
 myos_samurai_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
       find "$(myos_port_dir samurai)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash mlibc
   )"
   printf '%s' "$h"
 )
@@ -1985,10 +1980,9 @@ myos_samurai_is_current() (
 myos_patch_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
       find "$(myos_port_dir patch)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash mlibc
   )"
   printf '%s' "$h"
 )
@@ -2007,13 +2001,11 @@ myos_patch_is_current() (
 myos_cmake_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       find "$(myos_port_dir cmake)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2031,7 +2023,7 @@ myos_cmake_is_current() (
 myos_meson_version_hash() (
   h="$(
     find "$(myos_port_dir meson)" -type f -print0 2>/dev/null \
-      | sort -z | xargs -0 sha256sum | myos_hash
+      | sort -z | xargs -0 sha256sum | myos_package_hash
   )"
   printf '%s' "$h"
 )
@@ -2048,10 +2040,9 @@ myos_meson_is_current() {
 myos_sqlite_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
       find "$(myos_port_dir sqlite)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile mlibc
   )"
   printf '%s' "$h"
 )
@@ -2070,11 +2061,10 @@ myos_sqlite_is_current() (
 myos_libedit_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
       myos_dep_hash ncurses mlibc
       find "$(myos_port_dir libedit)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile mlibc
   )"
   printf '%s' "$h"
 )
@@ -2095,14 +2085,13 @@ myos_libedit_is_current() (
 myos_glib_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
       myos_dep_hash zlib mlibc
       myos_dep_hash pcre2 mlibc
       find "$(myos_port_dir glib)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       # The flags and the cc the build takes.
       myos_fn_source myos_mlibc_cflags myos_mlibc_hosted_cflags myos_write_cross_cc _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash compile mlibc
   )"
   printf '%s' "$h"
 )
@@ -2126,13 +2115,12 @@ myos_glib_is_current() (
 myos_image_libs_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
       myos_dep_hash zlib mlibc
       myos_dep_hash x11-libs mlibc
       find "$(myos_port_dir image-libs)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_write_cross_cc _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash compile mlibc
   )"
   printf '%s' "$h"
 )
@@ -2153,8 +2141,6 @@ myos_image_libs_is_current() (
 myos_cairo_pango_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
       myos_dep_hash glib compile
       myos_dep_hash image-libs compile
       myos_dep_hash x11-xft mlibc
@@ -2162,7 +2148,7 @@ myos_cairo_pango_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross myos_mlibc_meson_build
-    } | myos_hash
+    } | myos_package_hash compile mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2183,15 +2169,13 @@ myos_cairo_pango_is_current() (
 myos_gtk3_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
       myos_dep_hash glib compile
       myos_dep_hash image-libs compile
       myos_dep_hash cairo-pango compile
       myos_dep_hash x11-xft mlibc
       find "$(myos_port_dir gtk3)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash compile mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2212,8 +2196,6 @@ myos_gtk3_is_current() (
 myos_libsoup_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
       myos_dep_hash glib compile
       myos_dep_hash libressl mlibc
       myos_dep_hash sqlite compile
@@ -2221,7 +2203,7 @@ myos_libsoup_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross myos_mlibc_meson_build
-    } | myos_hash
+    } | myos_package_hash compile mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2246,8 +2228,6 @@ myos_libsoup_is_current() (
 myos_webkitgtk_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
       myos_dep_hash glib compile
       myos_dep_hash image-libs compile
       myos_dep_hash cairo-pango compile
@@ -2259,7 +2239,7 @@ myos_webkitgtk_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross myos_mlibc_meson_build
-    } | myos_hash
+    } | myos_package_hash compile mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2277,14 +2257,11 @@ myos_webkitgtk_is_current() (
 
 # LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
 # patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
-# the tree), and the whole of mlibc and libc++, which the program links
-# and whose development files the package ships; the cross compilers its
-# build writes.
+# the tree), the cross compilers its build writes and the runtime ABIs.
+# The package takes the development files directly from the SDK.
 myos_llvm_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
       # Not its tests nor its notes: neither is in what is built, and
       # a rebuild is hours.
@@ -2292,7 +2269,7 @@ myos_llvm_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2315,14 +2292,11 @@ myos_llvm_is_current() (
 # The Rust compiler and cargo for myos (packages/rustc): the pinned
 # nightly (its source is that nightly's tarball), the port's pin, patches
 # and scripts, the std's sources (its wiring is applied to the compiler's
-# library/ and its libc patch to the vendored crate), and the whole of
-# what the programs link: mlibc, libc++, LibreSSL and the llvm port's
-# LLVM libraries; the cross compilers its build writes.
+# library/ and its libc patch to the vendored crate), LibreSSL and LLVM,
+# the cross compilers its build writes and the runtime ABIs.
 myos_rustc_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       myos_dep_hash libressl mlibc
       myos_dep_hash llvm
       myos_sysroot_version_hash
@@ -2333,7 +2307,7 @@ myos_rustc_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2356,14 +2330,11 @@ myos_rustc_is_current() (
 )
 
 # WebKitGTK's program (packages/webkitgtk-smoke), against mlibc: its
-# sources, and the whole of what it links: mlibc and libc++, the WebKit
-# archive (keyed on everything under it) and what WebKit leaves to its
+# sources, the runtime ABIs, the WebKit archive (keyed on everything under it) and what WebKit leaves to its
 # programs: libsoup whole (GIO's TLS backend) and LibreSSL.
 myos_webkitgtk_smoke_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       myos_dep_hash webkitgtk
       myos_dep_hash libsoup
       myos_dep_hash libressl mlibc
@@ -2371,7 +2342,7 @@ myos_webkitgtk_smoke_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2386,14 +2357,12 @@ myos_webkitgtk_smoke_is_current() (
 )
 
 # surf (packages/surf), against mlibc: its pin, patch and scripts, and the
-# whole of what it links: mlibc and libc++, the WebKit archive (keyed on
+# runtime ABIs, the WebKit archive (keyed on
 # everything under it) and what WebKit leaves to its programs: libsoup
 # whole (GIO's TLS backend) and LibreSSL.
 myos_surf_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       myos_dep_hash webkitgtk
       myos_dep_hash libsoup
       myos_dep_hash libressl mlibc
@@ -2401,7 +2370,7 @@ myos_surf_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2417,19 +2386,18 @@ myos_surf_is_current() (
 )
 
 # GLib's programs (packages/glib-tools), against mlibc: its sources, and
-# the whole of what they link: mlibc, GLib's prefix (gio's objects among
+# the mlibc ABI, GLib's prefix (gio's objects among
 # it), the mlibc builds of zlib and PCRE2; the cc.
 myos_glib_tools_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
       myos_dep_hash glib
       myos_dep_hash zlib mlibc
       myos_dep_hash pcre2 mlibc
       find "$(myos_port_dir glib-tools)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_write_cross_cc _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash mlibc
   )"
   printf '%s' "$h"
 )
@@ -2445,19 +2413,18 @@ myos_glib_tools_is_current() (
 )
 
 # The image libraries' smoke (packages/image-libs-smoke), against mlibc:
-# its source, and the whole of what it links: mlibc, the image libraries,
+# its source, the mlibc ABI, the image libraries,
 # the mlibc builds of zlib and the X libraries; the cc.
 myos_image_libs_smoke_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
       myos_dep_hash image-libs
       myos_dep_hash zlib mlibc
       myos_dep_hash x11-libs mlibc
       find "$(myos_port_dir image-libs-smoke)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_write_cross_cc _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash mlibc
   )"
   printf '%s' "$h"
 )
@@ -2472,14 +2439,12 @@ myos_image_libs_smoke_is_current() (
 )
 
 # The text and drawing libraries' smoke (packages/cairo-pango-smoke),
-# against mlibc: its source, and the whole of what it links: mlibc and
-# libc++, cairo-pango's prefix, GLib, the image libraries, the X libraries
+# against mlibc: its source, the runtime ABIs, cairo-pango, GLib,
+# the image libraries, the X libraries
 # and font stack; the cross compilers.
 myos_cairo_pango_smoke_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       myos_dep_hash cairo-pango
       myos_dep_hash glib
       myos_dep_hash image-libs
@@ -2488,7 +2453,7 @@ myos_cairo_pango_smoke_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2503,13 +2468,11 @@ myos_cairo_pango_smoke_is_current() (
 )
 
 # GTK 3's smoke (packages/gtk3-smoke), against mlibc: its source, and the
-# whole of what it links: mlibc and libc++, GTK 3's prefix, the text,
+# runtime ABIs and GTK 3's prefix, the text,
 # image and X libraries, GLib; the cross compilers.
 myos_gtk3_smoke_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       myos_dep_hash gtk3
       myos_dep_hash cairo-pango
       myos_dep_hash glib
@@ -2519,7 +2482,7 @@ myos_gtk3_smoke_version_hash() (
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2534,13 +2497,11 @@ myos_gtk3_smoke_is_current() (
 )
 
 # The network libraries' smoke (packages/libsoup-smoke), against mlibc:
-# its source, and the whole of what it links: mlibc and libc++, libsoup's
+# its source, the runtime ABIs and libsoup's
 # prefix (GIO's TLS backend among it), GLib, LibreSSL, SQLite; the cc.
 myos_libsoup_smoke_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
       myos_dep_hash libsoup
       myos_dep_hash glib
       myos_dep_hash libressl mlibc
@@ -2548,7 +2509,7 @@ myos_libsoup_smoke_version_hash() (
       find "$(myos_port_dir libsoup-smoke)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_write_cross_cc _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
+    } | myos_package_hash mlibc libcxx
   )"
   printf '%s' "$h"
 )
@@ -2562,13 +2523,12 @@ myos_libsoup_smoke_is_current() (
   done
 )
 
-# CPython (packages/python), against mlibc: its sysroot's hash, zlib's pin
+# CPython (packages/python): the mlibc ABI, zlib's pin
 # (the module's zlib is built from that source), the libraries of its other
 # modules (LibreSSL, ncurses, SQLite, libedit) and the port's files.
 myos_python_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
       sha256sum "$(myos_port_dir zlib)/versions.env"
       myos_dep_hash libressl mlibc
       myos_dep_hash ncurses mlibc
@@ -2576,7 +2536,7 @@ myos_python_version_hash() (
       myos_dep_hash libedit
       find "$(myos_port_dir python)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash mlibc
   )"
   printf '%s' "$h"
 )
@@ -2596,11 +2556,10 @@ myos_python_is_current() {
 myos_openssl_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
-      myos_dep_hash libressl
+      myos_dep_hash libressl newlib
       find "$(myos_port_dir openssl)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -2619,7 +2578,7 @@ myos_openssl_is_current() (
 myos_acme_version_hash() (
   h="$(
     find "$(myos_port_dir acme)" -type f -print0 2>/dev/null \
-      | sort -z | xargs -0 sha256sum | myos_hash
+      | sort -z | xargs -0 sha256sum | myos_package_hash
   )"
   printf '%s' "$h"
 )
@@ -2639,7 +2598,7 @@ myos_rust_version_hash() (
       myos_sysroot_version_hash
       find "$(myos_port_dir rust)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
-    } | myos_hash
+    } | myos_package_hash
   )"
   printf '%s' "$h"
 )
@@ -2656,11 +2615,10 @@ myos_rust_is_current() (
 myos_make_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
       find "$(myos_port_dir make)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       sha256sum "$MYOS_ROOT/ports/sbase/trunctfdf2.c" 2>/dev/null
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
@@ -2677,7 +2635,6 @@ myos_make_is_current() (
 myos_os_test_version_hash() (
   h="$(
     {
-      myos_dep_hash newlib
       sha256sum "$(myos_port_dir os-test)/versions.env"
       sha256sum "$(myos_port_dir os-test)/build.sh"
       sha256sum "$(myos_port_dir os-test)/fetch.sh"
@@ -2685,7 +2642,7 @@ myos_os_test_version_hash() (
       find "$(myos_port_dir os-test)/overlay" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       sha256sum "$MYOS_ROOT/ports/sbase/trunctfdf2.c" 2>/dev/null
-    } | myos_hash
+    } | myos_package_hash newlib
   )"
   printf '%s' "$h"
 )
