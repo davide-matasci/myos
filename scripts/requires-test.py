@@ -688,6 +688,28 @@ class Links(Tree):
         self.assertEqual((status, "1 of 1 programs can be linked again" in told), (0, True), told)
         self.assertIn("\nl 1 strip -s target/own/bin/prog\n", self.body())
 
+    def test_a_link_the_compiler_runs_itself(self):
+        # clang runs the linker beside itself before one of PATH, and the
+        # watch before both (COMPILER_PATH): the link is made by the
+        # linker clang would have run, and for no other program.
+        self.compile("work/main.o", self.MAIN)
+        self.put("llvm/run.c", "#include <sys/wait.h>\n#include <unistd.h>\n"
+                 "int main(int c, char **v) { int s = 1; (void)c; if (fork() == 0) { execv(v[1], v + 1); _exit(127); }\n"
+                 "  wait(&s); return WIFEXITED(s) ? WEXITSTATUS(s) : 1; }\n")
+        beside = os.path.join(self.root, "llvm/bin")
+        os.makedirs(beside)
+        self.put("llvm/bin/ld.lld", "#!/bin/sh\necho \"$2\" >>\"$0.ran\"\nexec %s \"$@\"\n" % LLD)
+        os.chmod(os.path.join(beside, "ld.lld"), 0o755)
+        for name in "clang-0", "make":
+            subprocess.run(["cc", os.path.join(self.root, "llvm/run.c"), "-o", os.path.join(beside, name)], check=True)
+            os.makedirs(os.path.join(self.root, "target/own/bin"), exist_ok=True)
+            subprocess.run([os.path.join(beside, name), os.path.join(self.root, "target/.myos-build/bin/ld.lld"),
+                            "-o", "target/own/bin/by-" + name, "--entry=_start", "-z", "max-page-size=4096",
+                            "work/main.o", "-L", "target/dep/lib", "-ldep"], cwd=self.root, env=self.env, check=True)
+        self.assertEqual(self.get("llvm/bin/ld.lld.ran"), b"target/own/bin/by-clang-0\n")
+        status, told = self.record()
+        self.assertEqual((status, "2 of 2 programs can be linked again" in told), (0, True), told)
+
     def test_a_link_that_fails_now(self):
         self.built()
         self.archive("target/dep/lib/libdep.a", "int dep_other(void) { return 1; }\n")

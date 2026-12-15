@@ -30,8 +30,8 @@ port the registry lacks (`scripts/ci-ports-plan.sh`).
    model. The script's first test is `if myos_<name>_is_current ||
    myos_port_reuse <name>; then` ("Requirement records" below), before
    it changes directory or builds anything; it runs its linker by name
-   (`ld.lld`, or cargo's of a myos target), or through
-   `myos_watched_linker` when by a path.
+   (`ld.lld`, cargo's of a myos target, or clang's own with
+   `-fuse-ld=lld`), or through `myos_watched_linker` when by a path.
 2. Add `myos_<name>_version_hash` / `myos_<name>_is_current` to
    `scripts/myos-c-userspace-lib.sh` (copy an existing pair; dashes become
    underscores). The first hashes the port's inputs: its own files and,
@@ -405,8 +405,10 @@ child of itself with its compiles and links watched
   tools under `<name>-host/`: a tool that changed did not change what
   was built with it.
 - **Its links** (`r`, `a`, `x`, `l` lines): the linker a build finds
-  first in `PATH` is the watch's (`scripts/requires.py link`), which
-  runs the real one, asks it which files it read (lld's
+  first in `PATH` is the watch's (`scripts/requires.py link`), and so is
+  the one clang runs for a link of its own (`-fuse-ld=lld`: the watch is
+  first in `COMPILER_PATH`, where clang looks before it looks beside
+  itself). It runs the real one (for a clang, the one beside it), asks it which files it read (lld's
   `--dependency-file`) and keeps the arguments and those files. When the
   build ends, every program among the outputs is matched to the link
   that made it, and the link is run again: it is kept in the record only
@@ -457,12 +459,14 @@ they are (`H`). A compile that the environment does not reach
 is covered only where none of a port's compiles logged. A program no
 kept link
 reproduces (linked by a path the watch is not in, or changed after its
-link by something that is not a strip) is recorded as such (`o`), with a
+link by something that is not a strip, as mlibc's `libc.so` is when
+meson installs it without its build's run path) is recorded as such (`o`), with a
 digest of everything linkable of each dependency (`k`): any change to
 those compiles the port again. A build script that must run a linker by
 its path names it through `myos_watched_linker` (rustc's, for the Rust
 compiler it builds). The record says how many programs can be linked
-again, and names the ones that cannot, when it is written. A link run
+again, and names the ones that cannot, when it is written. A link is
+run again by the linker of its name in `PATH`. A link run
 again has to read the files the record says it read: one that now finds
 a library elsewhere (a new one earlier in its search path) is
 `recompile`. No record is written of a build over a port none of whose

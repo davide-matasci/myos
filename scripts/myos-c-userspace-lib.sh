@@ -774,6 +774,12 @@ myos_port_reuse() {
   (
     MYOS_PORT_BUILDING="$_pr_name" MYOS_LINK_LOG="$_pr_dir"
     CC_PRINT_HEADERS=1 CC_PRINT_HEADERS_FILE="$_pr_dir/headers"
+    # clang looks for its linker beside itself before it looks in PATH,
+    # and in COMPILER_PATH before both: a link it runs itself
+    # (-fuse-ld=lld) is seen too, and made by the linker beside it
+    # (requires.py, beside_caller).
+    COMPILER_PATH="$MYOS_ROOT/target/.myos-build/bin${COMPILER_PATH:+:$COMPILER_PATH}"
+    export COMPILER_PATH
     PATH="$MYOS_ROOT/target/.myos-build/bin:$PATH"
     export MYOS_PORT_BUILDING MYOS_LINK_LOG CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE PATH
     # cargo's linker of a myos target is rust-lld by name, which rustc

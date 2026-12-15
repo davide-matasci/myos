@@ -8,7 +8,8 @@
 # (`one`; `two`, built an arch at a time); a program over the three that
 # ships base's headers (`app`); a program whose link is not seen
 # (`opaque`) and one whose script says so (`bypath`); a program of the
-# build machine (`tool`); a library built in a tree it keeps, whose
+# build machine (`tool`); a program the compiler links itself (`driver`);
+# a library built in a tree it keeps, whose
 # script looks into what it made (`kept`); one whose script leaves no
 # stamp (`lazy`). Each case changes
 # something and says who is built again, linked again, repackaged or
@@ -131,6 +132,12 @@ myos_kept_version_hash() (
 )
 myos_kept_is_current() (
   stamped kept "$(myos_kept_version_hash)" && [ -f "$T/kept/lib/libkept.a" ]
+)
+myos_driver_version_hash() (
+  { sources driver; myos_dep_hash base; } | myos_hash
+)
+myos_driver_is_current() (
+  stamped driver "$(myos_driver_version_hash)" && [ -f "$T/driver/bin/driver" ]
 )
 myos_lazy_version_hash() (
   sources lazy | myos_hash
@@ -338,6 +345,18 @@ cat >"$ROOT/packages/kept/src/b.c" <<'EOF'
 #include <base/box.h>
 long kept_b(struct base_box *b) { return b->w; }
 EOF
+
+# Linked by clang itself, which finds its linker beside itself before it
+# looks in PATH.
+port driver '
+rm -rf "$work" "$T/driver"
+mkdir -p "$work" "$T/driver/bin"
+$CC -I"$T/base/include" -c "$src/driver.c" -o "$work/driver.o"
+clang -fuse-ld=lld -nostdlib -static -Wl,--entry=_start -o "$T/driver/bin/driver" "$work/driver.o" -L"$T/base/lib" -lbase
+myos_driver_version_hash >"$T/.myos-driver-version"
+echo driver >>"$ROOT/built"
+' 'PORT_DEPS="base"' 'PORT_OUTPUTS="driver"' 'PORT_READY="driver/bin/driver"'
+cp "$ROOT/packages/opaque/src/opaque.c" "$ROOT/packages/driver/src/driver.c"
 
 # Its build leaves no stamp: never current.
 port lazy '
@@ -701,6 +720,14 @@ rm "$T/.myos-kept-version"
 must_build kept
 expect "a stamp taken away is a build asked for" "" "==> kept: recompile: it has no stamp"
 (myos_kept_is_current) || fail "the port whose stamp was taken away was not built"
+
+# A link the compiler runs is a link like any other.
+must_build driver
+expect "a program the compiler links itself is linked through the watch" "driver" \
+  "==> driver: recorded what its build required: " "1 of 1 programs can be linked again"
+edit base/src/base.c 's/return a + b + 0;/return 0 + a + b;/'
+must_build base driver
+expect "and linked again" "base" "==> driver: relink: base changed"
 
 # A build that ends well and leaves its port not current (here: no
 # stamp) ends well, with no record.

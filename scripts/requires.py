@@ -833,6 +833,21 @@ def find_tool(name, skip=None):
     return None
 
 
+def beside_caller(name):
+    """The program NAME beside the clang that ran this one, if a clang
+    did: its driver runs the linker beside itself before one of PATH,
+    and the watch, which it finds before both, runs the one it would
+    have run. (Linux's /proc; elsewhere PATH's.)"""
+    try:
+        exe = os.readlink("/proc/%d/exe" % os.getppid())
+    except OSError:
+        return None
+    path = os.path.join(os.path.dirname(exe), name)
+    if os.path.basename(exe).startswith("clang") and os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    return None
+
+
 def shims():
     return os.path.realpath(os.path.join(ROOT, "target", ".myos-build", "bin"))
 
@@ -956,7 +971,8 @@ def link(argv):
     name, args = os.path.basename(argv[0]), argv[1:]
     # (MYOS_LINK_REAL: the linker a build script runs by its path,
     # myos_watched_linker.)
-    real = os.environ.pop("MYOS_LINK_REAL", None) or find_tool(name, os.path.realpath(os.path.dirname(argv[0])))
+    real = (os.environ.pop("MYOS_LINK_REAL", None) or beside_caller(name)
+            or find_tool(name, os.path.realpath(os.path.dirname(argv[0]))))
     if real is None:
         print("%s: no %s in PATH past this one" % (argv[0], name), file=sys.stderr)
         return 127
