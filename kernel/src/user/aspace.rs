@@ -43,6 +43,8 @@ pub fn copy_user_aspace(base: u64, span: usize, stack_off: u64, brk_cur: u64) ->
     // waits for every CPU, and a shell forks for each command: the whole
     // boot slowed down on riscv64 with one per fork). Off the lock: a peer
     // waiting for it with interrupts off could not answer the shootdown.
+    // Until a CPU answers, a thread there still stores to the shared
+    // frames through the translations it has (issue #888).
     if task::aspace_loaded_elsewhere(src) {
         flush_user_tlb();
     } else {
