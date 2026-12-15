@@ -88,14 +88,9 @@ fn hw_random_insns() -> (bool, bool) {
     })
 }
 
-/// The name of the CPU's random number generator (`/proc/rng`), if any.
-pub fn hw_random_name() -> Option<&'static str> {
-    match hw_random_insns() {
-        (true, _) => Some("rdseed"),
-        (false, true) => Some("rdrand"),
-        (false, false) => None,
-    }
-}
+/// The instructions [`hw_random`] takes its words from, as `/proc/rng`
+/// names them.
+pub const HW_RANDOM_NAMES: &[&str] = &["rdseed", "rdrand"];
 
 /// One RDSEED. The carry flag says whether the register holds a value.
 fn rdseed() -> Option<u64> {
@@ -116,20 +111,22 @@ fn rdrand() -> Option<u64> {
 }
 
 /// 64 bits from the CPU's random number generator, one input of the
-/// kernel's (`rng.rs`): RDSEED, else RDRAND (RDSEED runs dry under load),
+/// kernel's (`rng.rs`), and the instruction they came from (its index in
+/// [`HW_RANDOM_NAMES`]): RDSEED, else RDRAND (RDSEED runs dry under load),
 /// each tried ten times as Intel's guide asks. `None` without either, or
 /// when neither has a value. All ones and zero are what a broken one
 /// answers with the carry set (AMD's before a microcode fix, or after a
 /// resume): not taken.
-pub fn hw_random() -> Option<u64> {
+pub fn hw_random() -> Option<(u64, usize)> {
     let (has_rdseed, has_rdrand) = hw_random_insns();
-    for (has, read) in [(has_rdseed, rdseed as fn() -> Option<u64>), (has_rdrand, rdrand)] {
+    let insns = [(has_rdseed, rdseed as fn() -> Option<u64>), (has_rdrand, rdrand)];
+    for (source, (has, read)) in insns.into_iter().enumerate() {
         if !has {
             continue;
         }
         for _ in 0..10 {
             match read() {
-                Some(v) if v != 0 && v != u64::MAX => return Some(v),
+                Some(v) if v != 0 && v != u64::MAX => return Some((v, source)),
                 _ => core::hint::spin_loop(),
             }
         }

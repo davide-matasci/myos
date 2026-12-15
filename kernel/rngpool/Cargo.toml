@@ -1,0 +1,10 @@
+[package]
+name = "rngpool"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "The kernel random number generator's key, stir pool and fold schedule (no_std, host-testable)."
+
+[lib]
+test = true

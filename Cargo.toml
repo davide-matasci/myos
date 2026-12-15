@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "modules/abi", "modules/console/ps2-scancode", "modules/ext2/ext2fs", "modules/fat/fatvol", "modules/sdmmc/sdio", "user/wifi/bwfm", "user/wifi/iwx", "user/wifi/mtw", "user/wifi/wpa"]
+members = ["kernel", "kernel/rngpool", "modules/abi", "modules/console/ps2-scancode", "modules/ext2/ext2fs", "modules/fat/fatvol", "modules/sdmmc/sdio", "user/wifi/bwfm", "user/wifi/iwx", "user/wifi/mtw", "user/wifi/wpa"]
 default-members = ["."]
 # Crates fetched and patched into target/ (user/net/smoltcp) are their own.
 exclude = ["target"]
@@ -62,6 +62,11 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.twox-hash]
+opt-level = 2
+
+# The kernel's random number generator (kernel/rngpool): ChaCha20 for every
+# byte of /dev/urandom.
+[profile.dev.package.rngpool]
 opt-level = 2
 
 [profile.release]

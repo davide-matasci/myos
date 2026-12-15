@@ -84,18 +84,18 @@ fn has_rndr() -> bool {
     isar0 >> 60 != 0
 }
 
-/// The name of the CPU's random number generator (`/proc/rng`), if any.
-pub fn hw_random_name() -> Option<&'static str> {
-    has_rndr().then_some("rndr")
-}
+/// The registers [`hw_random`] takes its words from, as `/proc/rng` names
+/// them.
+pub const HW_RANDOM_NAMES: &[&str] = &["rndrrs", "rndr"];
 
 /// 64 bits from the CPU's random number generator, one input of the
-/// kernel's (`rng.rs`): RNDRRS, whose DRBG is reseeded from the entropy
+/// kernel's (`rng.rs`), and the register they came from (its index in
+/// [`HW_RANDOM_NAMES`]): RNDRRS, whose DRBG is reseeded from the entropy
 /// source for this read, else RNDR. `None` without FEAT_RNG, or when
 /// neither has a value after a few tries (a read that fails sets the Z
 /// flag and returns zero). The registers are named by their encoding: the
 /// assembler knows their names only with the feature enabled.
-pub fn hw_random() -> Option<u64> {
+pub fn hw_random() -> Option<(u64, usize)> {
     if !has_rndr() {
         return None;
     }
@@ -106,7 +106,7 @@ pub fn hw_random() -> Option<u64> {
             core::arch::asm!("mrs {v}, s3_3_c2_c4_1", "cset {ok}, ne", v = out(reg) v, ok = out(reg) ok, options(nomem, nostack));
         }
         if ok != 0 {
-            return Some(v);
+            return Some((v, 0));
         }
         let (v, ok): (u64, u64);
         // RNDR
@@ -114,7 +114,7 @@ pub fn hw_random() -> Option<u64> {
             core::arch::asm!("mrs {v}, s3_3_c2_c4_0", "cset {ok}, ne", v = out(reg) v, ok = out(reg) ok, options(nomem, nostack));
         }
         if ok != 0 {
-            return Some(v);
+            return Some((v, 1));
         }
     }
     None
