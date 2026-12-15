@@ -2632,9 +2632,14 @@ myos_make_is_current() (
   done
 )
 
+# os-test (packages/os-test) is the libc's own test: its prebuilt programs
+# link newlib and libgloss, and a run must be of the libc this tree
+# builds. So it keeps newlib's outputs and the CI compiler in its key, as
+# an image program does, where a package has its compatibility generations.
 myos_os_test_version_hash() (
   h="$(
     {
+      myos_dep_hash newlib
       sha256sum "$(myos_port_dir os-test)/versions.env"
       sha256sum "$(myos_port_dir os-test)/build.sh"
       sha256sum "$(myos_port_dir os-test)/fetch.sh"
@@ -2642,7 +2647,7 @@ myos_os_test_version_hash() (
       find "$(myos_port_dir os-test)/overlay" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       sha256sum "$MYOS_ROOT/ports/sbase/trunctfdf2.c" 2>/dev/null
-    } | myos_package_hash newlib
+    } | myos_hash
   )"
   printf '%s' "$h"
 )

@@ -1,20 +1,52 @@
 #!/bin/sh
 # Exercise the same stamp functions CI and local builds call. The only
 # stand-in is the registry: non-SDK dependencies have fixed output hashes.
+#
+#   scripts/check-package-abi.sh        the key rules (CI's ports plan)
+#   scripts/check-package-abi.sh sdk    the SDKs' interfaces (CI's build job)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 
+# `sdk`: the packages are no longer keyed on the SDKs' headers and symbols,
+# so nothing rebuilds them when those change. Each SDK's interface as the
+# tree builds it (newlib, mlibc and libc++ are built or pulled by now) is
+# compared with the one its generation was reviewed against
+# (toolchain/package-sdk.env): a change is a decision, not an oversight.
+if [ "${1:-}" = sdk ]; then
+  status=0
+  for sdk in newlib mlibc libcxx; do
+    want="$(sed -n "s/^$sdk=//p" "$ROOT/toolchain/package-sdk.env")"
+    have="$(myos_dep_hash "$sdk" compile)"
+    case "$have" in
+      "outputs-compile:$sdk:"*) have="${have##*:}" ;;
+      *)
+        echo "error: the interface of $sdk is not known: build it first ($have)" >&2
+        status=1
+        continue ;;
+    esac
+    if [ "$have" != "$want" ]; then
+      {
+        echo "error: the interface of $sdk changed (its headers, or the symbols its libraries define)."
+        echo "  The packages built against the old one are kept unless its generation changes:"
+        echo "  bump $sdk in toolchain/package-abi.env if they cannot be (docs/ports.md,"
+        echo "  \"Toolchain compatibility\"), then record the new interface in toolchain/package-sdk.env:"
+        echo "    $sdk=$have"
+      } >&2
+      status=1
+    fi
+  done
+  [ "$status" -ne 0 ] || echo "check-package-abi: the SDKs' interfaces are the recorded ones"
+  exit "$status"
+fi
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/toolchain/libcxx" "$tmp/packages" "$tmp/scripts"
-cp "$ROOT/toolchain/libcxx/versions.env" "$tmp/toolchain/libcxx/"
-cp "$ROOT/scripts/myos-c-userspace-lib.sh" "$tmp/scripts/"
-for port in dmenu webkitgtk surf llvm; do
-  cp -R "$ROOT/packages/$port" "$tmp/packages/"
+# The checkout without its build output: every file a key is made of.
+for entry in "$ROOT"/*; do
+  [ "${entry##*/}" = target ] || cp -R "$entry" "$tmp/"
 done
-cp "$ROOT/Dockerfile" "$tmp/"
 policy="$tmp/toolchain/package-abi.env"
 original="$ROOT/toolchain/package-abi.env"
 cp "$original" "$policy"
@@ -27,10 +59,39 @@ myos_dep_hash() {
 }
 
 stamp() (
-  fn="myos_${1}_version_hash"
+  fn="myos_$(printf '%s' "$1" | tr - _)_version_hash"
   key="$("$fn")"
   [ "${#key}" = 64 ] || { echo "$1: invalid key $key" >&2; exit 1; }
   echo "$key"
+)
+
+# Every package follows the rules, not those four alone: its key is defined
+# while the SDKs' outputs are not known (it reads none of them), a new CI
+# compiler leaves it and a kernel generation changes it. The exceptions are
+# named here: a package keyed as an image program (the source tree; the
+# libc's own tests, which are of the libc the tree builds), and one that
+# holds no binary of myos's, which no generation changes.
+image_keyed=" myos-src os-test "
+no_binary=" acme meson rust x11-fonts "
+packages="$(sh "$ROOT/scripts/ports.sh" --build-list package | cut -d ' ' -f 1)"
+mkdir "$tmp/keys"
+for port in $packages; do
+  case "$image_keyed" in *" $port "*) continue ;; esac
+  stamp "$port" >"$tmp/keys/$port"
+done
+# $1: `same` or `changed`, of the packages that hold binaries.
+check_all() (
+  for port in $packages; do
+    case "$image_keyed" in *" $port "*) continue ;; esac
+    want="$1"
+    case "$no_binary" in *" $port "*) want=same ;; esac
+    key="$(stamp "$port")"
+    if [ "$want" = same ]; then
+      [ "$key" = "$(cat "$tmp/keys/$port")" ] || { echo "$port: needless rebuild" >&2; exit 1; }
+    else
+      [ "$key" != "$(cat "$tmp/keys/$port")" ] || { echo "$port: stale key" >&2; exit 1; }
+    fi
+  done
 )
 
 for port in dmenu webkitgtk surf llvm; do
@@ -51,6 +112,7 @@ bump() {
 
 echo '# compiler update' >>"$tmp/Dockerfile"
 check
+check_all same
 bump newlib
 check dmenu
 bump mlibc
@@ -63,6 +125,7 @@ bump rust
 check
 bump kernel
 check dmenu webkitgtk surf llvm
+check_all changed
 cp "$original" "$policy"
 echo '# source change' >>"$tmp/packages/dmenu/build.sh"
 check dmenu

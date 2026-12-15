@@ -606,11 +606,20 @@ cmd_pull() (
     echo "registry miss ${port}: not current after extract ${hash}"
     # Name what the package lacks: the port is rebuilt (or completed) and
     # pushed in its place, and the log says why.
+    lacks=""
     while IFS= read -r f; do
-      { [ -z "$f" ] || [ -e "$ROOT/$f" ]; } || echo "registry pull ${port}: missing member ${f}"
+      { [ -z "$f" ] || [ -e "$ROOT/$f" ]; } || { lacks=1; echo "registry pull ${port}: missing member ${f}"; }
     done <<EOF
 $(port_members "$port" | awk 'NF && !seen[$0]++')
 EOF
+    # Nothing: no package of this port can be current then, and it would
+    # be built in every run without a word (c-smokes-mlibc was, for two
+    # programs its freshness check asked for and PORT_OUTPUTS did not name).
+    if [ -z "$lacks" ]; then
+      echo "registry pull ${port}: every member is there: its freshness check asks for more than its PORT_OUTPUTS name, or for another port's files"
+      [ -z "${GITHUB_ACTIONS:-}" ] \
+        || echo "::warning title=registry package never current::${port} is not current with every member of its package extracted: see its PORT_OUTPUTS and its myos_*_is_current"
+    fi
   fi
 )
 
@@ -642,11 +651,16 @@ cmd_push() (
     echo "registry push failed ${port}: login failed" >&2
     return 1
   fi
+  replace=""
   if oras manifest fetch "$ref" >/dev/null 2>&1; then
     if needs_force_replace "$port" "$hash"; then
+      # The push below moves the tag to this build's package. Not a delete
+      # first: the one there was left the tag on GHCR, without a word, and
+      # the tag then read as "pushed meanwhile" below, so that a package
+      # the pull had found unusable was never replaced and its port was
+      # built again in every run.
       echo "registry replace ${port}: remote present but pull marked replace ${hash}"
-      # Drop the poisoned tag so the subsequent push publishes a fresh package.
-      oras manifest delete "$ref" --force >/dev/null 2>&1 || true
+      replace=1
     else
       echo "registry skip push ${port}: already present ${hash}"
       return 0
@@ -671,8 +685,9 @@ cmd_push() (
   tar -C "$ROOT" --sparse -I 'zstd -T0' -cf "$tmp/${port}.tar.zst" -T "$list"
   # The jobs that found the same dependency missing build it in parallel,
   # and the pack takes long enough (a minute for a large port) for every
-  # one of them to have seen the tag empty above: ask again.
-  if oras manifest fetch "$ref" >/dev/null 2>&1; then
+  # one of them to have seen the tag empty above: ask again (but when
+  # the package there is the one this push replaces).
+  if [ -z "$replace" ] && oras manifest fetch "$ref" >/dev/null 2>&1; then
     rm -rf "$tmp"
     echo "registry skip push ${port}: already present ${hash} (pushed meanwhile)"
     return 0

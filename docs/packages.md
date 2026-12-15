@@ -94,8 +94,10 @@ commit date in UTC), its commit and its syscall **ABI**
 
 ### Versions
 
-The version in the index is the first 12 hex digits of the package
-tarball's SHA-256. It includes the manifest with exact dependency
+The version in the index is the first 12 hex digits of the SHA-256 of
+the package's tar, before it is compressed (the same files have the same
+version whatever gzip packed them; the index's `sha256` is the
+download's, the `.tar.gz`). It includes the manifest with exact dependency
 versions, and SDK files such as the headers and libraries bundled with
 LLVM. Reusing a compiler binary still lets the package ship a new SDK.
 Moving from stamp-based versions causes a one-time version change for
@@ -151,10 +153,17 @@ have them (`ROOT/vim/bin/custom/vim`, `ROOT/vim/lib/vim/vimrc`), and its
 ```
 run /bin/custom/st
 needs x11-xft@698a36aea37a x11-fonts@1399fe7cc6d8
+kernel 0
 ```
 
 `run` is the program `run-myos APP` starts (a library such as `x11-libs`
-has none); `needs` names the apps it uses, at their versions.
+has none); `needs` names the apps it uses, at their versions; `kernel` is
+the native ABI generation the app was packed for (`kernel` in
+`toolchain/package-abi.env`; an app without the line is of generation 0).
+`get-myos --upgrade` takes the system to a release of another generation
+without touching the apps, so `run-myos` refuses one whose generation is
+not the system's until `get-myos -u` has brought it along, and `get-myos`
+binds no global app while one of them is of another generation.
 
 Nothing of an app is on `PATH`. `run-myos` runs it in a **namespace** of
 its own (`sec ns`, `docs/security.md`): the whole system as the caller
@@ -195,7 +204,11 @@ everyone, so they need `write` on `kernel.mounts`, which is root's
 `cargo run -- packages` builds the packages into `target/packages/` for
 the three arches (`src/packages.rs`, sharing the initramfs packer's
 descriptor code). It packs every port with `PORT_FILES`, image ports
-included, so the mechanism is tested while a port is in the image.
+included, so the mechanism is tested while a port is in the image. It
+runs each package's build script first, which builds what is not current.
+A test boot that serves the packages (`cargo run -- test` with a `net`
+test) does not: it packs what is built for its arch, builds only a
+package that is missing, and names the ones that are not current.
 
 | File | Content |
 |------|---------|

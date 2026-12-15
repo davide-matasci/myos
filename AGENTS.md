@@ -269,7 +269,9 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   `kernel` in `toolchain/package-abi.env`. For an SDK break bump its
   library generation there. Bump the corresponding `*_static` entries for
   fixes that must reach existing static binaries (docs/ports.md, "Cache
-  keys").
+  keys"). CI stops when the headers or symbols of newlib, mlibc or libc++
+  change until the new interface is recorded in
+  `toolchain/package-sdk.env`: decide there whether it is a break.
 - **Optional stays optional**: features off by default (like `linux_compat`)
   must not change a default build; gate their code with `cfg(feature)`.
 - **No vendored upstream sources**: ports pin a version/revision (and

@@ -38,7 +38,10 @@
  *
  * --global NAME binds an app's files (and what it needs) where the image
  * would have them, for every process, until --unglobal NAME (root only:
- * binds need kernel.mounts); /etc/rc binds them again at boot.
+ * binds need kernel.mounts); /etc/rc binds them again at boot. None is
+ * bound while one is of another generation of the kernel's ABI than the
+ * system (its manifest's `kernel` line): after --upgrade across one, -u
+ * first.
  *
  * The mirror holds one index per architecture (<arch>-index.txt: a header
  * naming the build's release and syscall ABI, then name, version, size,
@@ -916,12 +919,12 @@ static void installed_set(app_set *s) {
     }
 }
 
-/* The apps `name` needs at `version` (its manifest's `needs` line) into
- * needs[cap]: space separated, each `dep@version`, or `dep` (its current
- * version) in a manifest from before exact versions. */
-static void needs_of(const char *name, const char *version, char *needs, size_t cap) {
+/* The `key` line of the manifest of `name` at `version` into value[cap]:
+ * "" when it has none. */
+static void manifest_of(const char *name, const char *version, const char *key, char *value, size_t cap) {
     char path[PATH_MAX_GV], line[512];
-    needs[0] = '\0';
+    size_t k = strlen(key);
+    value[0] = '\0';
     if (version_path(path, name, version, "/app", 0) != 0) {
         return;
     }
@@ -930,13 +933,20 @@ static void needs_of(const char *name, const char *version, char *needs, size_t 
         return;
     }
     while (fgets(line, sizeof line, f) != NULL) {
-        if (strncmp(line, "needs", 5) == 0 && (line[5] == ' ' || line[5] == '\t' || line[5] == '\n')) {
-            const char *p = line + 5 + strspn(line + 5, " \t");
-            copy_field(needs, cap, p, strcspn(p, "\n"));
+        if (strncmp(line, key, k) == 0 && (line[k] == ' ' || line[k] == '\t' || line[k] == '\n')) {
+            const char *p = line + k + strspn(line + k, " \t");
+            copy_field(value, cap, p, strcspn(p, "\n"));
             break;
         }
     }
     fclose(f);
+}
+
+/* The apps `name` needs at `version` (its manifest's `needs` line) into
+ * needs[cap]: space separated, each `dep@version`, or `dep` (its current
+ * version) in a manifest from before exact versions. */
+static void needs_of(const char *name, const char *version, char *needs, size_t cap) {
+    manifest_of(name, version, "needs", needs, cap);
 }
 
 /* One `dep[@version]` of a needs line into name[64] and version[64] ("" for
@@ -1476,6 +1486,20 @@ static int rebind_global(const char *adding) {
             if (have == NULL && set_add(&all, dep, dv) == NULL) {
                 return die("too many global apps", NULL);
             }
+        }
+    }
+    /* An app packed for another generation of the kernel's ABI (its
+     * manifest's `kernel` line, none: 0) would make the kernel's calls
+     * wrongly: what --upgrade across a generation leaves until -u. As
+     * run-myos, which does not run one. */
+    char srel[32], sabi[16];
+    system_release(srel, sizeof srel, sabi, sizeof sabi);
+    for (int i = 0; i < all.n; i++) {
+        char gen[16];
+        manifest_of(all.a[i].name, all.a[i].version, "kernel", gen, sizeof gen);
+        if (strtoul(gen, NULL, 10) != strtoul(sabi, NULL, 10) >> 16) {
+            say(all.a[i].name, " is of kernel ABI generation ", gen[0] ? gen : "0");
+            return die("nothing bound (get-myos -u)", NULL);
         }
     }
     want.n = 0;

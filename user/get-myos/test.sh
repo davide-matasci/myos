@@ -17,7 +17,8 @@ t -t smoke release release_file
 
 # A cached index from another generation must be refused, even if its
 # syscall count is lower. An older count in this generation is fine:
-# get-myos should reach package lookup in the empty index.
+# get-myos should reach package lookup in the empty index. And an app
+# of another generation is neither run nor bound for everyone.
 get_myos_abi() {
 	r=/tmp/abi-apps
 	mkdir -p "$r/.get-myos" || return 1
@@ -32,6 +33,15 @@ get_myos_abi() {
 		esac
 		grep -q "$why" /tmp/abi.out || { cat /tmp/abi.out; return 1; }
 	done
+	# An installed app says which generation it was packed for:
+	# run-myos does not run one of another (what an upgrade of the system
+	# across a generation leaves behind), nor does --global bind it.
+	mkdir -p "$r/gen-0" && ln -s gen-0 "$r/gen" || return 1
+	printf 'run /bin/sh\nneeds \nkernel %s\n' $(((abi >> 16) + 1)) > "$r/gen-0/app"
+	if run-myos -r "$r" gen -c true > /tmp/abi.out 2>&1; then return 1; fi
+	grep -q 'kernel ABI generation' /tmp/abi.out || { cat /tmp/abi.out; return 1; }
+	if get-myos -r "$r" --global gen > /tmp/abi.out 2>&1; then return 1; fi
+	grep -q 'kernel ABI generation' /tmp/abi.out || { cat /tmp/abi.out; return 1; }
 	rm -rf "$r" /tmp/abi.out
 }
 t -t smoke get_myos_abi get_myos_abi
@@ -39,11 +49,13 @@ t -t smoke get_myos_abi get_myos_abi
 get_myos_list() {
 	get-myos -m $MIRROR -l > /tmp/get-myos-list || return 1
 	cat /tmp/get-myos-list
-	# Every package version includes the pinned dependencies in its tar.
+	# Every package version is a hash of its tar, the pinned dependencies
+	# in it: 12 hex digits, and not the download's (the gzip's).
 	while read -r name version size sha rest; do
 		[ "$name" = '#' ] && continue
 		[ "${#version}" = 12 ] || return 1
-		case $sha in "$version"*) ;; *) return 1 ;; esac
+		case $version in *[!0-9a-f]*) return 1 ;; esac
+		case $sha in "$version"*) return 1 ;; esac
 	done < "$MYOS_APPS/.get-myos/index"
 	abi=$(sed 's/.*abi=//' /lib/myos-release)
 	grep -q "^mirror: release [0-9]* abi $abi\$" /tmp/get-myos-list || return 1

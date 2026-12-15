@@ -169,7 +169,19 @@ including the CI Dockerfile for C builds. Optional packages and the dual
 libc archives they share with the image use compatibility generations
 from `toolchain/package-abi.env`. Update these in the same change as
 the interface or fix. Both local builds and CI read them. Detecting a
-layout or semantic change requires maintainer review.
+layout or semantic change requires maintainer review, and CI asks for
+it: `toolchain/package-sdk.env` records the interface of newlib, mlibc
+and libc++ (the compile flavour below: the headers, and the symbols the
+libraries define) the generations were last reviewed against, and the
+build job stops when the tree builds another (`scripts/check-package-abi.sh
+sdk`, which prints the line to record). Bump the generation when the
+packages built against the old interface cannot be kept, and record the
+new hash either way. The Rust `std` and the kernel's calls have no such
+record. The ports plan checks the key of every package against these
+rules (`scripts/check-package-abi.sh`: defined without the SDKs' outputs,
+the same under another CI compiler, another under a new `kernel`
+generation); a package that is keyed otherwise on purpose is named in
+that script.
 
 | Change | What to bump |
 |---|---|
@@ -189,6 +201,11 @@ A call without arguments suits data or scripts. An upstream pin or build
 recipe remains an input, including LLVM's own source pin and the Rust
 compiler's nightly. The LLVM package takes the SDK at packing time.
 
+os-test is the one package keyed as an image program is, on newlib's
+outputs and the CI Dockerfile (`myos_dep_hash newlib`, `myos_hash`): its
+prebuilt programs are the libc's test, so a run must be of the libc the
+tree builds, not of the one an earlier build linked.
+
 CI boots cached binaries against the new image. This checks runtime
 behaviour but does not prove a clean compile with the new compiler.
 The registry records the builder's revision separately on new pushes.
@@ -196,7 +213,7 @@ The registry records the builder's revision separately on new pushes.
 ### Reusing pre-transition builds
 
 `scripts/ci-package-migration.txt` is a frozen map for the switch to
-ABI keys. It covers 52 ports plus linux-compat (59 artifacts) from the successful
+ABI keys. It covers 51 ports plus linux-compat (58 artifacts) from the successful
 [master build](https://github.com/davide-matasci/myos/actions/runs/49295579966)
 at `9338968`. The old and new stamp functions were evaluated with the
 same dependency outputs from that build's GHCR annotations. Every old

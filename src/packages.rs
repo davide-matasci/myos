@@ -19,6 +19,9 @@
 //! needs x11-xft@39e48858a655 x11-fonts@1399fe7cc6d8
 //!                            PORT_RDEPS, the apps whose files it uses, each
 //!                            at the version of this build
+//! kernel 0                   the native ABI generation it was packed for
+//!                            (`kernel` in toolchain/package-abi.env);
+//!                            run-myos refuses an app of another one
 //! ```
 //!
 //! `deps` are the package's runtime dependencies (`PORT_RDEPS`), comma
@@ -55,13 +58,45 @@ pub const MIRROR_PORT: u16 = 8765;
 /// packages of the image's ports are how the mechanism is tested while
 /// they are in the image.
 pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
-    prepare_packages(manifest_dir);
+    report_stale(manifest_dir, arch);
     pack_arch(manifest_dir, arch)
+}
+
+// A test boot serves the packages there are, for its one arch: it names
+// the ones whose stamp is no longer the tree's (a binary of an earlier
+// ABI generation among them) and leaves their builds, hours for some and
+// of every arch, to `cargo run -- packages` or their scripts. One that is
+// missing is still built (`ensure_built`).
+fn report_stale(manifest_dir: &Path, arch: &str) {
+    let script = r#". scripts/myos-c-userspace-lib.sh
+myos_ports_lib
+for name in $(myos_port_names package); do
+  myos_port_load "$name"
+  [ -n "$PORT_BUILD" ] || continue
+  piece="$name"
+  [ "$PORT_ARCH_JOBS" = 1 ] && piece="$name:$1"
+  myos_piece_is_current "$piece" 2>/dev/null || echo "$name"
+done"#;
+    let list = Command::new("sh")
+        .args(["-c", script, "stale", arch])
+        .env("ROOT", manifest_dir)
+        .current_dir(manifest_dir)
+        .output()
+        .expect("list stale packages");
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    let stale: Vec<&str> = std::str::from_utf8(&list.stdout).expect("stale package list").lines().collect();
+    if !stale.is_empty() {
+        eprintln!(
+            "==> packages: served as built, though not current (their build scripts, or `cargo run -- packages`): {}",
+            stale.join(" ")
+        );
+    }
 }
 
 // Checking for files alone can silently republish a binary from a previous
 // ABI generation. Ask the scripts once, in dependency order, so that the
-// same stamps govern a local mirror and a CI build. CI already did this.
+// same stamps govern a local `cargo run -- packages` and a CI build. CI
+// already did this.
 fn prepare_packages(manifest_dir: &Path) {
     let list = Command::new("sh")
         .args(["scripts/ports.sh", "--build-list", "package"])
@@ -136,13 +171,19 @@ fn pack(
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries.push(Entry {
         name: "app".into(),
-        data: app_manifest(&entries, &port.name, &deps).into_bytes(),
+        data: app_manifest(&entries, &port.name, &deps, Release::of_build(manifest_dir).abi >> 16).into_bytes(),
         ino: entries.len() as u64 + 1,
         nlink: 1,
         mode: 0o100644,
     });
     let tar_path = out.join(format!("{arch}-{}.tar", port.name));
     std::fs::write(&tar_path, ustar(&entries)).expect("write package tar");
+    // A compatible cached binary can ship with new files (the SDK) or
+    // a different "needs" line: the version is of exactly what get-myos
+    // unpacks, the tar. Not of the gzip's bytes, which are also the host
+    // gzip's: another one would give every package a new version, and
+    // every app an upgrade to the files it has.
+    let version = sha256_file(&tar_path)[..12].to_string();
     // -n: no name or timestamp in the gzip header, so the same files
     // give the same bytes (the release is re-uploaded only when they
     // change).
@@ -155,10 +196,7 @@ fn pack(
     let file = format!("{arch}-{}.tar.gz", port.name);
     let gz = out.join(&file);
     let size = std::fs::metadata(&gz).expect("package size").len();
-    // A compatible cached binary can ship with new files (the SDK) or
-    // a different "needs" line. Version exactly what get-myos unpacks.
     let sha = sha256_file(&gz);
-    let version = sha[..12].to_string();
     let deps = if deps.is_empty() { "-".to_string() } else { deps.join(",") };
     let line = format!("{} {version} {size} {sha} {file} {deps}\n", port.name);
     built.insert(port.name.clone(), (line, version));
@@ -204,9 +242,13 @@ pub(crate) fn write_boot(manifest_dir: &Path, out: &Path, arch: &str) {
 
 /// The app manifest of port `name`, whose files are `entries` (sorted):
 /// `run`, its command (`bin/custom/<name>`, else its first program there),
-/// and `needs`, its runtime dependencies at their versions (`deps`:
-/// `name@version`; `run-myos`, user/get-myos/run-myos).
-fn app_manifest(entries: &[Entry], name: &str, deps: &[String]) -> String {
+/// `needs`, its runtime dependencies at their versions (`deps`:
+/// `name@version`; `run-myos`, user/get-myos/run-myos), and `kernel`, the
+/// native ABI generation of the release it is packed for (the high bits of
+/// the release's `abi`, src/release.rs): an upgrade of the system across a
+/// generation leaves the installed apps behind, and `run-myos` says so
+/// instead of running one.
+fn app_manifest(entries: &[Entry], name: &str, deps: &[String], generation: usize) -> String {
     let own = format!("bin/custom/{name}");
     let in_bin = format!("/{name}");
     let run = entries
@@ -219,6 +261,7 @@ fn app_manifest(entries: &[Entry], name: &str, deps: &[String]) -> String {
         text.push_str(&format!("run /{}\n", e.name));
     }
     text.push_str(&format!("needs {}\n", deps.join(" ")));
+    text.push_str(&format!("kernel {generation}\n"));
     text
 }
 

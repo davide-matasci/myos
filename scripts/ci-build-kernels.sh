@@ -33,6 +33,9 @@ case "${1:-}" in
     done <<EOF
 $(./scripts/ports.sh --build-list all)
 EOF
+    # The SDKs' interfaces, now that every port is here: the packages are
+    # not rebuilt for a change to one (toolchain/package-sdk.env).
+    ./scripts/check-package-abi.sh sdk
     ;;
 esac
 
