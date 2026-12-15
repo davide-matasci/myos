@@ -36,6 +36,19 @@
  * the stuck-CPU watch (a poller ten seconds in that loop was a stuck
  * CPU), and on riscv64, where CPU 0 runs user tasks, every device's
  * interrupt. Prints [ OK ] spin.
+ *
+ * `sched_smoke cow`: the threads of a process that forks read their own
+ * memory, never what the child stores (docs/fs.md, "Fork is
+ * copy-on-write"; issue #886). Two threads store to every page of a
+ * mapping all the time, each to a word of its own, and a third reads one
+ * more word of each, which this process leaves zero; the main thread
+ * forks, three hundred times, a child that stores to that word of every
+ * page. After a fork the first store to a page by either side copies it.
+ * The side that copied used to give the old frame up before its other
+ * CPUs had dropped their translations of the page: the child, alone on
+ * the frame then, stored there without a copy, and the reading thread
+ * found the child's value in its own process's page until its CPU's
+ * flush came. Prints [ OK ] cow.
  */
 #include <poll.h>
 #include <pthread.h>
@@ -436,7 +449,95 @@ static int aspace(int secs) {
     return 0;
 }
 
+/* ---- cow ---- */
+
+#define COW_PAGES 64
+#define COW_FORKS 300
+#define COW_WRITERS 2
+#define PAGE_INTS (4096 / sizeof(int))
+
+/* COW_PAGES pages of ints: word 0 of each is the child's to store and the
+ * watcher's to read, word 1 + i writer i's. */
+static volatile int *cow_mem;
+static volatile int cow_stop;
+/* The page whose word 0 the watcher found set, and the value. */
+static volatile int cow_page = -1, cow_value;
+
+static void *cow_writer(void *arg) {
+    size_t mine = 1 + (size_t)arg;
+    while (!cow_stop) {
+        for (size_t page = 0; page < COW_PAGES; page++) {
+            cow_mem[page * PAGE_INTS + mine]++;
+        }
+    }
+    return NULL;
+}
+
+static void *cow_watcher(void *arg) {
+    while (!cow_stop) {
+        for (size_t page = 0; page < COW_PAGES; page++) {
+            int v = cow_mem[page * PAGE_INTS];
+            if (v != 0 && cow_page < 0) {
+                cow_value = v;
+                cow_page = (int)page;
+            }
+        }
+    }
+    return arg;
+}
+
+static int cow(void) {
+    pthread_t t[COW_WRITERS + 1];
+    void *m = mmap(NULL, COW_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        return fail("cow: mmap");
+    }
+    memset(m, 0, COW_PAGES * 4096);
+    cow_mem = m;
+    for (size_t i = 0; i < COW_WRITERS; i++) {
+        if (pthread_create(&t[i], NULL, cow_writer, (void *)i) != 0) {
+            return fail("cow: pthread_create");
+        }
+    }
+    if (pthread_create(&t[COW_WRITERS], NULL, cow_watcher, NULL) != 0) {
+        return fail("cow: pthread_create");
+    }
+    int forks = 0, bad = 0;
+    for (; forks < COW_FORKS && cow_page < 0 && !bad; forks++) {
+        pid_t c = fork();
+        if (c == 0) {
+            /* From the last page down: it meets each of the parent's
+             * writers, which go up, at a page that one has just copied. */
+            for (size_t page = COW_PAGES; page-- > 0;) {
+                cow_mem[page * PAGE_INTS] = 0x636f77; /* "cow" */
+            }
+            _exit(0);
+        }
+        int st = 0;
+        if (c < 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            bad = 1;
+        }
+    }
+    cow_stop = 1;
+    for (size_t i = 0; i <= COW_WRITERS; i++) {
+        pthread_join(t[i], NULL);
+    }
+    if (bad) {
+        return fail("cow: fork or the child");
+    }
+    if (cow_page >= 0) {
+        printf("[ FAIL ] cow: a thread read 0x%x in page %d of its process's memory, which a forked child stored (fork %d)\n",
+               cow_value, cow_page, forks);
+        return 1;
+    }
+    printf("[ OK ] cow\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "cow") == 0) {
+        return cow();
+    }
     if (argc > 1 && strcmp(argv[1], "aspace") == 0) {
         return aspace(argc > 2 ? atoi(argv[2]) : 5);
     }

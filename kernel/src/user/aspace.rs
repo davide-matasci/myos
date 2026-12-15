@@ -535,14 +535,25 @@ fn flush_page(va: usize) {
 /// The page at `page`, mapped read-only because a fork shares its frame
 /// (`LEAF_COW` in its entry `p`): the process's own from now on, with the
 /// write permission it had before the share (`LEAF_COW_WRITE`), a copy of
-/// the frame unless this mapping is its last (`cow::claim`). Under
-/// `FAULT_LOCK`. Whether the page was copied (the other CPUs' translations
-/// of it name the old frame then), or `None` when no frame could be had.
-fn cow_break(page: usize, p: *mut u64) -> Option<bool> {
+/// the frame unless this mapping is its last (`cow::sole`). Under
+/// `FAULT_LOCK`. The old frame when the page was copied, for
+/// [`cow_copied`] once the lock is dropped (the other CPUs' translations
+/// of the page name it until then), or `None` when no frame could be had.
+///
+/// The process stays counted in the old frame's share until
+/// [`cow_copied`] lets it go. Counted out here, before the copy, it left
+/// the frame to the fork's other side alone, which took it for its own at
+/// its next store and wrote it, while this process's threads on other
+/// CPUs still read the page there until their flush: a forked child's
+/// first stores were read by its parent's threads (the child's thread id
+/// in newlib's `main_thread`, by a main thread that then left a lock it
+/// held locked: issue #886), and an exec's new image was copied by a
+/// parent in the middle of this copy.
+fn cow_break(page: usize, p: *mut u64) -> Option<Option<u64>> {
     use crate::arch::upaging::{leaf_executable, leaf_phys, leaf_with_phys, leaf_with_write, LEAF_COW, LEAF_COW_WRITE};
     let pte = unsafe { *p };
     let phys = leaf_phys(pte);
-    let copied = !cow::claim(phys);
+    let copied = !cow::sole(phys);
     let own = if copied {
         let own = mm::try_alloc_frame_user(2)?;
         unsafe { core::ptr::copy_nonoverlapping(mm::hhdm(phys), mm::hhdm(own), PAGE) };
@@ -557,14 +568,28 @@ fn cow_break(page: usize, p: *mut u64) -> Option<bool> {
     let write = pte & LEAF_COW_WRITE != 0;
     unsafe { *p = leaf_with_write(leaf_with_phys(pte, own), write) & !(LEAF_COW | LEAF_COW_WRITE) };
     flush_page(page);
-    Some(copied)
+    Some(copied.then_some(phys))
+}
+
+/// After [`cow_break`] copied a page of the current address space `aspace`
+/// from the frame `old`, off the fault lock (a peer waiting for it with
+/// interrupts off could not answer the shootdown): the other CPUs running
+/// the process drop their translations of the page, and only then is the
+/// old frame let go, the fork's other side's to take from here on. A CPU
+/// that switched away since dropped them by itself.
+pub(super) fn cow_copied(aspace: u64, old: u64) {
+    if task::aspace_loaded_elsewhere(aspace) {
+        flush_user_tlb();
+    }
+    release_frame(old);
 }
 
 /// [`cow_break`] for `mprotect`, which makes a shared page writable, under
-/// the fault lock like it; the other CPUs' translations are dropped by the
-/// caller's flush. False when no frame could be had.
-pub(super) fn user_cow_break(page: usize, p: *mut u64) -> bool {
-    cow_break(page, p).is_some()
+/// the fault lock like it: the old frame of a copied page, which the
+/// caller hands to [`cow_copied`] once it has dropped the lock. `None`
+/// when no frame could be had.
+pub(super) fn user_cow_break(page: usize, p: *mut u64) -> Option<Option<u64>> {
+    cow_break(page, p)
 }
 
 /// The frame at `va` of `aspace`, the process's own: a frame a fork shares
@@ -621,8 +646,8 @@ pub fn fault_in(va: usize, access: Access) -> bool {
         let flags = crate::arch::irq_save();
         crate::arch::irq_off();
         let guard = FAULT_LOCK.lock();
-        // Handled here: whether the store may go on, and whether the page
-        // was copied.
+        // Handled here: whether the store may go on, and the old frame of
+        // a page that was copied.
         let done = match leaf_mut(aspace, page as u64) {
             Some(p) => {
                 let pte = unsafe { *p };
@@ -630,12 +655,12 @@ pub fn fault_in(va: usize, access: Access) -> bool {
                     FAULTS.fetch_add(1, Ordering::Relaxed);
                     crate::task::count_fault();
                     if pte & LEAF_COW_WRITE == 0 {
-                        Some((false, false))
+                        Some((false, None))
                     } else {
-                        Some(cow_break(page, p).map_or((false, false), |copied| (true, copied)))
+                        Some(cow_break(page, p).map_or((false, None), |old| (true, old)))
                     }
                 } else if leaf_writable(pte) {
-                    Some((true, false))
+                    Some((true, None))
                 } else {
                     None
                 }
@@ -644,14 +669,14 @@ pub fn fault_in(va: usize, access: Access) -> bool {
         };
         drop(guard);
         crate::arch::irq_restore(flags);
-        if let Some((ok, copied)) = done {
+        if let Some((ok, old)) = done {
             // The other CPUs running this process may still translate the
-            // page to the old frame: dropped off the lock (a peer waiting
-            // for it with interrupts off could not answer the shootdown),
-            // before the store the fault retries. A stale read-only entry
-            // for the same frame only costs a fault that finds it writable.
-            if copied && task::aspace_loaded_elsewhere(aspace) {
-                flush_user_tlb();
+            // page to the old frame: dropped off the lock, before the
+            // store the fault retries and before the old frame is let go.
+            // A stale read-only entry for the same frame only costs a
+            // fault that finds it writable.
+            if let Some(old) = old {
+                cow_copied(aspace, old);
             }
             return ok;
         }

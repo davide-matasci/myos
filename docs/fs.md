@@ -187,8 +187,12 @@ use.
   frames and the tmpfs bytes), up to tmpfs's 128 MiB cap (issue #338).
 - **Fork is copy-on-write** (`kernel/src/user/cow.rs`). A forked child
   shares its parent's private pages read-only, and the first store by
-  either side copies the page. Shared mappings and device pages stay
-  shared. `Forks` and `CowCopies` in `/proc/meminfo` count them.
+  either side copies the page. The side that copied lets the old frame go
+  only once none of its CPUs translates the page to it any more: until
+  then the other side copies too instead of taking the frame for its own,
+  so no thread reads the other process's stores. Shared mappings and
+  device pages stay shared. `Forks` and `CowCopies` in `/proc/meminfo`
+  count them.
 
 ## FAT
 

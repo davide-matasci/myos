@@ -59,7 +59,26 @@ pub(super) fn release(frame: u64) -> bool {
 
 /// Before a store to `frame` through one of its mappings: true when that
 /// mapping has the frame to itself now (the others went) and may write
-/// it; false when it must copy it, that mapping counted out of the share.
+/// it, the frame shared no more; false when it must copy it. The mapping
+/// stays counted then, until its address space lets the frame go
+/// ([`release`]) with the last translation to it: another mapping that
+/// found itself alone before that took the frame for its own and wrote
+/// it while a thread of the first still read it (`aspace::cow_break`).
+pub(super) fn sole(frame: u64) -> bool {
+    locked(|s| match s.get(&frame) {
+        None => true,
+        Some(&n) if n <= 1 => {
+            s.remove(&frame);
+            true
+        }
+        Some(_) => false,
+    })
+}
+
+/// A mapping of `frame` is replaced by a frame of its own that takes
+/// nothing from it (an exec's new image): true when that mapping has the
+/// frame to itself (the others went) and may keep it; false when it must
+/// take another, counted out of the share here.
 pub(super) fn claim(frame: u64) -> bool {
     locked(|s| match s.get_mut(&frame) {
         None => true,

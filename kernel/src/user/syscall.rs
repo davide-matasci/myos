@@ -2282,12 +2282,15 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
         let cow_leaf = crate::arch::upaging::leaf_mut(aspace, va)
             .filter(|&p| unsafe { *p } & crate::arch::upaging::LEAF_COW != 0);
         let mut keep_cow = false;
+        // The frame a copied page had before, let go off the lock.
+        let mut cow_old = None;
         if let Some(p) = cow_leaf {
             if prot & PROT_WRITE != 0 {
-                if !user_cow_break(va as usize, p) {
+                let Some(old) = user_cow_break(va as usize, p) else {
                     unlock(guard);
                     return SYSERR;
-                }
+                };
+                cow_old = old;
                 phys = virt_to_phys(aspace, va).unwrap_or(phys);
             } else {
                 keep_cow = true;
@@ -2313,6 +2316,9 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
             }
         }
         unlock(guard);
+        if let Some(old) = cow_old {
+            cow_copied(aspace, old);
+        }
         if prot & PROT_EXEC != 0 {
             // mprotect RW→RX: clean D-cache, invalidate I-cache for this range.
             sync_icache(va as usize, PAGE);

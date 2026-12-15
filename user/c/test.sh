@@ -316,6 +316,12 @@ t -t sched poll_spin $SMOKES/sched_smoke spin
 # store at one address in eight processes at once, and the watchers' copy
 # never changes (sched_smoke.c aspace).
 t -t sched,mm aspace $SMOKES/sched_smoke aspace
+# And stays its own across a fork: while the main thread forks children
+# that store to every page of a mapping, the process's other threads,
+# which store to those pages too, never read a child's value there
+# (sched_smoke.c cow; issue #886: the page a thread had just copied was
+# the child's to write while the other CPUs still read it).
+t -t sched,mm cow $SMOKES/sched_smoke cow
 # /dev/console/kbd: held by one program at a time; the host types Shift+A
 # through the QEMU monitor (host.sh sendkey) once the smoke holds the file,
 # and the smoke checks the four press and release events (kbd_smoke.c).
