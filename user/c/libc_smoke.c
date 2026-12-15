@@ -14,7 +14,8 @@
  * readdir's d_type and d_ino, a symbolic link's own and not its target's;
  * the set-id calls, which take the ids the process has and refuse any
  * other with EPERM (alone with the argument `setid`: the security tests
- * run it as another user).
+ * run it as another user, and `setid-ns UID` in a namespace that hides or
+ * replaces /proc/self/ctx).
  * Prints one `[ OK ] libc` or a `[ FAIL ] libc ...` line; the boot test
  * reads the exit status. */
 #define _GNU_SOURCE /* CLOCK_BOOTTIME */
@@ -701,20 +702,23 @@ static int check_setid(void) {
     return 0;
 }
 
-/* `setid-blind UID`, run in a namespace without /proc by the user UID:
- * the process cannot read its user there, and getuid's 0 is a guess. No
- * uid is taken then, neither the one the process has nor the 0 it is
- * told, which would confirm the guess to any user. */
-static int check_setid_blind(uid_t own) {
-    if (access("/proc/self/ctx", F_OK) == 0) {
-        return fail("setid-blind: /proc/self/ctx is there");
+/* `setid-ns UID`, run by the user UID in a namespace that shows no
+ * /proc/self/ctx, or a file there that names another user: the uid is the
+ * kernel's word and not that file's, so getuid still says UID, setuid
+ * takes it and refuses any other, the one the file names too (0, for a
+ * user that is not root). */
+static int check_setid_ns(uid_t own) {
+    uid_t other = own == 0 ? 1 : 0;
+    if (getuid() != own || geteuid() != own) {
+        printf("[ FAIL ] libc getuid %d, geteuid %d in a namespace of the user %d\n", (int)getuid(), (int)geteuid(),
+               (int)own);
+        return 1;
     }
-    errno = 0;
-    if (!refused(setuid(0)) || !refused(seteuid(0))) {
-        return fail("setuid(0) by a process that cannot read its user");
+    if (setuid(own) != 0 || seteuid(own) != 0) {
+        return fail("setuid to the process's own uid in a namespace");
     }
-    if (!refused(setuid(own)) || !refused(seteuid(own))) {
-        return fail("setuid by a process that cannot read its user");
+    if (!refused(setuid(other)) || !refused(seteuid(other))) {
+        return fail("setuid to another uid in a namespace that hides or replaces /proc/self/ctx");
     }
     return 0;
 }
@@ -727,11 +731,11 @@ int main(int argc, char **argv) {
         printf("[ OK ] libc setid\n");
         return 0;
     }
-    if (argc > 2 && strcmp(argv[1], "setid-blind") == 0) {
-        if (check_setid_blind((uid_t)strtoul(argv[2], NULL, 10))) {
+    if (argc > 2 && strcmp(argv[1], "setid-ns") == 0) {
+        if (check_setid_ns((uid_t)strtoul(argv[2], NULL, 10))) {
             return 1;
         }
-        printf("[ OK ] libc setid-blind\n");
+        printf("[ OK ] libc setid-ns\n");
         return 0;
     }
     if (check_setid() || check_getrandom() || check_vfork() || check_daemon() || check_netdb()

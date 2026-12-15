@@ -171,10 +171,13 @@ up its rights with them (a daemon after it has bound its port, a server
 before it runs a user's command) learns that it kept them and fails
 closed, instead of running on as the user it was; a port that needs a
 real switch is patched to call `myos_setuser`, as ubase's `login` is.
-The libraries read the process's user from `/proc/self/ctx`: in a
-namespace without `/proc`, `getuid` answers 0 for want of anything else,
-and `setuid` and `seteuid` refuse every uid, 0 included, rather than
-confirm that guess.
+The libraries ask the kernel who the process is (the `getuid` call), not
+`/proc/self/ctx`: that name goes through the process's namespace, which
+may lack it or show another file there (a bind, a chroot's own tree), and
+a library that believed it would tell any user they are root, or confirm
+root's `setuid` to a user it never became. `getlogin` gives the file's
+name when the file speaks of the process's uid, `root` for root without
+it, and fails (`ENOENT`) for another user.
 The Linux layer answers its programs differently (`docs/linux-compat.md`,
 issue #875).
 

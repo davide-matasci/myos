@@ -1981,13 +1981,18 @@ sec_escalate() {
 }
 # The POSIX set-id calls change no user (a user is entered with its
 # password, sec_users): alice's setuid(0) is EPERM in both C libraries, as
-# is any id but her own, and she stays alice (libc_smoke.c, `setid`). In a
-# namespace without /proc, where the library cannot read who she is and
-# getuid says 0, every uid is refused, 0 too (`setid-blind`, with her uid).
+# is any id but her own, and she stays alice (libc_smoke.c, `setid`). Who
+# she is, is the kernel's word and not her namespace's: without /proc, and
+# with a file of hers that says root at /proc/self/ctx, getuid is still 2,
+# her own uid is taken and 0 refused (`setid-ns`, with her uid).
 sec_setid() {
+	sec_as alice /bin/custom/sh -c 'echo "0 root admin" > /tmp/sec/home/alice/ctx' || return 1
+	stale=/proc/self/ctx=/tmp/sec/home/alice/ctx:read
+	[ "$(sec_as alice $SEC ns /bin:read,exec $stale -- /bin/sbase/cat /proc/self/ctx)" = "0 root admin" ] || return 1
 	for smoke in /bin/etc/libc_smoke /bin/etc/mlibc/libc_smoke; do
 		sec_as alice $smoke setid || return 1
-		sec_as alice $SEC ns /bin:read,exec -- $smoke setid-blind 2 || return 1
+		sec_as alice $SEC ns /bin:read,exec -- $smoke setid-ns 2 || return 1
+		sec_as alice $SEC ns /bin:read,exec $stale -- $smoke setid-ns 2 || return 1
 	done
 	[ "$(sec_as alice $SEC ctx)" = "2 alice shell" ]
 }

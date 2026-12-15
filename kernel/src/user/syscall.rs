@@ -174,6 +174,11 @@ const SYS_REALPATH: usize = 93;
 /// range in the mmap window ([`mmap_discard`]: they read as new on their
 /// next touch); every other advice is a hint, taken and ignored.
 const SYS_MADVISE: usize = 95;
+/// `getuid()`: the uid of the user the calling process runs as
+/// (docs/security.md); 0, root's, while no policy is in force. The
+/// kernel's own word: `/proc/self/ctx` says the same, but through the
+/// caller's namespace, which may lack the file or show another there.
+const SYS_GETUID: usize = 96;
 /// `MADV_DONTNEED`, as on Linux.
 const MADV_DONTNEED: usize = 4;
 const LOCK_SH: usize = 1;
@@ -432,6 +437,10 @@ pub(crate) fn native_dispatch(nr: usize, a0: usize, a1: usize, a2: usize, regs: 
         SYS_CLOCK_MONOTONIC => crate::time::monotonic_ns() as usize,
         SYS_MSYNC => sys_msync(a0, a1),
         SYS_MADVISE => sys_madvise(a0, a1, a2),
+        SYS_GETUID => match crate::sec::current_uid() {
+            u32::MAX => 0,
+            uid => uid as usize,
+        },
         at::SYS_STATFSAT => {
             let [a3, a4, _] = regs.args_3_5();
             at::sys_statfsat(a0, a1, a2, a3, a4)

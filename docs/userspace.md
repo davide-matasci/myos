@@ -91,8 +91,9 @@ swapped in.
   keeps its own). `clock_monotonic` gives the nanoseconds since boot.
 - `power`: power off, reboot or halt (`docs/power.md`).
 - Security (`docs/security.md`): `setuser` runs as a user, checked against
-  the password. `ns` narrows the caller's namespace; libc's `chroot` is a
-  namespace of one binding. `policy_load`.
+  the password, and `getuid` says which user the caller runs as. `ns`
+  narrows the caller's namespace; libc's `chroot` is a namespace of one
+  binding. `policy_load`.
 
 There is no `ioctl`: a device's state is its `ctl` file (`docs/tty.md`).
 `read` and `write` are `pread` and `pwrite` without `FILE_AT`, and the

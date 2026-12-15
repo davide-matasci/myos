@@ -1,7 +1,8 @@
 /* the users are the security policy's (docs/security.md):
  * /proc/sys/security/users lists them, one "uid name home groups" line
- * each, and /proc/self/ctx says who the caller is ("uid user domain").
- * There is one group, root (gid 0). */
+ * each; the kernel says who the caller is (the getuid call), and
+ * /proc/self/ctx its name ("uid user domain"). There is one group, root
+ * (gid 0). */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -100,47 +101,47 @@ static struct passwd *myos_find_user(int index, uid_t uid, const char *name) {
     return NULL;
 }
 
-/* The caller's uid and user name, from /proc/self/ctx: 0 and "root"
- * outside a policy (the file says `-` there), and when the file cannot be
- * read, a namespace without /proc. `*known` tells the last case from the
- * others: 0 then, as the uid is a guess. */
+/* The caller's uid, the kernel's own word (the getuid call). Not
+ * /proc/self/ctx's: a namespace stands before that name, and may lack it
+ * or show another file there (a bind, a chroot's own tree), which would
+ * make any user root, or root another user, in the eyes of its program. */
+static uid_t myos_uid(void) {
+    return (uid_t)myos_syscall0(MYOS_SYS_GETUID);
+}
+
+/* The caller's user name: /proc/self/ctx's ("uid user domain"), when the
+ * file speaks of the caller's uid; "root" for root without it (no policy,
+ * where the file says `-`, or a namespace without the file). NULL for
+ * another user whose namespace does not show their own context. */
 static char ctx_name[64];
-static uid_t myos_ctx_known(int *known) {
+static const char *myos_login(void) {
     char ctx[128];
     char *sp;
     char *end;
-    strcpy(ctx_name, "root");
-    *known = 0;
-    if (myos_read_text(MYOS_CTX_FILE, ctx, sizeof ctx) <= 0) {
-        return 0;
-    }
-    if (ctx[0] < '0' || ctx[0] > '9') {
-        *known = ctx[0] == '-';
-        return 0;
-    }
-    *known = 1;
-    sp = strchr(ctx, ' ');
-    if (sp != NULL) {
-        end = strchr(sp + 1, ' ');
-        if (end != NULL && (size_t)(end - sp - 1) < sizeof ctx_name) {
+    uid_t uid = myos_uid();
+    if (myos_read_text(MYOS_CTX_FILE, ctx, sizeof ctx) > 0 && ctx[0] >= '0' && ctx[0] <= '9'
+        && (uid_t)strtoul(ctx, NULL, 10) == uid) {
+        sp = strchr(ctx, ' ');
+        end = sp != NULL ? strchr(sp + 1, ' ') : NULL;
+        if (end != NULL && end > sp + 1 && (size_t)(end - sp - 1) < sizeof ctx_name) {
             memcpy(ctx_name, sp + 1, (size_t)(end - sp - 1));
             ctx_name[end - sp - 1] = '\0';
+            return ctx_name;
         }
     }
-    return (uid_t)strtoul(ctx, NULL, 10);
-}
-
-static uid_t myos_ctx(void) {
-    int known;
-    return myos_ctx_known(&known);
+    if (uid != 0) {
+        return NULL;
+    }
+    strcpy(ctx_name, "root");
+    return ctx_name;
 }
 
 uid_t __myos_getuid(void) {
-    return myos_ctx();
+    return myos_uid();
 }
 
 uid_t __myos_geteuid(void) {
-    return myos_ctx();
+    return myos_uid();
 }
 
 /* An exec never changes the user (a transition changes the domain only,
@@ -151,21 +152,27 @@ int __myos_issetugid(void) {
 }
 
 char *__myos_getlogin(void) {
-    (void)myos_ctx();
-    return ctx_name;
+    const char *name = myos_login();
+    if (name == NULL) {
+        errno = ENOENT;
+    }
+    return (char *)name;
 }
 
 int __myos_getlogin_r(char *buf, size_t bufsize) {
+    const char *name = myos_login();
     size_t n;
-    (void)myos_ctx();
     if (buf == NULL || bufsize == 0) {
         return EINVAL;
     }
-    n = strlen(ctx_name) + 1;
+    if (name == NULL) {
+        return ENOENT;
+    }
+    n = strlen(name) + 1;
     if (bufsize < n) {
         return ERANGE;
     }
-    memcpy(buf, ctx_name, n);
+    memcpy(buf, name, n);
     return 0;
 }
 
@@ -273,15 +280,13 @@ __myos_endpwent(void)
  * through myos_setuser alone (docs/security.md); its one group is root.
  * Asking for the id the process has succeeds, as nothing is to change;
  * any other id is EPERM, so that a program giving up its rights this way
- * is not told it did while it runs on as the user it was. A process that
- * cannot read its user (myos_ctx_known) is refused every uid: getuid's 0
- * is a guess there, and setuid(0) would confirm it to any user. */
+ * is not told it did while it runs on as the user it was. The uid is the
+ * kernel's (myos_uid): what the namespace shows at /proc/self/ctx, or
+ * that it shows nothing, changes no answer. */
 int
 __myos_setuid(uid_t uid)
 {
-    int known;
-    uid_t own = myos_ctx_known(&known);
-    if (!known || uid != own) {
+    if (uid != myos_uid()) {
         errno = EPERM;
         return -1;
     }

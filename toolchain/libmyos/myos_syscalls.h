@@ -166,6 +166,8 @@ struct myos_mmap_args {
  * the mmap window (they read as new next time); other advice is a hint,
  * ignored. */
 #define MYOS_SYS_MADVISE 95
+/* getuid(): the caller's uid, 0 while no policy is in force (pwdgrp.c). */
+#define MYOS_SYS_GETUID 96
 /* clock_monotonic(): nanoseconds since boot (clock_gettime's CLOCK_MONOTONIC). */
 #define MYOS_SYS_CLOCK_MONOTONIC 91
 #define MYOS_POWER_OFF 0
