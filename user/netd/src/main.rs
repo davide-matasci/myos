@@ -1030,7 +1030,14 @@ fn sweep_lingering(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, 
 /// not that far, their handshake not done or waiting for room in its
 /// queue, go to a listener it shared the port with (SO_REUSEPORT), when
 /// one is left: a server's reload, the new listener up before the old one
-/// closes, loses none of them. Listeners used to live on here, their
+/// closes, loses none of them. The newest of them may still be on the
+/// listener's own socket: the loop polls the interfaces before it reads
+/// the requests, this close among them, and `pump_accepts`, which moves a
+/// socket a SYN took out of Listen to the handshakes, only runs after.
+/// That one goes the same way (dropped with the listener's socket, as it
+/// used to be, it was lost to the reload, and without a reset: the socket
+/// was gone before the poll that would have sent it). Listeners used to
+/// live on here, their
 /// socket still taking the port's connections for a netfs slot that had
 /// moved on: a restarted server shared its port with its own ghost, which
 /// answered nothing (nginx after `-s quit`: curl's "Empty reply"), and a
@@ -1044,17 +1051,26 @@ fn close_listener(
     lingering: &mut Vec<Lingering>,
     chan: usize,
     i: usize,
+    now: Instant,
     turn: &mut usize,
 ) {
     let parked = [convs[i].accepted, convs[i].accepted_pending];
-    if let Some(h) = convs[i].handle.take() {
-        let s = sockets.get_mut::<tcp::Socket>(h);
-        if !matches!(s.state(), tcp::State::Closed | tcp::State::Listen) {
-            s.abort();
+    // The listener's socket, when it is a connection by now.
+    let landed = convs[i].handle.take().filter(|&h| {
+        let idle = matches!(sockets.get::<tcp::Socket>(h).state(), tcp::State::Closed | tcp::State::Listen);
+        if idle {
+            sockets.remove(h);
         }
-        sockets.remove(h);
-    }
+        !idle
+    });
     convs[i] = Conv::EMPTY;
+    if let Some(h) = landed {
+        if handshakes.len() < SYN_BACKLOG {
+            handshakes.push(Handshake { handle: h, listener: i as u16, since: now });
+        } else {
+            reset_socket(sockets, lingering, h);
+        }
+    }
     handshakes.retain_mut(|hs| {
         if hs.listener as usize != i {
             return true;
@@ -2237,6 +2253,7 @@ fn handle_req(
     chan: usize,
     msg: &[u8],
     local_ports: &mut u16,
+    now: Instant,
     turn: &mut usize,
 ) {
     if msg.len() < REQ_HDR {
@@ -2267,7 +2284,7 @@ fn handle_req(
                 c.released = true;
             }
             if convs.get(conv as usize).is_some_and(|c| matches!(c.kind, Kind::Tcp) && c.listen_port != 0) {
-                close_listener(convs, sockets, handshakes, lingering, chan, conv as usize, turn);
+                close_listener(convs, sockets, handshakes, lingering, chan, conv as usize, now, turn);
             } else if (conv as usize) < MAX_CONV {
                 release_conv(convs, sockets, lingering, conv as usize);
             }
@@ -2339,6 +2356,7 @@ fn main() -> ! {
                 chan,
                 &req[..n],
                 &mut local_ports,
+                now,
                 &mut share_turn,
             );
         }

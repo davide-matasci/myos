@@ -276,7 +276,8 @@ the clone; the option travels as `announce ... reuseport`.
   for one, whatever the other ports take meanwhile.
 - When one of them closes, the connections it was offered and had not
   accepted are reset, as on Linux; those not that far (the handshake not
-  done, or waiting for room in its queue) go to a listener that is left.
+  done, or waiting for room in its queue; one whose SYN came with the
+  close) go to a listener that is left.
 - A port netd picks for port 0 is never a shared one.
 - TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`
   command, above), not with `SO_REUSEPORT`.

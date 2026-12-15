@@ -155,6 +155,10 @@ multihome_clock() {
 	$SMOKES/multihome_smoke
 }
 t -t tap,netfs multihome_clock multihome_clock
+# A reload under a connection from that link: of two listeners that share a
+# port (SO_REUSEPORT), one closes as the SYN arrives, and the other accepts
+# the connection (`multihome_smoke reload`, issue #816).
+t -t tap,netfs,reuseport reuseport_reload $SMOKES/multihome_smoke reload
 # readv/writev over a pipe, a socketpair and a nonblocking socket that
 # fills mid-writev (uio_smoke.c).
 t -t fs uio $SMOKES/uio_smoke
