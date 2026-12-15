@@ -6,7 +6,7 @@
 //! (`cargo test -p rngpool`).
 #![no_std]
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// ChaCha20 block function: 64-byte keystream block from a 32-byte key,
 /// 12-byte counter, 4-byte nonce (RFC 8439 reduced to 12 rounds is NOT used
@@ -27,30 +27,71 @@ const STIR_WORDS: usize = 16;
 /// The stir pool: the timer's samples since the last timer fold. Atomics,
 /// not under the generator's lock: a tick never waits for a read, and none
 /// is lost to one that holds the lock for a long time.
+///
+/// A word holds 32 bits of accumulated samples in its low half and, in its
+/// high half, how many samples are in them. A sample changes both in one
+/// atomic step, and a fold takes both in one: the pool's count is of
+/// samples whose bits are in the pool, never of one still on its way, and
+/// a sample is in the batch a fold takes, counted there, or in the next
+/// one, counted there.
 pub struct Stir {
-    words: [AtomicU32; STIR_WORDS],
-    /// Samples since boot (also an entropy input).
-    samples: AtomicU64,
+    words: [AtomicU64; STIR_WORDS],
+    /// Samples begun since boot: the word the next one goes to (also an
+    /// entropy input). Not the pool's count: a sample is begun before its
+    /// bits are in a word.
+    begun: AtomicU64,
 }
 
 impl Stir {
     pub const fn new() -> Self {
-        Self { words: [const { AtomicU32::new(0) }; STIR_WORDS], samples: AtomicU64::new(0) }
+        Self { words: [const { AtomicU64::new(0) }; STIR_WORDS], begun: AtomicU64::new(0) }
     }
 
-    /// Take one sample. IRQ context: no lock. Rotate/accumulate, so every
-    /// sample changes its word; the load and the store are two steps, and
-    /// two CPUs on one word at once lose one of their two samples, nothing
-    /// else.
+    /// Take one sample. IRQ context: no lock, a compare-and-swap that
+    /// another CPU's sample or a fold on the same word sends round again.
     pub fn sample(&self, w: u32) {
-        let n = self.samples.fetch_add(1, Ordering::Relaxed);
-        let word = &self.words[n as usize % STIR_WORDS];
-        word.store(word.load(Ordering::Relaxed).rotate_left(7).wrapping_add(w ^ n as u32), Ordering::Relaxed);
+        let (word, w) = self.begin(w);
+        let mut seen = word.load(Ordering::Relaxed);
+        while let Err(now) = Self::publish(word, seen, w) {
+            seen = now;
+        }
     }
 
-    /// Samples taken since boot.
-    pub fn samples(&self) -> u64 {
-        self.samples.load(Ordering::Relaxed)
+    /// A sample's first step: its word, and its bits with its number
+    /// among the samples in them. Nothing of it is in the pool yet.
+    fn begin(&self, w: u32) -> (&AtomicU64, u32) {
+        let n = self.begun.fetch_add(1, Ordering::Relaxed);
+        (&self.words[n as usize % STIR_WORDS], w ^ n as u32)
+    }
+
+    /// A sample's second step, one try: `word`, last seen as `seen`, takes
+    /// the sample and counts it, or has changed meanwhile and is returned
+    /// as it is now. Rotate/accumulate, so every sample changes its word.
+    fn publish(word: &AtomicU64, seen: u64, w: u32) -> Result<(), u64> {
+        let count = ((seen >> 32) as u32).saturating_add(1);
+        let bits = (seen as u32).rotate_left(7).wrapping_add(w);
+        let next = u64::from(count) << 32 | u64::from(bits);
+        word.compare_exchange(seen, next, Ordering::Relaxed, Ordering::Relaxed).map(|_| ())
+    }
+
+    /// Samples in the pool: each one's bits are in its word. One that
+    /// lands while the words are read may be missed, none is counted
+    /// before it is there.
+    pub fn pending(&self) -> u64 {
+        self.words.iter().map(|word| word.load(Ordering::Relaxed) >> 32).sum()
+    }
+
+    /// Take the pool: every word's bits and, in the same step, its count.
+    /// Returns the words and how many samples were in them.
+    fn take(&self) -> ([u32; STIR_WORDS], u64) {
+        let mut pool = [0u32; STIR_WORDS];
+        let mut samples = 0;
+        for (w, word) in pool.iter_mut().zip(&self.words) {
+            let taken = word.swap(0, Ordering::Relaxed);
+            *w = taken as u32;
+            samples += taken >> 32;
+        }
+        (pool, samples)
     }
 }
 
@@ -63,7 +104,7 @@ impl Default for Stir {
 /// Why a fold is due, which says what it takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fold {
-    /// [`FOLD_SAMPLES`] new timer samples: the fold takes the stir pool.
+    /// [`FOLD_SAMPLES`] timer samples in the stir pool: the fold takes it.
     Timer,
     /// [`RESEED_INTERVAL`] blocks of output and no batch of samples yet:
     /// the fold leaves the pool and its count alone, so the samples there
@@ -79,14 +120,11 @@ pub struct Rng {
     nonce: u32,
     /// Blocks generated since the last fold.
     since_fold: u64,
-    /// The pool's samples at the last timer fold: those since are the
-    /// next one's.
-    folded_at: u64,
 }
 
 impl Rng {
     pub const fn new() -> Self {
-        Self { key: [0; KEY_WORDS], counter: 0, nonce: 0, since_fold: 0, folded_at: 0 }
+        Self { key: [0; KEY_WORDS], counter: 0, nonce: 0, since_fold: 0 }
     }
 
     /// The ChaCha20 state of block `counter`: RFC 8439's "expa nd 3- by te k"
@@ -135,7 +173,7 @@ impl Rng {
     /// The fold that is due, if one is: a batch of timer samples (the time
     /// basis) before the output's volume, which a timer fold answers too.
     pub fn due(&self, stir: &Stir) -> Option<Fold> {
-        if stir.samples().wrapping_sub(self.folded_at) >= FOLD_SAMPLES {
+        if stir.pending() >= FOLD_SAMPLES {
             Some(Fold::Timer)
         } else if self.since_fold >= RESEED_INTERVAL {
             Some(Fold::Volume)
@@ -148,11 +186,7 @@ impl Rng {
     /// `inputs`, a key's worth each (the caller's other sources).
     pub fn fold(&mut self, kind: Fold, stir: &Stir, inputs: &[[u32; KEY_WORDS]]) {
         if kind == Fold::Timer {
-            let mut pool = [0u32; STIR_WORDS];
-            for (w, word) in pool.iter_mut().zip(&stir.words) {
-                *w = word.swap(0, Ordering::Relaxed);
-            }
-            self.folded_at = stir.samples();
+            let (pool, _) = stir.take();
             for words in pool.chunks_exact(KEY_WORDS) {
                 self.absorb(words);
             }
@@ -215,7 +249,9 @@ fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
 mod tests {
     use super::*;
 
-    fn pool(stir: &Stir) -> [u32; STIR_WORDS] {
+    extern crate std;
+
+    fn pool(stir: &Stir) -> [u64; STIR_WORDS] {
         core::array::from_fn(|i| stir.words[i].load(Ordering::Relaxed))
     }
 
@@ -253,6 +289,7 @@ mod tests {
         for i in 0..20 {
             stir.sample(0x1000 + i);
         }
+        assert_eq!(stir.pending(), 20);
         assert_eq!(rng.due(&stir), None);
         let before = pool(&stir);
         assert_ne!(before, [0; STIR_WORDS]);
@@ -263,6 +300,7 @@ mod tests {
         rng.fold(Fold::Volume, &stir, &[[7; KEY_WORDS]]);
         assert_ne!(rng.key, key, "a volume fold replaces the key");
         assert_eq!(pool(&stir), before, "and leaves the pool");
+        assert_eq!(stir.pending(), 20, "with its count");
         assert_eq!(rng.due(&stir), None);
 
         for i in 0..43 {
@@ -274,6 +312,119 @@ mod tests {
         rng.fold(Fold::Timer, &stir, &[]);
         assert_eq!(pool(&stir), [0; STIR_WORDS], "the timer's fold takes the pool");
         assert_eq!(rng.due(&stir), None);
+    }
+
+    /// A sample counts toward the batch once its bits are in the pool,
+    /// not before. The 64th producer stops between its two steps: 63
+    /// samples are there, no fold is due, and a reader that looks now
+    /// takes nothing. Its second step makes the batch, and the fold that
+    /// follows takes all 64: the key is the one 64 undisturbed samples
+    /// give. (The count used to go up in the first step: the reader
+    /// folded 63 samples as a batch, and the 64th went to the next.)
+    #[test]
+    fn a_sample_counts_once_it_is_in_the_pool() {
+        let stir = Stir::new();
+        let mut rng = Rng::new();
+        for i in 0..FOLD_SAMPLES as u32 - 1 {
+            stir.sample(0x1000 + i);
+        }
+        let (word, w) = stir.begin(0x1000 + FOLD_SAMPLES as u32 - 1);
+        let seen = word.load(Ordering::Relaxed);
+        assert_eq!(stir.pending(), FOLD_SAMPLES - 1);
+        assert_eq!(rng.due(&stir), None, "the 64th is begun, not there");
+
+        assert_eq!(Stir::publish(word, seen, w), Ok(()));
+        assert_eq!(stir.pending(), FOLD_SAMPLES);
+        assert_eq!(rng.due(&stir), Some(Fold::Timer));
+        rng.fold(Fold::Timer, &stir, &[]);
+        assert_eq!(stir.pending(), 0);
+
+        let plain = Stir::new();
+        let mut want = Rng::new();
+        for i in 0..FOLD_SAMPLES as u32 {
+            plain.sample(0x1000 + i);
+        }
+        want.fold(Fold::Timer, &plain, &[]);
+        assert_eq!(rng.key, want.key, "the fold took the 64th sample too");
+    }
+
+    /// A fold that cuts in between a sample's two steps leaves it whole
+    /// for the next batch. The 65th producer has read its word when a
+    /// fold takes the pool: its try fails on the word it no longer knows,
+    /// and its next one puts the sample, with its count, into the empty
+    /// word. Nothing of it was in the batch the fold took.
+    #[test]
+    fn a_sample_a_fold_cuts_off_is_in_the_next_batch() {
+        let stir = Stir::new();
+        let mut rng = Rng::new();
+        for i in 0..FOLD_SAMPLES as u32 {
+            stir.sample(0x1000 + i);
+        }
+        let (word, w) = stir.begin(0x2000);
+        let seen = word.load(Ordering::Relaxed);
+        assert_ne!(seen, 0);
+
+        assert_eq!(rng.due(&stir), Some(Fold::Timer));
+        let (_, taken) = stir.take();
+        assert_eq!(taken, FOLD_SAMPLES, "the fold's batch is the 64 that were there");
+
+        assert_eq!(Stir::publish(word, seen, w), Err(0), "the word was taken meanwhile");
+        assert_eq!(stir.pending(), 0);
+        assert_eq!(Stir::publish(word, 0, w), Ok(()));
+        assert_eq!(stir.pending(), 1);
+        assert_eq!(word.load(Ordering::Relaxed), 1 << 32 | u64::from(w));
+        rng.fold(Fold::Volume, &stir, &[]);
+        assert_eq!(rng.due(&stir), None);
+    }
+
+    /// Two producers on one word: the one that stores second sees the
+    /// word changed and goes round again, so both samples are in the word
+    /// and both are counted. (One of the two used to be lost, and still
+    /// counted.)
+    #[test]
+    fn two_samples_on_one_word_both_count() {
+        let stir = Stir::new();
+        let word = &stir.words[0];
+        let seen = word.load(Ordering::Relaxed);
+        assert_eq!(Stir::publish(word, seen, 0xaaaa), Ok(()));
+        let now = Stir::publish(word, seen, 0x5555).unwrap_err();
+        assert_eq!(now, 1 << 32 | 0xaaaa);
+        assert_eq!(Stir::publish(word, now, 0x5555), Ok(()));
+        assert_eq!(word.load(Ordering::Relaxed), 2 << 32 | u64::from(0xaaaa_u32.rotate_left(7) + 0x5555));
+        assert_eq!(stir.pending(), 2);
+    }
+
+    /// The same with real threads: four producers and a reader that takes
+    /// the pool whenever a batch is due. Every sample is counted once, in
+    /// a batch or in what is left, and every batch the reader took had
+    /// its 64 samples in it.
+    #[test]
+    fn concurrent_samples_are_each_counted_once() {
+        const PRODUCERS: u64 = 4;
+        const EACH: u64 = 200_000;
+        let stir = Stir::new();
+        let taken = std::thread::scope(|s| {
+            let producers: std::vec::Vec<_> = (0..PRODUCERS)
+                .map(|p| {
+                    let stir = &stir;
+                    s.spawn(move || {
+                        for i in 0..EACH {
+                            stir.sample((p << 24 | i) as u32);
+                        }
+                    })
+                })
+                .collect();
+            let mut taken = 0;
+            while producers.iter().any(|p| !p.is_finished()) {
+                if stir.pending() >= FOLD_SAMPLES {
+                    let (_, samples) = stir.take();
+                    assert!(samples >= FOLD_SAMPLES, "a batch of {samples}");
+                    taken += samples;
+                }
+            }
+            taken
+        });
+        assert_eq!(taken + stir.pending(), PRODUCERS * EACH);
     }
 
     /// A batch of samples is due before the output's volume, and its fold

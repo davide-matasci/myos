@@ -10,11 +10,12 @@
 //!   the CPU's random number generator where it has one (RDSEED or RDRAND,
 //!   RNDR: [`crate::arch::hw_random`]). Timer ticks keep sampling the cycle
 //!   counter's jitter into the stir pool ([`rng::stir_tick`]).
-//! - Folding: the first [`rng::fill`] after [`rngpool::FOLD_SAMPLES`] new
-//!   samples folds the stir pool, the counters and fresh words of the CPU's
-//!   generator into the key, so the key a boot starts with is not the key
-//!   it keeps. The key, the pool and that rule are the `rngpool` crate
-//!   (`kernel/rngpool`), which the host tests; the sources are here.
+//! - Folding: the first [`rng::fill`] that finds [`rngpool::FOLD_SAMPLES`]
+//!   samples there folds the stir pool, the counters and fresh words of
+//!   the CPU's generator into the key, so the key a boot starts with is
+//!   not the key it keeps. The key, the pool and that rule are the
+//!   `rngpool` crate (`kernel/rngpool`), which the host tests; the sources
+//!   are here.
 //! - `/dev/urandom` + `/dev/random` expose the same pool (phase-1: no
 //!   blocking distinction; Linux's `random(4)` semantics shrink to that for
 //!   a single-user kernel). `/proc/rng` names the sources and counts the
@@ -139,7 +140,8 @@ pub fn init() {
 }
 
 /// Stir the pool with fresh timer/cycle jitter. Cheap enough to call from
-/// the timer tick path (a couple of cycles + adds, no mixing, no lock).
+/// the timer tick path (a couple of cycles + adds and a compare-and-swap,
+/// no mixing, no lock).
 pub fn stir_tick() {
     STIR.sample(crate::arch::cycle_counter() as u32);
 }
@@ -148,7 +150,7 @@ pub fn stir_tick() {
 ///
 /// Never fails once [`init`] has run; before init it self-seeds (safe for
 /// early callers). The keystream counter guarantees no block reuse; when a
-/// fold is due (`rngpool::FOLD_SAMPLES` new timer samples, or
+/// fold is due (`rngpool::FOLD_SAMPLES` timer samples in the pool, or
 /// `rngpool::RESEED_INTERVAL` blocks) the key is folded with fresh entropy
 /// before the next block, so future output stays forward-secure against a
 /// snapshot of the key.

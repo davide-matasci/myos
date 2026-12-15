@@ -43,8 +43,12 @@ its own was folded into the key: a CPU whose RDSEED never answered shows
   samples since the interrupts came on, and the counters and the CPU's
   generator twice over.
 - **On a time basis**: the timer's samples collect in a pool outside the
-  generator's lock, and the first read after 64 new samples folds the
-  pool, the counters and fresh words of the CPU's generator into the key.
+  generator's lock, and the first read that finds 64 samples there folds
+  the pool, the counters and fresh words of the CPU's generator into the
+  key. A sample's bits and its count enter the pool in one atomic step,
+  and a fold takes both in one: the 64 are samples that are in the pool,
+  none still on its way from a timer interrupt, and none is lost when two
+  CPUs tick at once.
   A busy CPU ticks 100 times a second, so that is under a second
   there; an idle machine's CPUs tick about once a second each
   (`docs/scheduler.md`, "Tickless idle"), so up to a minute. Samples are
