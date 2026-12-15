@@ -26,9 +26,12 @@ pub struct Binding {
 
 pub struct Namespace {
     pub binds: Vec<Binding>,
-    /// The directories above a binding that are not there in the binding
-    /// they lie under (`/lib/fonts` over a font bound there, when `/` is
-    /// the system's and it has no `/lib/fonts`): made up as well.
+    /// The made-up directories that lie under a binding: nothing of that
+    /// binding shows at or below one, only the bindings below it. They are
+    /// the directories above a binding that the binding they lie under
+    /// lacks (`/lib/fonts` over a font bound there, when `/` is the
+    /// system's and it has no `/lib/fonts`), and the targets whose source
+    /// was itself made up in the maker's namespace.
     made_up: Vec<String>,
 }
 
@@ -42,8 +45,9 @@ pub struct Line {
 }
 
 /// The most bindings a namespace holds, the ones carried over from its
-/// maker's included (docs/security.md): a namespace of namespaces would
-/// multiply them at each level otherwise.
+/// maker's included, and the most made-up directories under them
+/// (docs/security.md): a namespace of namespaces would multiply them at
+/// each level otherwise.
 pub const MAX_BINDS: usize = 1024;
 
 /// Where a path of the process's tree leads.
@@ -112,43 +116,56 @@ impl Namespace {
     /// is the binding leading there and, carried over to the same place
     /// below the target, each of the caller's bindings below the source
     /// (the apps of the session `run-myos` is started in: without them the
-    /// source's own directory showed through, where they are not), all
-    /// with at most the caller's rights. A line with a deeper target
-    /// covers what another shows there, carried bindings too, as a deeper
-    /// binding does. `None` when a source is not there or the bindings are
-    /// more than [`MAX_BINDS`].
+    /// source's own directory showed through, where they are not) and
+    /// each of its made-up directories there, all with at most the
+    /// caller's rights. A source the caller's namespace makes up is made
+    /// up at the target too: only the bindings below it come, and what
+    /// another line has there does not show through. A line with a deeper
+    /// target covers what another shows there, carried bindings too, as a
+    /// deeper binding does. `None` when a source is not there or the
+    /// bindings are more than [`MAX_BINDS`].
     pub fn from_view(from: Option<&Namespace>, lines: &[Line]) -> Option<Namespace> {
         let caller = |real: &str| from.map_or(Rights::ALL, |n| n.rights(real));
         let mut binds = Vec::new();
+        let mut made_up = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let source = match from {
                 Some(n) => n.map(&line.source)?,
                 None => Mapped::Real(line.source.clone()),
             };
-            // A made-up directory has nothing of its own to show: only
-            // the bindings below it are carried.
-            if let Mapped::Real(real) = source {
-                crate::fs::stat(&real)?;
-                if covering(lines, &line.target) == Some(i) {
-                    let rights = line.rights & caller(&real);
-                    binds.push(Binding { target: line.target.clone(), source: real, rights });
+            let covers = |path: &str| covering(lines, path) == Some(i);
+            match source {
+                Mapped::Real(real) => {
+                    crate::fs::stat(&real)?;
+                    if covers(&line.target) {
+                        let rights = line.rights & caller(&real);
+                        binds.push(Binding { target: line.target.clone(), source: real, rights });
+                    }
                 }
+                Mapped::Synthetic if covers(&line.target) => made_up.push(line.target.clone()),
+                Mapped::Synthetic => {}
             }
+            // What the caller has below the source, at the same place
+            // below the target.
+            let carried = |path: &str| {
+                let rest = below(path, &line.source).filter(|rest| !rest.is_empty())?;
+                Some(join(&line.target, rest)).filter(|target| covers(target))
+            };
             for b in from.map_or(&[][..], |n| &n.binds) {
-                let Some(rest) = below(&b.target, &line.source).filter(|rest| !rest.is_empty()) else {
-                    continue;
-                };
-                let target = join(&line.target, rest);
-                if covering(lines, &target) == Some(i) {
+                if let Some(target) = carried(&b.target) {
                     binds.push(Binding { target, source: b.source.clone(), rights: line.rights & caller(&b.source) });
                 }
             }
-            if binds.len() > MAX_BINDS {
+            for dir in from.map_or(&[][..], |n| &n.made_up) {
+                made_up.extend(carried(dir));
+            }
+            if binds.len() > MAX_BINDS || made_up.len() > MAX_BINDS {
                 return None;
             }
         }
-        let mut ns = Namespace { binds, made_up: Vec::new() };
-        ns.made_up = ns.missing_dirs();
+        let mut ns = Namespace { binds, made_up };
+        let missing = ns.missing_dirs();
+        ns.made_up.extend(missing);
         Some(ns)
     }
 
@@ -177,21 +194,26 @@ impl Namespace {
         missing
     }
 
-    /// Where `virt` (canonical, absolute) leads: the binding with the
-    /// longest target above it, else a made-up directory above bindings.
+    /// Where `virt` (canonical, absolute) leads: the binding it is seen
+    /// through, else a made-up directory above bindings.
     pub fn map(&self, virt: &str) -> Option<Mapped> {
-        if self.made_up.iter().any(|d| d == virt) {
-            return Some(Mapped::Synthetic);
-        }
-        let best = self
-            .binds
-            .iter()
-            .filter_map(|b| below(virt, &b.target).map(|rest| (b, rest)))
-            .max_by_key(|(b, _)| b.target.len());
-        if let Some((b, rest)) = best {
+        if let Some((b, rest)) = self.binding(virt) {
             return Some(Mapped::Real(join(&b.source, rest)));
         }
         self.binds.iter().any(|b| below(&b.target, virt).is_some()).then_some(Mapped::Synthetic)
+    }
+
+    /// The binding `virt` (canonical, absolute) is seen through, and the
+    /// path below its target: the one with the longest target above it,
+    /// unless a made-up directory lies between the two.
+    fn binding<'a>(&self, virt: &'a str) -> Option<(&Binding, &'a str)> {
+        let (b, rest) = self
+            .binds
+            .iter()
+            .filter_map(|b| below(virt, &b.target).map(|rest| (b, rest)))
+            .max_by_key(|(b, _)| b.target.len())?;
+        let hidden = self.made_up.iter().any(|d| d.len() >= b.target.len() && below(virt, d).is_some());
+        (!hidden).then_some((b, rest))
     }
 
     /// The rights through the bindings that lead to `real`: what any name
@@ -245,16 +267,19 @@ impl Namespace {
         stored.is_some() && stored == crate::fs::vfs::canonical(real)
     }
 
-    /// `real` as the binding holding it names it, the longest one first.
+    /// `real` as the binding holding it names it, the longest one first,
+    /// when that name is seen through the binding: not one a deeper binding
+    /// or a made-up directory hides.
     fn through_bindings(&self, real: &str) -> Option<String> {
-        let (b, _, rest) = self
-            .binds
+        self.binds
             .iter()
             .filter_map(|b| {
                 let source = crate::fs::vfs::canonical(&b.source)?;
-                below(real, &source).map(|rest| (b, source.len(), String::from(rest)))
+                let name = join(&b.target, below(real, &source)?);
+                let seen = self.binding(&name).is_some_and(|(through, _)| core::ptr::eq(through, b));
+                seen.then_some((source.len(), name))
             })
-            .max_by_key(|&(_, len, _)| len)?;
-        Some(join(&b.target, &rest))
+            .max_by_key(|&(len, _)| len)
+            .map(|(_, name)| name)
     }
 }

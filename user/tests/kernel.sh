@@ -1939,8 +1939,10 @@ sec_ns() {
 # follow their directory to another name; a deeper line of the inner
 # namespace covers an outer binding. Inside a view of two bindings, `/`
 # (made up there) can be the source, the rights stay the outer ones and
-# what the outer view lacks cannot be bound. And a file bound where the
-# tree has no directory is under made-up ones, which list it, no more.
+# what the outer view lacks cannot be bound; a made-up source put over a
+# directory of the inner view replaces it, the files it had not showing
+# through. And a file bound where the tree has no directory is under
+# made-up ones, which list it, no more.
 sec_ns_nested() {
 	mkdir -p /tmp/sec/app/sub /tmp/sec/other && echo app > /tmp/sec/app/sub/f && echo other > /tmp/sec/other/g || return 1
 	outer="$SEC ns / /lib/nsapp=/tmp/sec/app /bin/sbase/nsbound=/tmp/sec/disk-a --"
@@ -1961,6 +1963,11 @@ sec_ns_nested() {
 	! $outer $SEC ns / -- /bin/custom/sh -c 'echo x > /tmp/sec/a' 2> /dev/null || return 1
 	! $outer $SEC ns /bin /tmp/sec/disk-b -- /bin/sbase/cat /tmp/sec/disk-b 2> /dev/null || return 1
 	[ "$(cat /tmp/sec/disk-a)" = disk-a ] || return 1
+	[ -e /bin/std/hello ] || return 1
+	outer="$SEC ns /bin:read,exec /v/only=/tmp/sec/disk-a:read --"
+	out=$($outer $SEC ns /bin /bin/std=/v -- /bin/custom/sh -c \
+		'/bin/sbase/ls /bin/std; /bin/sbase/cat /bin/std/only; [ -e /bin/std/hello ] || echo hidden; /bin/sbase/ls /bin | /bin/sbase/grep -x std' 2>&1 | tr '\n' ' ')
+	[ "$out" = "only disk-a hidden std " ] || { echo "a made-up source over a directory: $out"; return 1; }
 	out=$($SEC ns / /nsmade/deep/f=/tmp/sec/disk-a -- /bin/custom/sh -c \
 		'/bin/sbase/ls -ld /nsmade/deep; /bin/sbase/ls /nsmade /nsmade/deep; /bin/sbase/cat /nsmade/deep/f; /bin/sbase/mkdir /nsmade/deep/d 2> /dev/null || echo refused' 2>&1 | tr '\n' ' ')
 	case $out in

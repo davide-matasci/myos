@@ -231,8 +231,10 @@ sec ns /bin:read,exec /lib:read /dev/sda/data:read,write -- B
   same place below the new path and with at most the maker's rights
   (`sec ns /` in a `run-myos` session keeps the session's apps, so
   `run-myos` nests). A directory the maker's namespace makes up can be a
-  source: only the bindings below it come. A binding of the new
-  namespace covers what another shows at its path, the carried ones too.
+  source: it is made up at the new path too, with only the bindings
+  below it, and nothing another binding has at that path shows through.
+  A binding of the new namespace covers what another shows at its path,
+  the carried ones too.
 - It is inherited on fork and kept across exec. `chroot DIR` (libc) is a
   namespace of one binding, `DIR` at `/`.
 - `/proc/self/fd/N` names a file as the namespace does; a file it cannot
@@ -263,8 +265,9 @@ the cwd (`fchdir` fails) nor hold a program to exec.
   and domain's.
 - A new policy needs `sec load` or a reboot.
 - A namespace holds at most 1024 bindings, those that came from its
-  maker's included (`MAX_BINDS`, `kernel/src/task/ns.rs`); its
-  description is at most 4096 bytes. `sec ns` fails beyond either.
+  maker's included, and as many made-up directories under them
+  (`MAX_BINDS`, `kernel/src/task/ns.rs`); its description is at most
+  4096 bytes. `sec ns` fails beyond any of them.
 - Per-user `/tmp` is a namespace away (bind `/tmp/USER` at `/tmp`), but
   login does not set one up yet.
 - A process another user starts in a session (`sec as`) reaches its
