@@ -71,6 +71,7 @@ myos_port_load() {
   PORT_KIND=port PORT_CORE=0 PORT_DEPS="" PORT_RDEPS="" PORT_BUILD="" PORT_STAMP="" PORT_OUTPUTS="" PORT_FILES="" PORT_TEST_FILES=""
   PORT_READY="" PORT_BIN="" PORT_WATCH="" PORT_PREPARE="" PORT_TEST="" PORT_HOST=""
   PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LINK_OUTPUTS="" PORT_LIBRARY=0
+  PORT_PRIVATE_OUTPUTS="" PORT_PRIVATE_SYMBOLS=""
   while read -r _pl_role _pl_name _pl_dir; do
     if [ "$_pl_name" = "$1" ]; then
       PORT_NAME="$_pl_name" PORT_DIR="$_pl_dir" PORT_ROLE="$_pl_role"
@@ -178,6 +179,27 @@ myos_port_link_outputs() {
       echo "target/$(myos_port_expand "$_lo_o" "$_lo_arch")"
     done
   done | sort -u
+}
+
+# The outputs NAME keeps private (PORT_PRIVATE_OUTPUTS, under target/), for
+# every arch or for ARCH alone: what no library port over it may compile
+# against (scripts/check-library-ports.sh), and so what its compile flavour
+# leaves out as well (docs/ports.md "Cache keys").
+myos_port_private_outputs() {
+  myos_port_load "$1" || return 1
+  _vo_arches="${2:-$MYOS_ARCHES}"
+  for _vo_o in $PORT_PRIVATE_OUTPUTS; do
+    for _vo_arch in $_vo_arches; do
+      echo "target/$(myos_port_expand "$_vo_o" "$_vo_arch")"
+    done
+  done | sort -u
+}
+
+# The prefixes of the symbols NAME keeps private (PORT_PRIVATE_SYMBOLS):
+# what its compile flavour leaves out of its archives' symbols.
+myos_port_private_symbols() {
+  myos_port_load "$1" || return 1
+  echo "$PORT_PRIVATE_SYMBOLS"
 }
 
 # Everything the registry caches for NAME: the stamps and PORT_OUTPUTS for

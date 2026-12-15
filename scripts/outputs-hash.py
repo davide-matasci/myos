@@ -5,6 +5,11 @@ import subprocess
 import sys
 
 
+# The prefixes of the symbols the port keeps private (PORT_PRIVATE_SYMBOLS,
+# docs/ports.md "Cache keys"): a compile flavour leaves them out.
+PRIVATE = tuple(os.fsencode(os.environ.get("MYOS_PRIVATE_SYMBOLS", "")).split())
+
+
 def digest(path, compile_only):
     if os.path.islink(path):
         # readlink includes a trailing newline, even for a dangling link.
@@ -21,7 +26,8 @@ def digest(path, compile_only):
         symbols = set()
         for line in nm.stdout.split(b"\n"):
             fields = line.split()
-            if len(fields) >= 3:
+            # Not the symbols the port keeps private (PRIVATE, above).
+            if len(fields) >= 3 and not fields[0].startswith(PRIVATE):
                 symbols.add(fields[0] + b" " + fields[1] + b"\n")
         return hashlib.sha256(b"".join(sorted(symbols))).hexdigest()
     with open(path, "rb") as f:
@@ -38,7 +44,7 @@ def digest(path, compile_only):
 
 
 def main():
-    compile_only = sys.argv[1] == "compile"
+    compile_only = sys.argv[1] in ("compile", "mlibc-compile")
     result = hashlib.sha256()
     for line in sys.stdin.buffer:
         path = line.rstrip(b"\n")

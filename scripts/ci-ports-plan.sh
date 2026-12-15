@@ -35,6 +35,8 @@ cd "$ROOT"
 chmod +x scripts/*.sh ports/*/*.sh toolchain/*/*.sh 2>/dev/null || true
 
 stage="${1:-first}"
+# What the keys below rest on: no library port goes below the libc.
+./scripts/check-library-ports.sh
 matrix="$(./scripts/ports.sh --matrix)"
 ports="$(printf '%s\n' "$matrix" | python3 -c 'import json, sys
 for e in json.load(sys.stdin): print(e["port"])')"

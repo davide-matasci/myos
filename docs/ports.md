@@ -76,6 +76,7 @@ minimal port needs only `PORT_FILES`.
 | `PORT_READY` | every output but the globs | the `target/` files whose presence means the port was built |
 | `PORT_LINK_OUTPUTS` | | the outputs the ports over it only link, never compile against (libsoup's TLS backend): left out of its compile flavour ("Cache keys" below) |
 | `PORT_LIBRARY` | `0` | `1` for a library port: its key takes its dependencies' compile flavours (what it compiles against, the libc's headers and symbols), so it ships no program ("Cache keys" below) |
+| `PORT_PRIVATE_OUTPUTS`, `PORT_PRIVATE_SYMBOLS` | | what the port keeps to itself and to the programs over it: directories of headers among its outputs (`mlibc-{arch}/include/myos`) and prefixes of symbols (`__myos_`). Left out of its compile flavour, and no library port may name them ("Cache keys" below) |
 | `PORT_FILES` | | what the image (or the package) gets, below |
 | `PORT_TEST_FILES` | | what the tests module gets instead (`docs/testing.md`), same syntax |
 | `PORT_BIN`, `PORT_WATCH`, `PORT_PREPARE` | | `user` only: the binary name, extra watched sources, a script run before the build (netd's patched smoltcp) |
@@ -128,9 +129,10 @@ their key known or not. The exception is one built against another
 (`rustc` against `llvm`'s libraries): its arches wait for the second
 stage too, when the registry lacks the other's.
 
-The keys of the two compilers (`myos_llvm_version_hash`,
-`myos_rustc_version_hash`) leave their `test.sh` and `README.md` out:
-neither is in what is built, and a rebuild is one to two hours an arch.
+The keys of the ports that take hours (`myos_webkitgtk_version_hash`,
+`myos_llvm_version_hash`, `myos_rustc_version_hash`) leave their
+`test.sh` and `README.md` out: neither is in what is built, and a rebuild
+is one to two hours an arch.
 
 ## Cache keys
 
@@ -175,7 +177,8 @@ what lies under `target/<name>-mlibc-<arch>/`, the newlib one the rest
 (the newlib libraries, the smoke binaries). Its record carries each
 flavour's hash beside the whole one, and an mlibc port keys itself on the
 mlibc flavour alone (`myos_dep_hash <dep> mlibc`, an `outputs-mlibc:` line
-in its key): a libgloss change rebuilds the dual ports, whose newlib
+in its key; an mlibc library port on that side's interface,
+`mlibc-compile`, below): a libgloss change rebuilds the dual ports, whose newlib
 flavour changes, and nothing in the mlibc world, whose flavour is the same
 bytes (CI #2371 rebuilt gtk3 and WebKitGTK for a resolver fix, #680). A
 record made before the flavours were (the registry's artifacts of that
@@ -195,15 +198,43 @@ the outputs (an ELF executable, but a build host's tools under a
 `PORT_LINK_OUTPUTS` names (libsoup's TLS backend, glib-networking over
 LibreSSL, which WebKit links and never compiles against: issue #664);
 and takes the rest, the headers, the pkg-config files and the data, by
-content. Its record carries `compile=<hash>`.
+content. Its record carries `compile=<hash>`. A port built for both
+libraries records the compile flavour of its mlibc side too,
+`mlibc-compile=<hash>`.
+
+The compile flavour also leaves out what a port keeps **private**
+(`PORT_PRIVATE_OUTPUTS`, `PORT_PRIVATE_SYMBOLS`). mlibc's is the libc's
+own way to the kernel, the C both libcs are written over
+(`toolchain/libmyos`): the headers it installs under `<myos/>`
+(`libmyos.h`, `myos_syscalls.h`, `myos_stat.h`) and the `__myos_*`
+functions in `libc.a`. They are for the libc itself and for a program
+that goes below it; upstream sources cannot name them, and
+`scripts/check-library-ports.sh` (run by the CI plan) fails when a file
+of a library port, or a public header myos adds to the libc, does. So
+they are in no library's compile, and a call the libc gains there (a new
+`__myos_*` function with its line in `libmyos.h`, a new call number in
+`myos_syscalls.h`) rebuilds mlibc, relinks the programs and compiles no
+library. Before, each such call rebuilt everything over the libc (#878:
+`setuid` for the process's own id, three functions no port calls, was
+WebKitGTK's and LLVM's hours at every push).
 
 A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
 GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
-keys itself on the compile flavour of every port it compiles against
-(`myos_dep_hash <dep> compile`; the `mlibc` flavour of a port built for
-both libraries, whose archives are bytes of its own), a **program**
-(python, the smokes, surf) on the whole hash of every port it links, the
-libc first. A static library contains none of the libc: WebKit's archive
+keys itself on the compile flavour of every port it compiles
+against (`myos_dep_hash <dep> compile`; `mlibc-compile` for a port built
+for both libraries), a **program** (python, the smokes, surf) on
+the whole hash of every port it links, the libc first (the `mlibc`
+flavour of a port built for both).
+
+A library port takes `mlibc-compile` of a dual port, not `mlibc`: the
+`mlibc` flavour is every byte of that side, and a dual port's build may
+install programs there, which carry the libc. The font stack's does
+(fontconfig's `fc-match`, `fc-cache` and seven more in
+`x11-xft-mlibc-<arch>/lib/x11/bin`): keyed on its `mlibc` flavour, cairo,
+GTK 3 and WebKitGTK were rebuilt for every change to the libc's C,
+through the one dependency of theirs that was not keyed by interface
+(#874: `SO_REUSEPORT` in `libmyos/socket.c`, with mlibc's headers and
+symbols the same, rebuilt the three). A static library contains none of the libc: WebKit's archive
 refers to `malloc` and `write` by name, and the libc's code is copied in
 only when a program is linked. So a change to the libc's C that leaves
 its headers and its symbols the same (a fix in `toolchain/libmyos`, a
@@ -229,8 +260,8 @@ there, used by nothing.
 The output hash is recorded beside the stamp, in
 `target/.myos-<name>-outputs` (one per arch, `.myos-<name>-<arch>-outputs`,
 for a port built an arch at a time), as `<input hash> <output hash>`, with
-`newlib=<hash> mlibc=<hash>` after them for a dual port and
-`compile=<hash>` for every port: the
+`newlib=<hash> mlibc=<hash> mlibc-compile=<hash>` after them for a dual
+port and `compile=<hash>` for every port: the
 registry push writes it (`myos_outputs_record`) and packs it with the
 port, and puts the record on the artifact's manifest as the annotation
 `org.myos.ci.outputs`, which a pull and the CI plan read, without a
@@ -284,7 +315,8 @@ the registry when their pulls have not landed yet. tcc installs `libtcc1.a` into
 tree (its own output, in the kernels hash): newlib's output hash leaves it
 out. Every key names the scheme (`keys=outputs-2` in `myos_hash`): a
 change to how keys are computed rebuilds everything once (`outputs-2`:
-the compile flavours of the library ports).
+the compile flavours of the library ports; `outputs-3`: the mlibc side's
+interface of the dual ports, the libc's private names).
 
 **A pull request's run reads the registry and writes nothing to it**: its
 jobs run the pull request's own scripts, and a token that pushes could
