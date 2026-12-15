@@ -46,10 +46,12 @@
  * `loopback_smoke reuseport`: two TCP listeners on one port (issue #816).
  * The second listen fails with EADDRINUSE unless both sockets set
  * SO_REUSEPORT; with it on both, both listen, the connections go to one
- * and the other in turn, and once one of them closes, a connection it was
- * offered and had not accepted is reset and the next ones are the other's
- * (a server's reload: its new listener is up before the old one closes).
- * Prints [ OK ] loopback reuseport.
+ * and the other in turn, whatever another port takes between them (a
+ * connection to one each time: netd counted every port's in one turn, and
+ * the same listener of the two got them all), and once one of them
+ * closes, a connection it was offered and had not accepted is reset and
+ * the next ones are the other's (a server's reload: its new listener is
+ * up before the old one closes). Prints [ OK ] loopback reuseport.
  *
  * `loopback_smoke reuseport USER PASSWORD` (the sec tests' policy again):
  * the port is shared among one user's listeners alone. A child that
@@ -731,7 +733,7 @@ static int tcp_reuseport(void) {
     int on = 0;
     socklen_t len = sizeof on;
     int l[2];
-    int plain, c, who, rest;
+    int plain, other, c, who, rest;
     /* Not shared unless both listeners asked, whichever came first. */
     plain = reuse_listener(REUSE_PLAIN_PORT, 0);
     if (plain < 0) {
@@ -757,7 +759,13 @@ static int tcp_reuseport(void) {
     if (getsockopt(l[1], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1) {
         return fail("reuseport: getsockopt");
     }
-    /* Each connection is one listener's; both get some. */
+    /* Each connection is one listener's, the two taking them in turn:
+     * half each, with a connection to another port, one listener's own,
+     * between every two. */
+    other = reuse_listener(REUSE_PLAIN_PORT, 0);
+    if (other < 0) {
+        return fail("reuseport: a listener on another port");
+    }
     for (int i = 0; i < REUSE_CONNS; i++) {
         if ((c = connect_to(REUSE_PORT)) < 0) {
             return fail("reuseport: connect");
@@ -769,8 +777,15 @@ static int tcp_reuseport(void) {
             return fail("reuseport: exchange");
         }
         got[who]++;
+        if ((c = connect_to(REUSE_PLAIN_PORT)) < 0) {
+            return fail("reuseport: connect to another port");
+        }
+        if (offered(other, -1) != 0 || reuse_exchange(other, c) < 0) {
+            return fail("reuseport: a connection to another port");
+        }
     }
-    if (got[0] == 0 || got[1] == 0) {
+    close(other);
+    if (got[0] != got[1]) {
         printf("[ FAIL ] loopback reuseport: %d connections to the first listener, %d to the second\n",
                got[0], got[1]);
         return 1;

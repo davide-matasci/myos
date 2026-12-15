@@ -271,7 +271,9 @@ the clone; the option travels as `announce ... reuseport`.
 
 - Each connection is one listener's: those that take its address get
   them in turn, a listener on the address itself before one on any
-  (`listener_for` in `user/netd/src/main.rs`).
+  (`listener_for` in `user/netd/src/main.rs`). The turn is the port's
+  own: the next connection goes to the listener that has waited longest
+  for one, whatever the other ports take meanwhile.
 - When one of them closes, the connections it was offered and had not
   accepted are reset, as on Linux; those not that far (the handshake not
   done, or waiting for room in its queue) go to a listener that is left.
