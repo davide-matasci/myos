@@ -1981,10 +1981,13 @@ sec_escalate() {
 }
 # The POSIX set-id calls change no user (a user is entered with its
 # password, sec_users): alice's setuid(0) is EPERM in both C libraries, as
-# is any id but her own, and she stays alice (libc_smoke.c, `setid`).
+# is any id but her own, and she stays alice (libc_smoke.c, `setid`). In a
+# namespace without /proc, where the library cannot read who she is and
+# getuid says 0, every uid is refused, 0 too (`setid-blind`, with her uid).
 sec_setid() {
 	for smoke in /bin/etc/libc_smoke /bin/etc/mlibc/libc_smoke; do
 		sec_as alice $smoke setid || return 1
+		sec_as alice $SEC ns /bin:read,exec -- $smoke setid-blind 2 || return 1
 	done
 	[ "$(sec_as alice $SEC ctx)" = "2 alice shell" ]
 }

@@ -701,12 +701,37 @@ static int check_setid(void) {
     return 0;
 }
 
+/* `setid-blind UID`, run in a namespace without /proc by the user UID:
+ * the process cannot read its user there, and getuid's 0 is a guess. No
+ * uid is taken then, neither the one the process has nor the 0 it is
+ * told, which would confirm the guess to any user. */
+static int check_setid_blind(uid_t own) {
+    if (access("/proc/self/ctx", F_OK) == 0) {
+        return fail("setid-blind: /proc/self/ctx is there");
+    }
+    errno = 0;
+    if (!refused(setuid(0)) || !refused(seteuid(0))) {
+        return fail("setuid(0) by a process that cannot read its user");
+    }
+    if (!refused(setuid(own)) || !refused(seteuid(own))) {
+        return fail("setuid by a process that cannot read its user");
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "setid") == 0) {
         if (check_setid()) {
             return 1;
         }
         printf("[ OK ] libc setid\n");
+        return 0;
+    }
+    if (argc > 2 && strcmp(argv[1], "setid-blind") == 0) {
+        if (check_setid_blind((uid_t)strtoul(argv[2], NULL, 10))) {
+            return 1;
+        }
+        printf("[ OK ] libc setid-blind\n");
         return 0;
     }
     if (check_setid() || check_getrandom() || check_vfork() || check_daemon() || check_netdb()

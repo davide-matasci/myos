@@ -100,17 +100,25 @@ static struct passwd *myos_find_user(int index, uid_t uid, const char *name) {
     return NULL;
 }
 
-/* The caller's uid and user name, from /proc/self/ctx (0 and "root"
- * outside a policy). */
+/* The caller's uid and user name, from /proc/self/ctx: 0 and "root"
+ * outside a policy (the file says `-` there), and when the file cannot be
+ * read, a namespace without /proc. `*known` tells the last case from the
+ * others: 0 then, as the uid is a guess. */
 static char ctx_name[64];
-static uid_t myos_ctx(void) {
+static uid_t myos_ctx_known(int *known) {
     char ctx[128];
     char *sp;
     char *end;
     strcpy(ctx_name, "root");
-    if (myos_read_text(MYOS_CTX_FILE, ctx, sizeof ctx) <= 0 || ctx[0] < '0' || ctx[0] > '9') {
+    *known = 0;
+    if (myos_read_text(MYOS_CTX_FILE, ctx, sizeof ctx) <= 0) {
         return 0;
     }
+    if (ctx[0] < '0' || ctx[0] > '9') {
+        *known = ctx[0] == '-';
+        return 0;
+    }
+    *known = 1;
     sp = strchr(ctx, ' ');
     if (sp != NULL) {
         end = strchr(sp + 1, ' ');
@@ -120,6 +128,11 @@ static uid_t myos_ctx(void) {
         }
     }
     return (uid_t)strtoul(ctx, NULL, 10);
+}
+
+static uid_t myos_ctx(void) {
+    int known;
+    return myos_ctx_known(&known);
 }
 
 uid_t __myos_getuid(void) {
@@ -260,11 +273,15 @@ __myos_endpwent(void)
  * through myos_setuser alone (docs/security.md); its one group is root.
  * Asking for the id the process has succeeds, as nothing is to change;
  * any other id is EPERM, so that a program giving up its rights this way
- * is not told it did while it runs on as the user it was. */
+ * is not told it did while it runs on as the user it was. A process that
+ * cannot read its user (myos_ctx_known) is refused every uid: getuid's 0
+ * is a guess there, and setuid(0) would confirm it to any user. */
 int
 __myos_setuid(uid_t uid)
 {
-    if (uid != myos_ctx()) {
+    int known;
+    uid_t own = myos_ctx_known(&known);
+    if (!known || uid != own) {
         errno = EPERM;
         return -1;
     }
