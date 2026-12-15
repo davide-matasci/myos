@@ -425,6 +425,7 @@ MYOS_X11_XFT_VERSION="$MYOS_ROOT/target/.myos-x11-xft-version"
 MYOS_X11_APPS_VERSION="$MYOS_ROOT/target/.myos-x11-apps-version"
 MYOS_X11_DEV_VERSION="$MYOS_ROOT/target/.myos-x11-dev-version"
 MYOS_LLVM_DEV_VERSION="$MYOS_ROOT/target/.myos-llvm-dev-version"
+MYOS_LLVM_VERSION="$MYOS_ROOT/target/.myos-llvm-version"
 MYOS_X11_FONTS_VERSION="$MYOS_ROOT/target/.myos-x11-fonts-version"
 MYOS_MYOS_SRC_VERSION="$MYOS_ROOT/target/.myos-myos-src-version"
 MYOS_ZLIB_VERSION="$MYOS_ROOT/target/.myos-zlib-version"
@@ -1750,7 +1751,7 @@ myos_x11_dev_is_current() (
 myos_llvm_dev_version_hash() (
   h="$(
     {
-      myos_dep_hash llvm
+      myos_dep_hash llvm-libs
       find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
     } | myos_hash
@@ -2303,20 +2304,22 @@ myos_webkitgtk_is_current() (
   done
 )
 
-# LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
-# patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
-# the tree), and the whole of mlibc and libc++, which the program links
-# and whose development files the package ships; the cross compilers its
-# build writes.
-myos_llvm_version_hash() (
+# LLVM, clang and lld compiled for myos (packages/llvm-libs), against
+# mlibc and libc++: its patch and scripts, the LLVM pin (toolchain/libcxx's:
+# one version in the tree), and the interfaces of mlibc and libc++ (a
+# library port, docs/ports.md "Cache keys": what its files are compiled
+# against, their headers and symbols; the libc's code is in none of them,
+# and the program is linked apart, packages/llvm); the cross compilers
+# its build writes. A libc fix compiles none of it.
+myos_llvm_libs_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
+      myos_dep_hash mlibc compile
+      myos_dep_hash libcxx compile
       sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
-      # Not its tests nor its notes: neither is in what is built, and
-      # a rebuild is hours.
-      find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+      # Not its notes: they are not in what is built, and a rebuild is
+      # hours.
+      find "$(myos_port_dir llvm-libs)" -type f ! -name README.md -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
         _myos_write_cross_driver myos_sh_quote
@@ -2326,16 +2329,53 @@ myos_llvm_version_hash() (
 )
 
 # Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
-# arches MYOS_LLVM_ARCHES lists (all by default).
+# arches MYOS_LLVM_LIBS_ARCHES lists (all by default).
+if myos_self_host; then
+  MYOS_LLVM_LIBS_ARCHES="$(uname -m)"
+fi
+MYOS_LLVM_LIBS_ARCHES="${MYOS_LLVM_LIBS_ARCHES:-x86_64 aarch64 riscv64}"
+myos_llvm_libs_is_current() (
+  h="$(myos_self_host || myos_llvm_libs_version_hash)"
+  for arch in $MYOS_LLVM_LIBS_ARCHES; do
+    stamp="$MYOS_ROOT/target/.myos-llvm-libs-${arch}-version"
+    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
+    [ -f "$MYOS_ROOT/target/llvm-libs-${arch}/link/args" ] || return 1
+    [ -f "$MYOS_ROOT/target/llvm-libs-${arch}/dev/bin/llvm-config" ] || return 1
+  done
+)
+
+# LLVM's compiler on myos (packages/llvm), linked from llvm-libs: its
+# scripts, and the whole of what the program links and the package ships:
+# llvm-libs' objects and archives, mlibc and libc++ (their development
+# files are in the package too); the cross compiler its link writes.
+myos_llvm_version_hash() (
+  h="$(
+    {
+      myos_dep_hash mlibc
+      myos_dep_hash libcxx
+      myos_dep_hash llvm-libs
+      # Not its tests nor its notes: neither is in what is built.
+      find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+        | sort -z | xargs -0 sha256sum
+      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cxx \
+        _myos_write_cross_driver myos_sh_quote
+    } | myos_hash
+  )"
+  printf '%s' "$h"
+)
+
+# The arches it is linked for: MYOS_LLVM_ARCHES (all by default; on myos,
+# the one it runs on).
 if myos_self_host; then
   MYOS_LLVM_ARCHES="$(uname -m)"
 fi
 MYOS_LLVM_ARCHES="${MYOS_LLVM_ARCHES:-x86_64 aarch64 riscv64}"
 myos_llvm_is_current() (
-  h="$(myos_self_host || myos_llvm_version_hash)"
+  myos_self_host \
+    || { [ -f "$MYOS_LLVM_VERSION" ] \
+      && [ "$(cat "$MYOS_LLVM_VERSION")" = "$(myos_llvm_version_hash)" ]; } \
+    || return 1
   for arch in $MYOS_LLVM_ARCHES; do
-    stamp="$MYOS_ROOT/target/.myos-llvm-${arch}-version"
-    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
     [ -f "$MYOS_ROOT/target/llvm-${arch}/bin/llvm" ] || return 1
   done
 )
@@ -2344,7 +2384,7 @@ myos_llvm_is_current() (
 # nightly (its source is that nightly's tarball), the port's pin, patches
 # and scripts, the std's sources (its wiring is applied to the compiler's
 # library/ and its libc patch to the vendored crate), and the whole of
-# what the programs link: mlibc, libc++, LibreSSL and the llvm port's
+# what the programs link: mlibc, libc++, LibreSSL and the llvm-libs port's
 # LLVM libraries; the cross compilers its build writes.
 myos_rustc_version_hash() (
   h="$(
@@ -2352,7 +2392,7 @@ myos_rustc_version_hash() (
       myos_dep_hash mlibc
       myos_dep_hash libcxx
       myos_dep_hash libressl mlibc
-      myos_dep_hash llvm
+      myos_dep_hash llvm-libs
       myos_sysroot_version_hash
       sha256sum "$MYOS_ROOT/rust-toolchain.toml"
       # Not its tests nor its notes: neither is in what is built, and

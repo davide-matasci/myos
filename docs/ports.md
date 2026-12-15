@@ -116,7 +116,7 @@ comes from the initramfs.
 
 ### Ports built an arch at a time
 
-A port with `PORT_ARCH_JOBS=1` (`webkitgtk`, `llvm`, `rustc`) is built by CI as
+A port with `PORT_ARCH_JOBS=1` (`webkitgtk`, `llvm-libs`, `rustc`) is built by CI as
 `<name>:<arch>`, one job per arch, with `MYOS_<NAME>_ARCHES` set to that
 arch (the name in capitals, `-` as `_`). Its script builds the arches
 the variable lists (all by default) and writes a stamp per arch. The
@@ -126,11 +126,11 @@ while it lacks it too waits for those jobs in the plan's second stage
 (`ports-after` in `ci-ports.yml`, "Cache keys" below), instead of
 building it in its own job; so its arches are always in the first stage,
 their key known or not. The exception is one built against another
-(`rustc` against `llvm`'s libraries): its arches wait for the second
+(`rustc` against `llvm-libs`' libraries): its arches wait for the second
 stage too, when the registry lacks the other's.
 
 The keys of the ports that take hours (`myos_webkitgtk_version_hash`,
-`myos_llvm_version_hash`, `myos_rustc_version_hash`) leave their
+`myos_llvm_libs_version_hash`, `myos_rustc_version_hash`) leave their
 `test.sh` and `README.md` out: neither is in what is built, and a rebuild
 is one to two hours an arch.
 
@@ -219,10 +219,10 @@ library. Before, each such call rebuilt everything over the libc (#878:
 WebKitGTK's and LLVM's hours at every push).
 
 A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
-GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
-keys itself on the compile flavour of every port it compiles
+GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK,
+llvm-libs) keys itself on the compile flavour of every port it compiles
 against (`myos_dep_hash <dep> compile`; `mlibc-compile` for a port built
-for both libraries), a **program** (python, the smokes, surf) on
+for both libraries), a **program** (python, the smokes, surf, llvm) on
 the whole hash of every port it links, the libc first (the `mlibc`
 flavour of a port built for both).
 
@@ -251,11 +251,24 @@ libc of its own build under a key that leaves the libc's bytes out. Its
 programs are packages of their own, linked from its prefix (`glib-tools`
 for GLib's `gio` and smoke, from the objects GLib's build leaves in
 `lib/gio-tool`; `image-libs-smoke`, `cairo-pango-smoke`, `gtk3-smoke`,
-`libsoup-smoke`; `webkitgtk-smoke` and surf for WebKit), and libc++'s
+`libsoup-smoke`; `webkitgtk-smoke` and surf for WebKit; `llvm`, the
+compiler, from the link `llvm-libs` keeps, below), and libc++'s
 smoke is the mlibc smokes' (`user/c-mlibc`). `src/ports.rs` refuses a
 `bin:`, `manifest:` or `multicall:` entry in a library port's files. The
 programs a library's own build links into its prefix (`bin/`) stay
 there, used by nothing.
+
+LLVM's compiler is the same split with one program: `llvm-libs`
+(`packages/llvm-libs`, a library port built an arch at a time) is the
+2,700 compiles of LLVM, clang and lld, and keeps every object and archive
+with the link CMake ran on them (`target/llvm-libs-<arch>/link`: `args`,
+the words of that command line, and the files they name); `llvm`
+(`packages/llvm`, a program) runs that link again with the libc and the
+C++ runtimes of its day and stages the package. A change to the libc's C
+is then mlibc's build and that link, minutes; as one port keyed on the
+whole libc, the compiler was built from nothing for each (an hour or two
+an arch). The link is the same command on the same inputs, so the
+program is the one a build from nothing makes.
 
 The output hash is recorded beside the stamp, in
 `target/.myos-<name>-outputs` (one per arch, `.myos-<name>-<arch>-outputs`,
@@ -316,7 +329,8 @@ tree (its own output, in the kernels hash): newlib's output hash leaves it
 out. Every key names the scheme (`keys=outputs-2` in `myos_hash`): a
 change to how keys are computed rebuilds everything once (`outputs-2`:
 the compile flavours of the library ports; `outputs-3`: the mlibc side's
-interface of the dual ports, the libc's private names).
+interface of the dual ports, the libc's private names, LLVM compiled and
+linked apart).
 
 **A pull request's run reads the registry and writes nothing to it**: its
 jobs run the pull request's own scripts, and a token that pushes could

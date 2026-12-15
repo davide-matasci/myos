@@ -198,7 +198,7 @@ The app holds what a program is built against: clang's own headers
 `libc.a` and its companions, the compiler builtins as `libbuiltins.a`,
 `libc++.a` with libc++abi in it, `libunwind.a`), the host arch's.
 
-clang knows myos by `llvm-myos.myos.patch`:
+clang knows myos by `packages/llvm-libs/llvm-myos.myos.patch`:
 
 - **The triple** `<arch>-unknown-myos`, the default. Its target is the
   arch's generic ELF one, what `<arch>-unknown-none` is for the cross
@@ -218,9 +218,15 @@ clang knows myos by `llvm-myos.myos.patch`:
 
 There is no alternate signal stack on myos (`sigaltstack`), so LLVM is
 built without its use of one: a stack overflow in the compiler is a plain
-fault. The build (`packages/llvm/build.sh`) is CMake's cross build with
-the build machine's clang, an arch at a time in CI (`PORT_ARCH_JOBS`,
-`docs/ports.md`).
+fault. The build is CMake's cross build with the build machine's clang,
+an arch at a time in CI (`PORT_ARCH_JOBS`, `docs/ports.md`), in two
+ports: `packages/llvm-libs/build.sh` compiles LLVM, clang and lld and
+keeps the objects, the archives and the link of the program;
+`packages/llvm/build.sh` runs that link against mlibc and libc++ and
+stages the package. The first is keyed on the libc's headers and
+symbols, the second on its code, so a change to the libc's C links the
+compiler again, minutes, and compiles none of it (`docs/ports.md`,
+"Cache keys").
 
 ## Ports on mlibc
 

@@ -15,9 +15,10 @@
 # the compiler among them.
 #
 # Then the compiler (packages/llvm/build.sh: LLVM, clang and lld, one
-# program, the llvm app's, with every library of LLVM beside it for the
-# Rust compiler to link): target/llvm-<arch>, built by the llvm app's
-# clang against the mlibc and the libc++ built before it. Hours where
+# program, the llvm app's; compiled by packages/llvm-libs/build.sh into
+# target/llvm-libs-<arch>, with every library of LLVM for the Rust
+# compiler to link, and linked from there): target/llvm-<arch>, built by
+# the llvm app's clang against the mlibc and the libc++ built before it. Hours where
 # the machine runs on the host's CPU, days under emulation; a run that
 # stops goes on where it stopped.
 #
@@ -25,7 +26,7 @@
 # std of <arch>-unknown-myos-mlibc, with core and alloc for the arch's
 # bare-metal targets), from the source of the pinned nightly, by the
 # rustc app, which is that nightly: target/rustc-<arch>. Against the
-# LLVM libraries the step before left (target/llvm-<arch>/dev), or the
+# LLVM libraries the step before left (target/llvm-libs-<arch>/dev), or the
 # llvm-dev app's when it did not run. No cargo yet (issue #829).
 #
 # `libcxx` stops after the C++ runtimes and `llvm` after LLVM, clang and

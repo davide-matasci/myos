@@ -65,8 +65,9 @@ too.
   myos (stage 2) linked against that std.
 - LLVM for myos is the `llvm` package's, the one clang and lld there are
   made of: upstream LLVM of the major this compiler is written for, not
-  the fork the source carries. That port keeps LLVM's libraries and
-  headers beside its program (`target/llvm-<arch>/dev`, not in its app),
+  the fork the source carries. The port that compiles it
+  (`packages/llvm-libs`, which `llvm` is linked from) keeps LLVM's
+  libraries and headers (`target/llvm-libs-<arch>/dev`, not in the app),
   with a `llvm-config` that describes them to this build on the build
   machine. One LLVM in a system with both packages, built once; it is
   built for size, as clang is.
