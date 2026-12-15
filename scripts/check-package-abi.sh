@@ -75,3 +75,49 @@ if myos_package_hash newlib </dev/null >/dev/null 2>&1; then
   echo 'duplicate ABI accepted' >&2
   exit 1
 fi
+
+# Exercise the actual plan and pull with a tiny single-arch LLVM artifact.
+# The fake registry accepts only the pinned digest, never a tag or a push.
+cp "$original" "$policy"
+cp "$ROOT/toolchain/libcxx/versions.env" "$tmp/toolchain/libcxx/"
+cp "$ROOT/scripts/ci-registry.sh" "$ROOT/scripts/ports.sh" "$tmp/scripts/"
+mkdir -p "$tmp/toolchain/std" "$tmp/bin" "$tmp/archive/target/llvm-x86_64/bin"
+cp "$ROOT/toolchain/std/lib.sh" "$tmp/toolchain/std/"
+unset GITHUB_TOKEN GH_TOKEN MYOS_CI_STORE MYOS_CI_STORE_OUT
+export MYOS_ORAS_BINDIR="$tmp/bin" RUNNER_TEMP="$tmp" GITHUB_REPOSITORY=test/myos
+cd "$tmp"
+key="$(cat llvm)"
+old="$(printf old | sha256sum | cut -d ' ' -f1)"
+digest="sha256:$(printf manifest | sha256sum | cut -d ' ' -f1)"
+echo "llvm:x86_64 $key $old $digest" >scripts/ci-package-migration.txt
+export EXPECT_REF="ghcr.io/test/myos/ci-llvm-x86_64@$digest"
+export EXPECT_OUTPUTS="$old compile=$key"
+echo "$old" >archive/target/.myos-llvm-x86_64-version
+echo "$old $EXPECT_OUTPUTS" >archive/target/.myos-llvm-x86_64-outputs
+touch archive/target/llvm-x86_64/bin/llvm
+tar --zstd -cf llvm.tar.zst -C archive target
+cat >bin/oras <<'EOF'
+#!/bin/sh
+case "$1" in
+  manifest)
+    [ "$3" = "$EXPECT_REF" ] || exit 1
+    printf '{"annotations":{"org.myos.ci.outputs":"%s"}}\n' "$EXPECT_OUTPUTS" ;;
+  pull)
+    [ "$2" = "$EXPECT_REF" ] || exit 1
+    cp llvm.tar.zst "$4/" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x bin/oras
+for publish in false true; do
+  export MYOS_CI_REGISTRY_PUSH="$publish"
+  sh scripts/ci-registry.sh plan llvm:x86_64 >plan
+  [ ! -s plan ]
+  sh scripts/ci-registry.sh pull llvm:x86_64 | grep -q '^registry hit .*ABI migration'
+  [ "$(cat target/.myos-llvm-x86_64-version)" = "$key" ]
+  [ "$(cat target/.myos-llvm-x86_64-outputs)" = "$key $EXPECT_OUTPUTS" ]
+done
+# Neither another arch nor a new SDK generation can use that digest.
+if sh scripts/ci-registry.sh exists llvm:aarch64; then exit 1; fi
+bump mlibc
+sh scripts/ci-registry.sh plan llvm:x86_64 | grep -q '^llvm:x86_64 missing$'

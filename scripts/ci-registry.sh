@@ -153,13 +153,12 @@ cache_outputs() (
 # neither has it.
 myos_dep_hash_hook() (
   has_outputs_key "$1" || return 1
-  ref="$(registry_ref "$1" "$2")"
   ensure_oras >&2
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
     oras_login >/dev/null 2>&1 || true
   fi
-  if json="$(oras manifest fetch "$ref" 2>/dev/null)"; then
-    printf '%s\n' "$json" | annotation_outputs
+  if fetch_manifest "$1" "$2"; then
+    printf '%s\n' "$MYOS_MANIFEST" | annotation_outputs
     return
   fi
   # Built by an earlier job of this run, which could not push it.
@@ -214,6 +213,40 @@ registry_ref() {
   # A piece's `:` is a `-` (ci-webkitgtk-x86_64).
   printf 'ghcr.io/%s/ci-%s:%s' "$(repo_lower)" "$(lower "$1" | tr : -)" "$2"
 }
+
+# One read path for the plan, dependency lookup, exists and pull. For the
+# exact keys of the ABI transition, use the known master artifact directly.
+# This costs one request per hit and works with a PR's read-only token.
+# On eviction, fall back to the normal tag. Writes never use the old ref.
+fetch_manifest() {
+  _fm_tag="$(registry_ref "$1" "$2")"
+  _fm_entry="$(awk -v piece="$1" -v key="$2" '$1 == piece && $2 == key {print $3, $4; exit}' \
+    "$ROOT/scripts/ci-package-migration.txt")"
+  if [ -n "$_fm_entry" ]; then
+    MYOS_READ_REF="${_fm_tag%:*}@${_fm_entry#* }"
+    if MYOS_MANIFEST="$(oras manifest fetch "$MYOS_READ_REF" 2>/dev/null)"; then
+      MYOS_LEGACY_HASH="${_fm_entry%% *}"
+      return 0
+    fi
+  fi
+  MYOS_LEGACY_HASH=""
+  MYOS_READ_REF="$_fm_tag"
+  MYOS_MANIFEST="$(oras manifest fetch "$MYOS_READ_REF" 2>/dev/null)"
+}
+
+# Only the input key changed. Check both stamps against the pinned
+# manifest before changing either. Leave all output flavours intact so
+# the next package sees exactly what the plan used.
+migrate_stamps() (
+  record="$(myos_outputs_stamp "$1")"
+  stamp="${record%-outputs}-version"
+  outputs="$(printf '%s\n' "$MYOS_MANIFEST" | annotation_outputs)" || return 1
+  [ -f "$record" ] && [ -f "$stamp" ] &&
+    [ "$(cat "$stamp")" = "$MYOS_LEGACY_HASH" ] &&
+    [ "$(cat "$record")" = "$MYOS_LEGACY_HASH $outputs" ] || return 1
+  printf '%s %s\n' "$2" "$outputs" >"$record" || return 1
+  printf '%s\n' "$2" >"$stamp"
+)
 
 package_name() (
   repo="$(repo_lower)"
@@ -475,13 +508,12 @@ cmd_exists() (
     echo "registry lacks ${port}: its key is undefined (a dependency's outputs are not in the registry)"
     return 1
   fi
-  ref="$(registry_ref "$port" "$hash")"
   ensure_oras
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
     oras_login || true
   fi
-  if oras manifest fetch "$ref" >/dev/null 2>&1; then
-    echo "registry has ${port} ${hash}"
+  if fetch_manifest "$port" "$hash"; then
+    echo "registry has ${port} ${hash}${MYOS_LEGACY_HASH:+ (ABI migration)}"
     return 0
   fi
   if store_find "$port" "$hash" >/dev/null; then
@@ -503,7 +535,6 @@ cmd_pull() (
     echo "registry miss ${port}: its key is undefined (a dependency's outputs are not built here nor in the registry)"
     return 0
   fi
-  ref="$(registry_ref "$port" "$hash")"
   clear_force_replace "$port"
   ensure_oras
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
@@ -513,9 +544,9 @@ cmd_pull() (
   # Anonymous fetch only when no token (public packages / empty GHCR).
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] && ! oras_login; then
     miss="login failed"
-  elif ! oras manifest fetch "$ref" >/dev/null 2>&1; then
+  elif ! fetch_manifest "$port" "$hash"; then
     miss="no manifest"
-  elif ! oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
+  elif ! oras pull "$MYOS_READ_REF" -o "$tmp" >/dev/null 2>&1; then
     miss="pull failed"
   else
     for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
@@ -529,6 +560,7 @@ cmd_pull() (
   stored=""
   if [ -n "$miss" ] && stored="$(store_find "$port" "$hash")"; then
     tarball="$stored"
+    MYOS_LEGACY_HASH=""
     miss=""
   fi
   if [ -n "$miss" ]; then
@@ -546,6 +578,10 @@ cmd_pull() (
   fi
   rewrite_manifest_paths "$port"
   rm -rf "$tmp"
+  if [ -n "$MYOS_LEGACY_HASH" ] && ! migrate_stamps "$port" "$hash"; then
+    echo "registry miss ${port}: ABI migration stamp mismatch ${hash}"
+    return 0
+  fi
   if port_is_current "$port"; then
     clear_force_replace "$port"
     # The output hash, as the registry has it (the artifact's own stamp
@@ -554,14 +590,14 @@ cmd_pull() (
       if [ -n "$stored" ]; then
         outputs="$(store_outputs "$stored")" || outputs=""
       else
-        outputs="$(oras manifest fetch "$ref" 2>/dev/null | annotation_outputs)" || outputs=""
+        outputs="$(printf '%s\n' "$MYOS_MANIFEST" | annotation_outputs)" || outputs=""
       fi
       if [ -n "$outputs" ]; then
         cache_outputs "$port" "$hash" "$outputs"
       fi
       [ -f "$(myos_outputs_stamp "$port")" ] || myos_outputs_record "$port" >/dev/null
     fi
-    echo "registry hit ${port} ${hash}${stored:+ (from the store of this run)}"
+    echo "registry hit ${port} ${hash}${stored:+ (from the store of this run)}${MYOS_LEGACY_HASH:+ (ABI migration)}"
   else
     mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: not current after extract ${hash}"
@@ -709,10 +745,9 @@ cmd_plan() (
         undefined="$undefined$port "
         continue
       fi
-      ref="$(registry_ref "$piece" "$hash")"
-      if json="$(oras manifest fetch "$ref" 2>/dev/null)"; then
-        echo "registry has ${piece} ${hash}" >&2
-        if has_outputs_key "$piece" && outputs="$(printf '%s\n' "$json" | annotation_outputs)" && [ -n "$outputs" ]; then
+      if fetch_manifest "$piece" "$hash"; then
+        echo "registry has ${piece} ${hash}${MYOS_LEGACY_HASH:+ (ABI migration)}" >&2
+        if has_outputs_key "$piece" && outputs="$(printf '%s\n' "$MYOS_MANIFEST" | annotation_outputs)" && [ -n "$outputs" ]; then
           cache_outputs "$piece" "$hash" "$outputs"
         fi
       elif file="$(store_find "$piece" "$hash")"; then

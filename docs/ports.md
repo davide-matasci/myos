@@ -189,11 +189,30 @@ A call without arguments suits data or scripts. An upstream pin or build
 recipe remains an input, including LLVM's own source pin and the Rust
 compiler's nightly. The LLVM package takes the SDK at packing time.
 
-The new key format causes a one-time cache miss. On later hits CI tests
-the existing binaries against the new image. This checks runtime behaviour
-but does not prove a clean compile with the new compiler. The registry
-records the builder's revision separately. Run
-`sh scripts/check-package-abi.sh` to exercise the key rules.
+CI boots cached binaries against the new image. This checks runtime
+behaviour but does not prove a clean compile with the new compiler.
+The registry records the builder's revision separately on new pushes.
+
+### Reusing pre-transition builds
+
+`scripts/ci-package-migration.txt` is a frozen map for the switch to
+ABI keys. It covers 52 ports (58 artifacts) from the successful
+[master build](https://github.com/davide-matasci/myos/actions/runs/49295579966)
+at `9338968`. The old and new stamp functions were evaluated with the
+same dependency outputs from that build's GHCR annotations. Every old
+key matched the build log. LLVM's compiler and archives are unchanged;
+the extra SDK directory in its old artifact is ignored by the new
+package descriptor.
+
+For an exact piece and new input key, CI reads the pinned OCI manifest
+by digest in that piece's repository. The planner and dependency lookup
+use its original output hashes. A pull verifies both extracted stamps
+against the old key and the manifest, changes just the local input keys,
+then requires the normal freshness check. This needs no registry write,
+so both a PR and master reuse the original bytes. If a key changes or
+the digest disappears, the normal tag and build paths apply. New builds
+always publish under their own keys. Do not extend the table for later
+upgrades. Run `sh scripts/check-package-abi.sh` to test the transition.
 
 ### Dependency output hashes
 
