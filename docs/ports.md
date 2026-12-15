@@ -441,6 +441,9 @@ What a record cannot see, and what follows from it:
 - A requirement is what the *compiler* read and what the *archives*
   refer to. What a build script reads by other means is covered by the
   `f` lines, by content; what it runs is a tool.
+- The Rust compiler (`packages/rustc`) has no record, and its compiling
+  and linking are one build: it is keyed on the whole of mlibc, libc++
+  and LibreSSL, and any change to them builds it again (issue #895).
 - The log is clang's, asked for through the environment: a compile by
   another compiler, or one run without the build's environment, is not
   in it. A build whose log names no header of its dependencies fails
