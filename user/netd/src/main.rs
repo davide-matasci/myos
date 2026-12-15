@@ -1162,14 +1162,22 @@ fn handle_ctl(
     // host's, else on any IPv4 one; `::` is any IPv6 one, and IPv4 too
     // unless v6only; `reuseport` is SO_REUSEPORT). Port 0 is a free one,
     // which the answer names ("listening <port>"): Linux's listen after a
-    // bind to port 0.
+    // bind to port 0. The words are apart by blanks of any kind, and one
+    // after the address that is not an option fails the command with
+    // nothing done: passed over, a misspelt `v6only` listened for IPv4 too.
     if let Some(rest) = cmd.strip_prefix(b"announce") {
-        let mut words = trim(rest).split(|&b| b == b' ').filter(|w| !w.is_empty());
+        let mut words = rest.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
         let ep = words.next().unwrap_or(b"");
         let (mut reuseport, mut v6only) = (false, false);
         for w in words {
-            reuseport |= w == b"reuseport";
-            v6only |= w == b"v6only";
+            match w {
+                b"reuseport" => reuseport = true,
+                b"v6only" => v6only = true,
+                _ => {
+                    reply(chan, REP_ERR, conv, -1, b"bad ctl");
+                    return;
+                }
+            }
         }
         let (addr, mut port) = match parse_endpoint(ep) {
             Some((a, p)) => (a, p),

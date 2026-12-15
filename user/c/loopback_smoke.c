@@ -51,7 +51,12 @@
  * the same listener of the two got them all), and once one of them
  * closes, a connection it was offered and had not accepted is reset and
  * the next ones are the other's (a server's reload: its new listener is
- * up before the old one closes). Prints [ OK ] loopback reuseport.
+ * up before the old one closes). And the words of netd's `announce`, as
+ * `listen` writes them to a conversation's ctl: a word that is not an
+ * option fails it (a misspelt `v6only` was passed over, and the listener
+ * took IPv4 too), any blank sets them apart (a tab did before the option
+ * was one of two), and `reuseport v6only` together are both in force.
+ * Prints [ OK ] loopback reuseport.
  *
  * `loopback_smoke reuseport USER PASSWORD` (the sec tests' policy again):
  * the port is shared among one user's listeners alone. A child that
@@ -86,6 +91,9 @@
 #define REUSE_PORT 7709
 #define REUSE_PLAIN_PORT 7710
 #define REUSE_USER_PORT 7711
+/* 7712 to 7714 are ipv6_smoke's. */
+#define WORDS_PORT "7716"
+#define WORDS_BOTH_PORT "7717"
 /* `reuseport`: connections made while two listeners share the port. */
 #define REUSE_CONNS 8
 /* More than netd's heap held in TIME-WAIT (about 165). */
@@ -819,6 +827,107 @@ static int tcp_reuseport(void) {
     return 0;
 }
 
+/* A new TCP conversation with `cmd` written to its ctl, the way `listen`
+ * announces one: its fd (the listener's, until closed), `*listening`
+ * saying whether netd answered "listening" or refused; -1 when netd could
+ * not be asked or gave no answer within 5 s. */
+static int announce(const char *cmd, int *listening) {
+    char link[32], path[64], st[32];
+    int fd = open("/net/tcp/clone", O_RDWR);
+    ssize_t n;
+    /* The fd is on the conversation's data: /net/tcp/<n>/data. */
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    if (fd < 0 || (n = readlink(link, path, sizeof path - 8)) < 0) {
+        return -1;
+    }
+    path[n] = '\0';
+    char *leaf = strrchr(path, '/');
+    if (leaf == NULL || strcmp(leaf, "/data") != 0) {
+        close(fd);
+        return -1;
+    }
+    strcpy(leaf, "/ctl");
+    int ctl = open(path, O_WRONLY);
+    if (ctl < 0) {
+        close(fd);
+        return -1;
+    }
+    n = write(ctl, cmd, strlen(cmd));
+    close(ctl);
+    if (n < 0) {
+        *listening = 0;
+        return fd;
+    }
+    /* netd's answer takes the place of "cloned" in the status. */
+    strcpy(leaf, "/status");
+    for (int t = 0; t < 500; t++) {
+        int status = open(path, O_RDONLY);
+        n = status < 0 ? -1 : read(status, st, sizeof st - 1);
+        if (status >= 0) {
+            close(status);
+        }
+        if (n > 0) {
+            st[n] = '\0';
+            if (strncmp(st, "cloned", 6) != 0) {
+                *listening = strncmp(st, "listening", 9) == 0;
+                return fd;
+            }
+        }
+        usleep(10000);
+    }
+    close(fd);
+    return -1;
+}
+
+/* Whether netd answers `cmd` (`announce`) as `want` says: 1 listening, 0
+ * refused. The listener stays, in `*fd`, when `fd` is not NULL. */
+static int announces(const char *cmd, int want, int *fd) {
+    int listening = 0;
+    int l = announce(cmd, &listening);
+    if (l < 0) {
+        return 0;
+    }
+    if (fd != NULL && listening == want) {
+        *fd = l;
+    } else {
+        close(l);
+    }
+    return listening == want;
+}
+
+/* The words of `announce` (the file's head). */
+static int tcp_announce_words(void) {
+    int a, b, c;
+    if (!announces("announce ::!" WORDS_PORT " v6olny", 0, NULL)) {
+        return fail("reuseport: announce took a word that is not an option");
+    }
+    /* IPv6 alone: IPv4's any address has the port beside it. */
+    if (!announces("announce ::!" WORDS_PORT "\tv6only", 1, &a)) {
+        return fail("reuseport: announce with a tab before its option");
+    }
+    if (!announces("announce 0.0.0.0!" WORDS_PORT, 1, &b)) {
+        return fail("reuseport: the option after a tab is not in force");
+    }
+    close(a);
+    close(b);
+    /* Both: shared with one that asks the same, not with one that does not
+     * ask to share, and IPv4's is free. */
+    if (!announces("announce ::!" WORDS_BOTH_PORT " reuseport v6only", 1, &a)) {
+        return fail("reuseport: announce with both options");
+    }
+    if (!announces("announce ::!" WORDS_BOTH_PORT " reuseport v6only", 1, &b)
+        || !announces("announce ::!" WORDS_BOTH_PORT " v6only", 0, NULL)) {
+        return fail("reuseport: of both options, reuseport is not in force");
+    }
+    if (!announces("announce 0.0.0.0!" WORDS_BOTH_PORT, 1, &c)) {
+        return fail("reuseport: of both options, v6only is not in force");
+    }
+    close(a);
+    close(b);
+    close(c);
+    return 0;
+}
+
 static int tcp_reuseport_owner(const char *user, const char *password) {
     int status = 0;
     int l = reuse_listener(REUSE_PORT, 1);
@@ -869,7 +978,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
-        if (tcp_reuseport()) {
+        if (tcp_reuseport() || tcp_announce_words()) {
             return 1;
         }
         printf("[ OK ] loopback reuseport\n");

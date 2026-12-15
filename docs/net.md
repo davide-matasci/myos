@@ -254,6 +254,10 @@ answer (`listening <port>`, which names the port for port 0):
 - `announce ::!port v6only` is IPv6's alone;
 - `reuseport` after the address (before `v6only`) is `SO_REUSEPORT`.
 
+The words are set apart by blanks (spaces, tabs). A word after the address
+that is not one of the two options fails the command (`bad ctl`) and
+nothing listens: a misspelt `v6only` must not listen for IPv4 too.
+
 `bind` takes the any address, 127.0.0.0/8, ::1 or one of the host's own
 (`/net/ifaddrs`); another is `EADDRNOTAVAIL`. A port another listener
 would take the same connections on is `EADDRINUSE` at `listen` (Linux says
