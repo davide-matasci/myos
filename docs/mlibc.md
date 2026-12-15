@@ -218,9 +218,14 @@ clang knows myos by `llvm-myos.myos.patch`:
 
 There is no alternate signal stack on myos (`sigaltstack`), so LLVM is
 built without its use of one: a stack overflow in the compiler is a plain
-fault. The build (`packages/llvm/build.sh`) is CMake's cross build with
-the build machine's clang, an arch at a time in CI (`PORT_ARCH_JOBS`,
-`docs/ports.md`).
+fault. The build is CMake's cross build with the build machine's clang,
+an arch at a time in CI (`PORT_ARCH_JOBS`, `docs/ports.md`), in two
+ports: `packages/llvm-libs/build.sh` compiles LLVM, clang and lld (the
+hours), and `packages/llvm/build.sh` links the program from that port's
+objects and libraries and stages `/lib/mlibc` from mlibc and libc++ as
+they are (minutes). A change to the C library relinks the compiler and
+compiles it again only when it is to a declaration its build read
+(`docs/ports.md`, "Requirement records").
 
 ## Ports on mlibc
 

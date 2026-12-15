@@ -183,7 +183,10 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   only for what the registry lacks, the ports over a changed one in a
   second stage, once its outputs are known; a port too long for one job, WebKitGTK,
   is built and cached an arch at a time, `PORT_ARCH_JOBS` in
-  `docs/ports.md`) and `ci-runtime.yml` (build job → boot jobs).
+  `docs/ports.md`; WebKitGTK and LLVM's libraries keep a record of what
+  their build read of the ports under them, and a change to one of those
+  compiles them again only when it is to that, `PORT_REQUIRES` and
+  "Requirement records" there) and `ci-runtime.yml` (build job → boot jobs).
   A pull request's jobs read those registry caches and push nothing to
   them (nor the CI image): only a push to master, the daily run and a
   dispatch of master do. What a pull request's run builds goes from job to

@@ -1933,12 +1933,12 @@ myos_x11_dev_is_current() (
   done
 )
 
-# The llvm port's development tree as a package: nothing but that port's
-# outputs and the staging script.
+# The llvm-libs port's development tree as a package: nothing but that
+# port's outputs and the staging script.
 myos_llvm_dev_version_hash() (
   h="$(
     {
-      myos_dep_hash llvm
+      myos_dep_hash llvm-libs
       find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
     } | myos_hash
@@ -2494,25 +2494,65 @@ myos_webkitgtk_is_current() (
   done
 )
 
-# LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
-# patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
-# the tree), and the whole of mlibc and libc++, which the program links
-# and whose development files the package ships; the cross compilers its
-# build writes.
+# LLVM, clang and lld compiled for myos (packages/llvm-libs), against mlibc
+# and libc++: its patches and scripts, the LLVM pin (toolchain/libcxx's:
+# one version in the tree) and the cross compilers its build writes; and
+# what it compiles against of mlibc and libc++, their compile flavours. A
+# change to those is seldom one to what the build read of them: the port
+# keeps a requirement record (PORT_REQUIRES, "Requirement records" above),
+# for which the key is in two halves.
+myos_llvm_libs_dep_lines() {
+  myos_dep_hash mlibc compile
+  myos_dep_hash libcxx compile
+}
+myos_llvm_libs_own_inputs() {
+  sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
+  # Not its notes: they are not in what is built, and a rebuild is hours.
+  find "$(myos_port_dir llvm-libs)" -type f ! -name README.md -print0 2>/dev/null \
+    | sort -z | xargs -0 sha256sum
+  myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
+    _myos_write_cross_driver myos_sh_quote
+}
+myos_llvm_libs_version_hash() (
+  h="$({ myos_llvm_libs_dep_lines; myos_llvm_libs_own_inputs; } | myos_hash)"
+  printf '%s' "$h"
+)
+
+# Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
+# arches MYOS_LLVM_LIBS_ARCHES lists (all by default).
+if myos_self_host; then
+  MYOS_LLVM_LIBS_ARCHES="$(uname -m)"
+fi
+MYOS_LLVM_LIBS_ARCHES="${MYOS_LLVM_LIBS_ARCHES:-x86_64 aarch64 riscv64}"
+myos_llvm_libs_is_current() (
+  h="$(myos_self_host || myos_llvm_libs_version_hash)"
+  for arch in $MYOS_LLVM_LIBS_ARCHES; do
+    stamp="$MYOS_ROOT/target/.myos-llvm-libs-${arch}-version"
+    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
+    [ -f "$MYOS_ROOT/target/llvm-libs-${arch}/link/inputs" ] || return 1
+  done
+)
+
+# LLVM's compiler on myos (packages/llvm): the program linked from the
+# llvm-libs port's objects and libraries, with the development tree it
+# ships. Its script, and the whole of what it links and packages: mlibc,
+# libc++ and that port; the cross compiler its link runs. A record of the
+# lines (PORT_REQUIRES: a program's requirements are its dependencies
+# whole) says which of them a relink is for.
+myos_llvm_dep_lines() {
+  myos_dep_hash mlibc
+  myos_dep_hash libcxx
+  myos_dep_hash llvm-libs
+}
+myos_llvm_own_inputs() {
+  # Not its tests nor its notes: neither is in what is built.
+  find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
+    | sort -z | xargs -0 sha256sum
+  myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
+    _myos_write_cross_driver myos_sh_quote
+}
 myos_llvm_version_hash() (
-  h="$(
-    {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
-      sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
-      # Not its tests nor its notes: neither is in what is built, and
-      # a rebuild is hours.
-      find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-        _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
-  )"
+  h="$({ myos_llvm_dep_lines; myos_llvm_own_inputs; } | myos_hash)"
   printf '%s' "$h"
 )
 
@@ -2535,15 +2575,15 @@ myos_llvm_is_current() (
 # nightly (its source is that nightly's tarball), the port's pin, patches
 # and scripts, the std's sources (its wiring is applied to the compiler's
 # library/ and its libc patch to the vendored crate), and the whole of
-# what the programs link: mlibc, libc++, LibreSSL and the llvm port's
-# LLVM libraries; the cross compilers its build writes.
+# what the programs link: mlibc, libc++, LibreSSL and the llvm-libs
+# port's LLVM libraries; the cross compilers its build writes.
 myos_rustc_version_hash() (
   h="$(
     {
       myos_dep_hash mlibc
       myos_dep_hash libcxx
       myos_dep_hash libressl mlibc
-      myos_dep_hash llvm
+      myos_dep_hash llvm-libs
       myos_sysroot_version_hash
       sha256sum "$MYOS_ROOT/rust-toolchain.toml"
       # Not its tests nor its notes: neither is in what is built, and

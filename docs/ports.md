@@ -116,8 +116,8 @@ comes from the initramfs.
 
 ### Ports built an arch at a time
 
-A port with `PORT_ARCH_JOBS=1` (`webkitgtk`, `llvm`, `rustc`) is built by CI as
-`<name>:<arch>`, one job per arch, with `MYOS_<NAME>_ARCHES` set to that
+A port with `PORT_ARCH_JOBS=1` (`webkitgtk`, `llvm-libs`, `llvm`, `rustc`)
+is built by CI as `<name>:<arch>`, one job per arch, with `MYOS_<NAME>_ARCHES` set to that
 arch (the name in capitals, `-` as `_`). Its script builds the arches
 the variable lists (all by default) and writes a stamp per arch. The
 registry caches each arch apart; `ci-registry.sh pull <name>` pulls the
@@ -126,12 +126,27 @@ while it lacks it too waits for those jobs in the plan's second stage
 (`ports-after` in `ci-ports.yml`, "Cache keys" below), instead of
 building it in its own job; so its arches are always in the first stage,
 their key known or not. The exception is one built against another
-(`rustc` against `llvm`'s libraries): its arches wait for the second
-stage too, when the registry lacks the other's.
+(`rustc` against `llvm-libs`'s libraries, `llvm` linked from them): its
+arches wait for the second stage too, when the registry lacks the
+other's.
 
-The keys of the two compilers (`myos_llvm_version_hash`,
-`myos_rustc_version_hash`) leave their `test.sh` and `README.md` out:
-neither is in what is built, and a rebuild is one to two hours an arch.
+LLVM's compiler is two ports, so that its compiling and its linking are
+cached apart. `llvm-libs` (`PORT_LIBRARY=1`) is the hours: LLVM, clang
+and lld compiled against mlibc's and libc++'s headers, kept as LLVM's
+own libraries and headers (`dev/`, what `rustc` and `llvm-dev` take),
+clang's headers, and the objects and libraries the compiler's program is
+linked from, with the words of that link in their order (`link/`).
+`llvm` is the minutes: the program linked from those against mlibc and
+libc++ as they are now, and the development tree the package ships
+(`/lib/mlibc`), copied from the two. A fix in the C library relinks and
+repackages `llvm` and compiles nothing; a change to its headers compiles
+`llvm-libs` again only when it is to what that build read of them
+("Requirement records" below).
+
+The keys of the compilers (`myos_llvm_libs_version_hash`,
+`myos_llvm_version_hash`, `myos_rustc_version_hash`) leave their
+`test.sh` and `README.md` out: neither is in what is built, and a
+rebuild is one to two hours an arch.
 
 ## Cache keys
 
