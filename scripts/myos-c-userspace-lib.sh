@@ -518,10 +518,64 @@ myos_requires_say() (
 myos_requires_record() (
   piece="$1" dir="$2" name="${1%%:*}"
   key="$("myos_$(printf '%s' "$name" | tr - _)_version_hash")"
-  told="$(myos_requires_spec "$piece" all | python3 "$MYOS_ROOT/scripts/requires.py" record \
-    --out "$(myos_requires_stamp "$piece")" --piece "$piece" --own "$(myos_key_own "$name")" --key "$key" \
-    --build "$dir" --store "$(myos_requires_store "$piece")")" || return 1
+  rec="$(myos_requires_stamp "$piece")"
+  set -- --out "$rec" --piece "$piece" --own "$(myos_key_own "$name")" --key "$key" \
+    --build "$dir" --store "$(myos_requires_store "$piece")"
+  [ ! -f "$rec.before" ] || set -- "$@" --before "$rec.before"
+  told="$(myos_requires_spec "$piece" all | python3 "$MYOS_ROOT/scripts/requires.py" record "$@")" || return 1
+  rm -f "$rec.before"
   echo "==> $piece: recorded what its build required: $told"
+)
+
+# Before PIECE is built again: its record and its store go (what the
+# build writes is no longer what they are of). The headers the record
+# requires are kept beside it, target/.myos-<piece>-requires.before, for
+# the record of the build to come: a script that builds in a tree it
+# kept compiles what changed, the compilers' log is of those compiles,
+# and the objects of the others are still what the build before made of
+# the headers it read. A piece built before with no record (before there
+# were records, or by a build nothing watched) has all the headers of
+# every port required as they are, `H *`: nothing says what it read.
+myos_requires_forget() (
+  piece="$1" arch=""
+  case "$piece" in *:*) arch="${piece#*:}" ;; esac
+  rec="$(myos_requires_stamp "$piece")"
+  if [ -f "$rec" ] && [ -e "$rec.pulled" ]; then
+    # The registry's build, where the piece was never built: the build
+    # to come starts from nothing, and its record is of itself alone.
+    :
+  elif [ -f "$rec" ]; then
+    python3 "$MYOS_ROOT/scripts/requires.py" carry "$rec" "$rec.before" || echo 'H *' >>"$rec.before"
+  elif [ ! -f "$rec.before" ]; then
+    myos_ports_lib
+    myos_port_load "${piece%%:*}"
+    # shellcheck disable=SC2086
+    [ ! -e "$MYOS_ROOT/$(myos_port_stamp $arch)" ] || echo 'H *' >"$rec.before"
+  fi
+  rm -rf "$rec" "$rec.pulled" "$(myos_requires_store "$piece")"
+)
+
+# What a watched build of port NAME that did not end with its records
+# left in DIR: the headers its compiles read, to every piece's (their
+# objects are in the tree the next build goes on from).
+myos_requires_leftover() (
+  [ -d "$2" ] || return 0
+  myos_ports_lib
+  for piece in $(myos_port_jobs "$1"); do
+    before="$(myos_requires_stamp "$piece").before"
+    python3 "$MYOS_ROOT/scripts/requires.py" carry-log "$2/headers" "$before" || echo 'H *' >>"$before"
+  done
+)
+
+# What a build script asks the registry (scripts/ci-registry.sh
+# pull-candidate, pull-store): 1 when it has none, and when it is not
+# to be asked (MYOS_CI_REGISTRY_PULL 0 or false: a build with no
+# network).
+myos_requires_registry() (
+  case "${MYOS_CI_REGISTRY_PULL:-}" in
+    0|false|FALSE|no|NO) return 1 ;;
+  esac
+  "$MYOS_ROOT/scripts/ci-registry.sh" "$@" >&2
 )
 
 # Whether what is under target/ of PIECE, built for other keys of its
@@ -545,14 +599,27 @@ myos_requires_revalidate() (
       return 1 ;;
   esac
   own="$(myos_key_own "$name")"
+  myos_port_load "$name"
+  # shellcheck disable=SC2086
+  stamp="$MYOS_ROOT/$(myos_port_stamp $arch)"
   # No build from these sources here: the registry's last, if it has one.
   if ! { [ -f "$rec" ] && grep -F -x "own $own" "$rec" >/dev/null; }; then
     why="no build from its sources as they are, here or in the registry"
     [ ! -f "$rec" ] || why="its own sources changed"
-    if ! "$MYOS_ROOT/scripts/ci-registry.sh" pull-candidate "$piece" >&2; then
+    here=""
+    [ ! -e "$stamp" ] || here=1
+    if ! myos_requires_registry pull-candidate "$piece"; then
       myos_requires_say "$piece" recompile "$why"
       return 1
     fi
+    # (Where the piece was never built, no tree holds objects of the
+    # build this record is of: myos_requires_forget.)
+    [ -n "$here" ] || : >"$rec.pulled"
+  fi
+  # (A stamp taken away is how a build is asked for.)
+  if [ ! -e "$stamp" ]; then
+    myos_requires_say "$piece" recompile "it has no stamp"
+    return 1
   fi
   spec="$(myos_requires_spec "$piece")"
   set -- --record "$rec" --piece "$piece" --own "$own" --store "$store"
@@ -560,7 +627,7 @@ myos_requires_revalidate() (
   told="$(printf '%s\n' "$spec" | python3 "$MYOS_ROOT/scripts/requires.py" check "$@")" || status=$?
   if [ "$status" = 3 ]; then
     status=0
-    if [ -n "${told#store: }" ] && "$MYOS_ROOT/scripts/ci-registry.sh" pull-store "$piece" "${told#store: }" >&2; then
+    if [ -n "${told#store: }" ] && myos_requires_registry pull-store "$piece" "${told#store: }"; then
       told="$(printf '%s\n' "$spec" | python3 "$MYOS_ROOT/scripts/requires.py" check "$@")" || status=$?
     else
       status=1 told="recompile: a dependency changed what its programs link, and the objects to link them again are not here"
@@ -575,9 +642,6 @@ myos_requires_revalidate() (
       myos_requires_say "$piece" recompile "its record could not be checked"
       return 1 ;;
   esac
-  myos_port_load "$name"
-  # shellcheck disable=SC2086
-  stamp="$MYOS_ROOT/$(myos_port_stamp $arch)"
   printf '%s' "$key" >"$stamp.tmp.$$"
   mv -f "$stamp.tmp.$$" "$stamp"
   if ! myos_piece_is_current "$piece"; then
@@ -646,10 +710,12 @@ myos_port_reuse() {
   if [ "${MYOS_PORT_BUILDING:-}" = "$_pr_name" ]; then
     # The build itself. A record that is still here is of what the build
     # is about to replace (the script was run so by hand, nothing
-    # watching): gone, whatever comes of the build.
+    # watching): gone, whatever comes of the build, and nothing will say
+    # what this one read.
     for _pr_piece in $(myos_port_pieces "$_pr_name"); do
       if [ -e "$(myos_requires_stamp "$_pr_piece")" ] && ! myos_piece_is_current "$_pr_piece"; then
-        rm -rf "$(myos_requires_stamp "$_pr_piece")" "$(myos_requires_store "$_pr_piece")"
+        myos_requires_forget "$_pr_piece"
+        echo 'H *' >>"$(myos_requires_stamp "$_pr_piece").before"
       fi
     done
     return 1
@@ -669,23 +735,34 @@ myos_port_reuse() {
       fi
     done
   ) || exit 1
-  _pr_todo=""
+  _pr_todo="" _pr_stale=""
   for _pr_piece in $(myos_port_pieces "$_pr_name"); do
-    if ! myos_piece_is_current "$_pr_piece" && ! myos_requires_revalidate "$_pr_piece"; then
-      _pr_todo="$_pr_todo $_pr_piece"
+    if ! myos_piece_is_current "$_pr_piece"; then
+      _pr_stale=1
+      myos_requires_revalidate "$_pr_piece" || _pr_todo="$_pr_todo $_pr_piece"
     fi
   done
+  if [ -z "$_pr_stale" ]; then
+    # Every piece is current by its stamp, and the script's own test
+    # said no (tcc's and curl's look into their programs): built, as it
+    # always was.
+    for _pr_piece in $(myos_port_pieces "$_pr_name"); do
+      myos_requires_say "$_pr_piece" recompile "its build script finds its outputs wanting"
+      _pr_todo="$_pr_todo $_pr_piece"
+    done
+  fi
   if [ -z "$_pr_todo" ]; then
     return 0
   fi
   # The build, watched. What it writes is no longer what the old records
   # are of.
   _pr_dir="$MYOS_ROOT/target/.myos-build/$_pr_name"
+  myos_requires_leftover "$_pr_name" "$_pr_dir"
   rm -rf "$_pr_dir"
   mkdir -p "$_pr_dir"
   myos_requires_shims
   for _pr_piece in $_pr_todo; do
-    rm -rf "$(myos_requires_stamp "$_pr_piece")" "$(myos_requires_store "$_pr_piece")"
+    myos_requires_forget "$_pr_piece"
   done
   # Every compile writes every header it reads to the log, the same few
   # thousand lines a few thousand times: a process beside the build keeps
@@ -713,22 +790,27 @@ myos_port_reuse() {
   ) || _pr_status=$?
   kill "$_pr_compactor" 2>/dev/null || true
   wait "$_pr_compactor" 2>/dev/null || true
+  # (A build that fails leaves its log where the next one finds it:
+  # myos_requires_leftover.)
   if [ "$_pr_status" != 0 ]; then
     exit "$_pr_status"
   fi
+  _pr_whole=1
   for _pr_piece in $_pr_todo; do
+    # Without a record a piece is as a port was before there were
+    # records: built when its key next changes. (One that its build left
+    # not current, with a port under it that is not built here for every
+    # arch, is built whenever its script runs, as it always was.)
     if ! myos_piece_is_current "$_pr_piece"; then
-      echo "error: $_pr_piece: its build ended well and left it not current" >&2
-      exit 1
-    fi
-    # (Without one it is as a port was before there were records: built
-    # when its key next changes.)
-    if ! myos_requires_record "$_pr_piece" "$_pr_dir"; then
+      _pr_whole=""
+      myos_requires_say "$_pr_piece" "no record" "its build ended well and left it not current"
+    elif ! myos_requires_record "$_pr_piece" "$_pr_dir"; then
+      _pr_whole=""
       rm -rf "$(myos_requires_stamp "$_pr_piece")" "$(myos_requires_store "$_pr_piece")"
       myos_requires_say "$_pr_piece" "no record" "what its build required could not be written down (above)"
     fi
   done
-  rm -rf "$_pr_dir"
+  [ -z "$_pr_whole" ] || rm -rf "$_pr_dir"
   return 0
 }
 

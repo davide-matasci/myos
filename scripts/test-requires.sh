@@ -8,7 +8,9 @@
 # (`one`; `two`, built an arch at a time); a program over the three that
 # ships base's headers (`app`); a program whose link is not seen
 # (`opaque`) and one whose script says so (`bypath`); a program of the
-# build machine (`tool`). Each case changes
+# build machine (`tool`); a library built in a tree it keeps, whose
+# script looks into what it made (`kept`); one whose script leaves no
+# stamp (`lazy`). Each case changes
 # something and says who is built again, linked again, repackaged or
 # left as it is, and why. Its registry is a directory (the checkout's own
 # scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm and python3.
@@ -123,6 +125,18 @@ myos_tool_version_hash() (
 )
 myos_tool_is_current() (
   stamped tool "$(myos_tool_version_hash)" && [ -f "$T/tool/bin/tool" ]
+)
+myos_kept_version_hash() (
+  { sources kept; myos_dep_hash base compile; } | myos_hash
+)
+myos_kept_is_current() (
+  stamped kept "$(myos_kept_version_hash)" && [ -f "$T/kept/lib/libkept.a" ]
+)
+myos_lazy_version_hash() (
+  sources lazy | myos_hash
+)
+myos_lazy_is_current() (
+  stamped lazy "$(myos_lazy_version_hash)" && [ -d "$T/lazy" ]
 )
 EOF
 
@@ -295,6 +309,42 @@ cat >"$ROOT/packages/tool/src/tool.c" <<'EOF'
 #include <base.h>
 int main(void) { return BASE_VERSION - 1; }
 EOF
+
+# Built in a tree it keeps, as a build system does: a file is compiled
+# when it is newer than its object. Its script's first test looks into
+# the archive too (as tcc's and curl's into their programs).
+port kept '
+mkdir -p "$work" "$T/kept/lib"
+for f in a b; do
+  if [ ! -f "$work/$f.o" ] || [ "$src/$f.c" -nt "$work/$f.o" ]; then
+    $CC -I"$T/base/include" -c "$src/$f.c" -o "$work/$f.o"
+    echo "kept:$f" >>"$ROOT/built"
+  fi
+done
+rm -f "$T/kept/lib/libkept.a"
+ar rcsD "$T/kept/lib/libkept.a" "$work/a.o" "$work/b.o"
+myos_kept_version_hash >"$T/.myos-kept-version"
+' 'PORT_LIBRARY=1' 'PORT_DEPS="base"' 'PORT_OUTPUTS="kept"' 'PORT_READY="kept/lib/libkept.a"'
+sed 's|^if myos_kept_is_current|if { myos_kept_is_current \&\& [ -s "$T/kept/lib/libkept.a" ]; }|' \
+  "$ROOT/packages/kept/build.sh" >"$ROOT/packages/kept/build.sh.new"
+grep -q -e '-s "$T/kept/lib/libkept.a"' "$ROOT/packages/kept/build.sh.new"
+mv "$ROOT/packages/kept/build.sh.new" "$ROOT/packages/kept/build.sh"
+chmod +x "$ROOT/packages/kept/build.sh"
+cat >"$ROOT/packages/kept/src/a.c" <<'EOF'
+#include <base/point.h>
+int kept_a(struct base_point *p) { return p->x; }
+EOF
+cat >"$ROOT/packages/kept/src/b.c" <<'EOF'
+#include <base/box.h>
+long kept_b(struct base_box *b) { return b->w; }
+EOF
+
+# Its build leaves no stamp: never current.
+port lazy '
+mkdir -p "$T/lazy"
+echo lazy >>"$ROOT/built"
+' 'PORT_OUTPUTS="lazy"'
+echo 'nothing' >"$ROOT/packages/lazy/src/lazy.txt"
 
 # ---- The cases ------------------------------------------------------------------
 
@@ -518,6 +568,18 @@ expect "nothing is reused without its record or its outputs" "base one two:aarch
   "==> one: recompile: no build from its sources as they are, here or in the registry" \
   "==> two:x86_64: reuse: base changed" "==> two:aarch64: recompile: its outputs are not all here" \
   "==> app: repackage: base changed"
+# Built over what a build with no record left: nothing says what that
+# build read and what of it is still in the tree, so every header of the
+# ports under it is required as it is.
+grep -q '^H base ' "$T/.myos-one-requires" \
+  || fail "the record of a port built again without one requires only what this build read"
+[ ! -e "$T/.myos-one-requires.before" ] || fail "what the record holds was kept beside it"
+# (From nothing, for the cases below: its record is of what it read.)
+rm -rf "$T/one" "$T/one-build" "$T/.myos-one-version" "$T/.myos-one-outputs" "$T/.myos-one-requires"
+build_all
+if grep -q '^H base ' "$T/.myos-one-requires"; then
+  fail "a port built from nothing requires every header"
+fi
 
 # The declaration stays and the function goes: the headers say nothing.
 cp "$ROOT/packages/base/src/base.c" "$tmp/base.c"
@@ -553,13 +615,15 @@ key="$(sed -n 's/^store //p' "$T/.myos-app-requires")"
   tar -cf "registry/app.relink-$key.tar" target/.myos-app-relink
 )
 wipe_app() {
-  rm -rf "$T/app" "$T/.myos-app-version" "$T/.myos-app-outputs" "$T/.myos-app-requires" "$T/.myos-app-relink"
+  rm -rf "$T/app" "$T/.myos-app-version" "$T/.myos-app-outputs" "$T/.myos-app-requires" "$T/.myos-app-relink" \
+    "$T/.myos-app-requires.pulled" "$T/.myos-app-requires.before"
 }
 wipe_app
 build_all
 expect "the registry's build from the same sources is reused" "" \
   "registry: app.req-" "==> app: reuse: nothing it was built from changed"
 [ ! -e "$T/.myos-app-relink" ] || fail "the objects of its links were fetched for nothing"
+[ -e "$T/.myos-app-requires.pulled" ] || fail "the registry's build, where there was none, is not known as that"
 wipe_app
 edit base/src/base.c 's/return b + a;/return a + b;/'
 build_all
@@ -574,6 +638,20 @@ edit base/src/base.c 's/return a + b;/return a + b + 0;/'
 build_all
 expect "or compiled where the registry has no objects" "base app opaque" \
   "==> app: recompile: a dependency changed what its programs link, and the objects to link them again are not here"
+# (Built from nothing after the registry's: a record of itself alone.)
+if [ -e "$T/.myos-app-requires.pulled" ] || [ -e "$T/.myos-app-requires.before" ]; then
+  fail "the build after the registry's left what it carried"
+fi
+wipe_app
+MYOS_CI_REGISTRY_PULL=0
+export MYOS_CI_REGISTRY_PULL
+build_all
+unset MYOS_CI_REGISTRY_PULL
+expect "and the registry is not asked where it is turned off" "app" \
+  "==> app: recompile: no build from its sources as they are"
+if grep -q '^registry:' "$tmp/log"; then
+  fail "the registry was asked with MYOS_CI_REGISTRY_PULL=0"
+fi
 
 # A build that fails: its status, and nothing that says the port is built.
 cp "$ROOT/packages/one/src/one.c" "$tmp/one.c"
@@ -584,9 +662,52 @@ fi
 if [ -e "$T/.myos-one-requires" ] || (myos_one_is_current); then
   fail "a build that failed left the port as built"
 fi
+# (What it compiled before it failed may be in its tree: its log stays
+# for the record of the build that goes on from there.)
+[ -s "$T/.myos-build/one/headers" ] || fail "a build that failed left no log of what it read"
 cp "$tmp/one.c" "$ROOT/packages/one/src/one.c"
 build_all
 expect "and is built when it can be" "one"
+if [ -e "$T/.myos-build/one" ] || [ -e "$T/.myos-one-requires.before" ] \
+  || ! grep -q '^h base target/base/include/base/point.h ' "$T/.myos-one-requires"; then
+  fail "the build after one that failed left its record or its log wrong"
+fi
+
+# A script that builds in a tree it keeps compiles what changed: the
+# record is of what every object in the tree read, not of this build's
+# compiles alone.
+must_build kept
+expect "a port built in a tree it keeps" "kept:a kept:b" "==> kept: recorded what its build required: "
+edit kept/src/a.c 's/return p->x;/return p->x + 0;/'
+must_build kept
+expect "is compiled where it changed" "kept:a" "==> kept: recompile: its own sources changed"
+grep -q '^h base target/base/include/base/box.h ' "$T/.myos-kept-requires" \
+  || fail "the record of a build in a kept tree forgot what the build before read"
+edit base/src/box.h 's/long h; long w;/long w; long h;/'
+must_build base kept
+expect "and still requires what its other objects read" "base" \
+  "==> kept: recompile: base: target/base/include/base/box.h"
+
+# Current by its stamp, and its script's own test says no: built, as
+# before there were records.
+: >"$T/kept/lib/libkept.a"
+must_build kept
+expect "a port its own script finds wanting is built" "" \
+  "==> kept: recompile: its build script finds its outputs wanting"
+[ -s "$T/kept/lib/libkept.a" ] || fail "the port its script found wanting was not built"
+
+# A stamp taken away asks for a build, whatever the record says.
+rm "$T/.myos-kept-version"
+must_build kept
+expect "a stamp taken away is a build asked for" "" "==> kept: recompile: it has no stamp"
+(myos_kept_is_current) || fail "the port whose stamp was taken away was not built"
+
+# A build that ends well and leaves its port not current (here: no
+# stamp) ends well, with no record.
+must_build lazy
+expect "a build that leaves its port not current still ends well" "lazy" \
+  "==> lazy: no record: its build ended well and left it not current"
+[ ! -e "$T/.myos-lazy-requires" ] || fail "a port that is not current has a record"
 
 if [ "$failed" = 0 ]; then
   echo "requirement records: all passed"

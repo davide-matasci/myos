@@ -42,6 +42,10 @@
 #   GITHUB_REPOSITORY         owner/repo (default davide-matasci/myos)
 #   MYOS_CI_REGISTRY_PUSH     false/0 skips push (pull requests: their jobs
 #                             have no token that writes to the registry)
+#   MYOS_CI_REGISTRY_PULL     false/0: a build script asks the registry nothing
+#                             (pull-candidate, pull-store: a port that is
+#                             not current is built from what is here; for
+#                             a build with no network, docs/ports.md)
 #   MYOS_CI_STORE             a directory of pieces the earlier jobs of the
 #                             same run built (relative to the checkout):
 #                             asked where the registry has nothing
@@ -220,20 +224,31 @@ requires_piece() (
   myos_port_load "${1%%:*}" 2>/dev/null
 )
 
-# The artifact at REF, unpacked into the checkout: 0, or 1 when the
-# registry has none (or it is not whole).
+# The artifact at REF, unpacked into the checkout: 0; 2 when the registry
+# has none, and nothing here was touched; 1 when it could not be
+# unpacked whole. With PIECE, in the place of what is here of that
+# piece, not over it: the files of a build from other sources that it
+# does not have are no part of it.
 pull_ref() (
-  ref="$1"
-  ensure_oras
+  ref="$1" piece="${2:-}"
+  ensure_oras || return 2
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] && ! oras_login; then
-    return 1
+    return 2
   fi
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
-  status=1
+  status=2
   if oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
     for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
       [ -f "$f" ] || continue
+      status=1
       mkdir -p "$ROOT/target"
+      if [ -n "$piece" ]; then
+        for member in $(port_members "$piece"); do
+          case "$member" in
+            target/?*) rm -rf "${ROOT:?}/$member" ;;
+          esac
+        done
+      fi
       tar -C "$ROOT" --zstd --no-same-owner -xf "$f" 2>/dev/null && status=0
       break
     done
@@ -252,13 +267,15 @@ cmd_candidate() (
   requires_piece "$port" || return 1
   ref="$(registry_ref "$port" "req-$(myos_key_own "${port%%:*}")")"
   rec="$(myos_requires_stamp "$port")"
-  if pull_ref "$ref" && [ -f "$rec" ]; then
+  status=0
+  pull_ref "$ref" "$port" || status=$?
+  if [ "$status" = 0 ] && [ -f "$rec" ]; then
     rewrite_manifest_paths "$port"
     echo "registry candidate ${port}: a build from the same sources, for other dependencies"
     return 0
   fi
-  # (Not whole: nothing a record could speak for.)
-  rm -f "$rec"
+  # (Unpacked and not whole: nothing a record could speak for.)
+  [ "$status" = 2 ] || rm -f "$rec"
   echo "registry candidate ${port}: none"
   return 1
 )
@@ -643,6 +660,11 @@ cmd_pull() (
     return 0
   fi
   mkdir -p "$ROOT/target"
+  # (A record that is here is of the build that is here: the artifact
+  # brings its own, or was packed without one.)
+  if requires_piece "$port"; then
+    rm -f "$(myos_requires_stamp "$port")"
+  fi
   if ! tar -C "$ROOT" --zstd --no-same-owner -xf "$tarball" 2>/dev/null; then
     rm -rf "$tmp"
     mark_force_replace "$port" "$hash"

@@ -48,7 +48,9 @@ void base_free(struct base_point *p);
 def verdict(old, new, seen=None):
     """None when a build that read OLD can keep what it built now that the
     header is NEW, else the reason."""
-    names = requires.Names.of(set(requires.IDENT.findall(old)) | set(seen or ()))
+    names = set(seen or ())
+    requires.scan(old, names, set())
+    names = requires.Names.of(names)
     return requires.compatible([c.fp for c in requires.chunks(old)], requires.chunks(new), names)
 
 
@@ -106,6 +108,37 @@ class Headers(unittest.TestCase):
         self.differs(BASE.replace(b"int base_add(int a, int b);", b"#ifdef BASE_EXTRAS\nint base_add(int a, int b);\n#endif"))
         self.differs(BASE.replace(b"#ifndef BASE_H", b"#ifndef BASE_H_"))
 
+    def test_a_conditional_added_around_what_was_there(self):
+        # The guard closed early and opened again: what was read is now
+        # what the compiler skips, under an #ifndef that says the same.
+        old = b"#ifndef G_H\n#define G_H\nstruct s { int a; };\nint f(struct s *);\n#endif\n"
+        new = (b"#ifndef G_H\n#define G_H\nstruct s { long a; int b; };\n#endif\n"
+               b"#ifndef G_H\nstruct s { int a; };\nint f(struct s *);\n#endif\n")
+        self.assertIn("gone or changed", verdict(old, new))
+        # An #else, an #endif or an #if that was not there, around a declaration that was.
+        self.differs(BASE.replace(b"int base_add", b"#else\nint base_add"))
+        self.differs(BASE.replace(b"int base_add", b"#endif\n#ifndef BASE_H\nint base_add"))
+        self.differs(BASE.replace(b"int base_add", b"#endif\nint base_add"), why="do not pair")
+        self.differs(BASE.replace(b"int base_add", b"#ifdef BASE_EXTRAS\nint base_add"), why="do not pair")
+        # A block under the condition of one that was there, before it or
+        # after it, is only a block added.
+        block = b"#ifdef __cplusplus\nextern int base_cxx;\n#endif\n"
+        self.same(BASE.replace(b"#ifdef __cplusplus\nextern \"C\"", block + b"#ifdef __cplusplus\nextern \"C\"", 1))
+        self.same(BASE.replace(b"#define BASE_SWAP", block + b"#define BASE_SWAP"))
+        self.same(BASE.replace(b"#ifdef __cplusplus\nextern \"C\"", block + b"#ifdef __cplusplus\nextern \"C\"", 1)
+                  .replace(b"#define BASE_SWAP", block + b"#define BASE_SWAP"))
+
+    def test_a_macro_of_a_pasted_name(self):
+        # No header spells __NEED_wide: one makes it of two names.
+        old = b"#define NEED(x) defined(__NEED_##x)\n#if NEED(wide)\ntypedef long T;\n#else\ntypedef int T;\n#endif\n"
+        self.assertIn("##", verdict(old, b"#define __NEED_wide 1\n" + old))
+        self.assertIsNone(verdict(old, b"#define OTHER 1\n" + old))
+        cat = b"#define CAT(a, b, c) a##b##c\n#if CAT(HAVE_, INT, 8)\nint x;\n#endif\n"
+        self.assertIn("HAVE_INT8", verdict(cat, b"#define HAVE_INT8 1\n" + cat))
+        # Where nothing pastes, the name is no name the build had seen.
+        plain = b"#define HAVE_ 1\nint INT;\n"
+        self.assertIsNone(verdict(plain, b"#define HAVE_INT 1\n" + plain))
+
     def test_additions_that_act_on_what_follows(self):
         for line in (b"#include <stdint.h>", b"#undef BASE_MAX", b"#pragma pack(1)", b"#error no", b"#include_next <base.h>"):
             self.differs(BASE.replace(b"typedef", line + b"\ntypedef"), why="acts on what follows")
@@ -113,6 +146,12 @@ class Headers(unittest.TestCase):
         self.differs(BASE.replace(b"enum base_kind", b"extern \"C\" {\nenum base_kind"))
         self.differs(BASE.replace(b"enum base_kind", b"}\nenum base_kind"))
         self.differs(BASE.replace(b"enum base_kind", b"template <class T> struct base_t { T v; };\nenum base_kind"))
+        # A declaration that is more than itself to the ones after it.
+        self.differs(BASE.replace(b"struct base_point", b"_Pragma(\"pack(push, 1)\") extern int base_added;\nstruct base_point", 1),
+                     why="acts on what follows")
+        self.differs(BASE.replace(b"enum base_kind", b"using namespace other;\nenum base_kind"), why="acts on what follows")
+        self.differs(BASE.replace(b"int base_add", b"int base_new(int) __asm__(\"base_new64\");\nint base_add"),
+                     why="acts on what follows")
         # Tokens with no end of their own: they would run into the next declaration.
         self.differs(BASE.replace(b"#ifdef __cplusplus\nextern", b"__attribute__((packed))\n#ifdef __cplusplus\nextern", 1))
 
@@ -164,6 +203,13 @@ class Paths(unittest.TestCase):
             # From a build directory below another one, and back up through it.
             self.assertIn("target/p/include/p.h", requires.logged("../sub/../../p/include/./p.h"))
             self.assertEqual(requires.logged("../.."), [])
+            # The checkout by another name than the compilers have for it.
+            tmp = os.path.realpath(tempfile.mkdtemp(prefix="myos-requires-test."))
+            self.addCleanup(shutil.rmtree, tmp)
+            os.makedirs(os.path.join(tmp, "real/target/p"))
+            os.symlink("real", os.path.join(tmp, "link"))
+            requires.ROOT = os.path.join(tmp, "link")
+            self.assertEqual(requires.logged(os.path.join(tmp, "real/target/p/p.h")), ["target/p/p.h"])
         finally:
             requires.ROOT = root
 
@@ -249,6 +295,7 @@ class Tree(unittest.TestCase):
         self.old_root, requires.ROOT = requires.ROOT, self.root
         self.addCleanup(setattr, requires, "ROOT", self.old_root)
         self.dep_line = "1"
+        self.put("target/quiet/share/quiet.txt", "quiet\n")
 
     def put(self, path, text):
         full = os.path.join(self.root, path)
@@ -279,7 +326,8 @@ class Tree(unittest.TestCase):
         subprocess.run(["ar", "rcs", full, os.path.join(self.root, "t.o")], check=True, stderr=subprocess.DEVNULL)
 
     SPEC = ("image IMAGE\nline outputs-compile:dep:%s\nline outputs:quiet:%s\n"
-            "root dep target/dep\nroot dep target/dep-host\nown target/own\nother other target/other\n")
+            "root dep target/dep\nroot dep target/dep-host\nroot quiet target/quiet\n"
+            "own target/own\nother other target/other\n")
 
     def spec(self, dep=None, quiet="1", image="IMAGE"):
         return (self.SPEC % (dep or self.dep_line, quiet)).replace("IMAGE", image)
@@ -297,9 +345,11 @@ class Tree(unittest.TestCase):
             sys.stdin = old
         return status, out.getvalue().strip()
 
-    def record(self, spec=None):
+    def record(self, spec=None, before=None):
         args = {"--out": os.path.join(self.root, "record"), "--piece": "own", "--own": "OWN", "--key": "KEY",
                 "--build": os.path.join(self.root, "build"), "--store": os.path.join(self.root, "store")}
+        if before:
+            args["--before"] = os.path.join(self.root, before)
         return self.run_tool(requires.record, args, spec or self.spec())
 
     def check(self, dep="2", own="OWN", piece="own", spec=None, **more):
@@ -438,7 +488,7 @@ class Records(Tree):
         body = self.body()
         self.put("record", body + "later something\n")
         self.assertEqual(self.check()[0], 1)
-        self.put("record", body.replace("myos-requires 2", "myos-requires 1"))
+        self.put("record", body.replace(requires.VERSION, "myos-requires 1"))
         self.assertEqual(self.check(), (1, "recompile: no record of what its build required"))
         # One cut short.
         self.put("record", "".join(line for line in body.splitlines(True) if not line.startswith("names ")))
@@ -465,6 +515,55 @@ class Records(Tree):
         self.put("target/other/include/other.h", "long other;\nint another;\n")
         status, why = self.check()
         self.assertEqual((status, why.split(": a declaration")[0]), (1, "recompile: other: target/other/include/other.h"))
+
+    def test_a_dependency_none_of_whose_outputs_is_here(self):
+        # Nothing could be required of it: no record is written of a
+        # build over it, and none speaks for one.
+        shutil.rmtree(os.path.join(self.root, "target/quiet"))
+        self.assertEqual(self.check(dep="1"), (1, "recompile: quiet: none of its outputs is here"))
+        status, why = self.record()
+        self.assertEqual(status, 2)
+        self.assertIn("quiet: none of its outputs is here", why)
+
+    def test_a_build_in_a_tree_it_kept(self):
+        # The second build compiled one file again, and its log is of
+        # that compile: what the first read is still required.
+        before = os.path.join(self.root, "before")
+        self.assertEqual(requires.carry(os.path.join(self.root, "record"), before), 0)
+        self.put("build/headers", os.path.join(self.root, "target/dep/include/dep/kinds.h") + "\n")
+        self.assertEqual(self.record()[0], 0)
+        self.assertNotIn("\nh dep target/dep/include/dep.h ", self.body())
+        self.assertEqual(self.record(before="before")[0], 0)
+        self.assertIn("\nh dep target/dep/include/dep.h ", self.body())
+        self.assertIn("\nh dep target/dep/include/dep/kinds.h ", self.body())
+        self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { long a; };\n")
+        self.assertEqual(self.check()[0], 1)
+        # A build before of which nothing says what it read (no log, or a
+        # record that cannot be read): every header, as it was.
+        self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { int a; };\nint dep_f(struct dep_s *s);\nint dep_g(void);\n")
+        for first in ("unlogged", "unreadable"):
+            os.remove(before)
+            if first == "unlogged":
+                os.remove(os.path.join(self.root, "build/headers"))
+                self.assertEqual(self.record()[0], 0)
+            else:
+                self.put("record", "myos-requires 1\n")
+            self.assertEqual(requires.carry(os.path.join(self.root, "record"), before), 0)
+            self.put("build/headers", os.path.join(self.root, "target/dep/include/dep/kinds.h") + "\n")
+            self.assertEqual(self.record(before="before")[0], 0)
+            self.assertIn("\nH dep ", self.body())
+            self.put("target/dep/include/dep/unread.h", "struct dep_unread { long a; };\n")
+            self.assertEqual(self.check()[0], 1, first)
+            self.put("target/dep/include/dep/unread.h", "struct dep_unread { int a; };\n")
+
+    def test_the_log_of_a_build_that_did_not_end(self):
+        # What it compiled is in the tree the next build goes on from.
+        before = os.path.join(self.root, "before")
+        self.assertEqual(requires.carry_log(os.path.join(self.root, "build/headers"), before), 0)
+        self.put("build/headers", os.path.join(self.root, "target/dep/include/dep/kinds.h") + "\n")
+        self.assertEqual(self.record(before="before")[0], 0)
+        self.assertIn("\nh dep target/dep/include/dep.h ", self.body())
+        self.assertNotIn("\nH dep ", self.body())
 
     def test_compiles_that_were_not_logged(self):
         # No header of the dependency seen read (a build without clang,
@@ -503,12 +602,15 @@ class Links(Tree):
         self.env = dict(os.environ, MYOS_ROOT=self.root, MYOS_LINK_LOG=os.path.join(self.root, "build"),
                         PATH=os.path.dirname(shim) + os.pathsep + os.environ["PATH"])
 
-    def link(self, out="target/own/bin/prog", obj="work/main.o", strip="-s", watched=True, more=(), source=None):
+    def link(self, out="target/own/bin/prog", obj="work/main.o", strip="-s", watched=True, more=(), source=None,
+             libdirs=("target/dep/lib",)):
         """As a build script does: from the checkout, by relative paths."""
         self.compile(obj, source or self.MAIN)
         os.makedirs(os.path.dirname(os.path.join(self.root, out)), exist_ok=True)
-        cmd = ["ld.lld" if watched else LLD, "-o", out, "--entry=_start", "-z", "max-page-size=4096", obj,
-               "-L", "target/dep/lib", "-ldep"] + list(more)
+        cmd = ["ld.lld" if watched else LLD, "-o", out, "--entry=_start", "-z", "max-page-size=4096", obj]
+        for d in libdirs:
+            cmd += ["-L", d]
+        cmd += ["-ldep"] + list(more)
         subprocess.run(cmd, cwd=self.root, env=self.env, check=True)
         if strip:
             subprocess.run([STRIP, strip, os.path.join(self.root, out)], check=True)
@@ -574,6 +676,18 @@ class Links(Tree):
         self.assertNotIn("prog.map", body)
         self.assertEqual(len(os.listdir(os.path.join(self.root, "store"))), 2)
 
+    def test_a_strip_that_rewrites_the_program_headers(self):
+        # GNU strip writes the table of program headers again, inside
+        # what is loaded: the program is still its link's, stripped so.
+        gnu = shutil.which("strip")
+        if not gnu or b"GNU" not in subprocess.run([gnu, "--version"], stdout=subprocess.PIPE).stdout:
+            self.skipTest("no GNU strip here")
+        self.link(strip=None)
+        subprocess.run([gnu, "-s", os.path.join(self.root, "target/own/bin/prog")], check=True)
+        status, told = self.record()
+        self.assertEqual((status, "1 of 1 programs can be linked again" in told), (0, True), told)
+        self.assertIn("\nl 1 strip -s target/own/bin/prog\n", self.body())
+
     def test_a_link_that_fails_now(self):
         self.built()
         self.archive("target/dep/lib/libdep.a", "int dep_other(void) { return 1; }\n")
@@ -581,6 +695,39 @@ class Links(Tree):
         self.assertEqual(status, 1)
         self.assertIn("recompile: linking target/own/bin/prog again failed:", why)
         self.assertIn("dep_f", why)
+
+    def test_a_library_that_is_now_found_elsewhere(self):
+        # Linked again, the program would be of another file than the
+        # record says it reads: no link the record can speak for.
+        self.put("target/dep/early/README", "nothing yet\n")
+        self.link(libdirs=("target/dep/early", "target/dep/lib"))
+        self.assertEqual(self.record()[0], 0)
+        self.assertIn("\nr 1 ld.lld\n", self.body())
+        before = self.get("target/own/bin/prog")
+        self.archive("target/dep/early/libdep.a", "int dep_f(void *s) { return 77; }\n")
+        self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 12345; }\n")
+        status, why = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("no longer reads the files it read", why)
+        self.assertIn("target/dep/early/libdep.a", why)
+        self.assertEqual(self.get("target/own/bin/prog"), before)
+
+    def test_a_copy_that_goes_while_a_link_reads_it(self):
+        # The archive the program links is the port's copy of the
+        # dependency's, shipped with its directory.
+        os.makedirs(os.path.join(self.root, "target/own/sdk/lib"))
+        shutil.copy(os.path.join(self.root, "target/dep/lib/libdep.a"), os.path.join(self.root, "target/own/sdk/lib/libdep.a"))
+        self.link(libdirs=("target/own/sdk/lib",))
+        self.assertEqual(self.record()[0], 0)
+        body = self.body()
+        self.assertIn("\nt dep target/dep/lib target/own/sdk/lib\n", body)
+        self.assertRegex(body, r"\nx 1 self [0-9a-f]{64} \S+ target/own/sdk/lib/libdep.a\n")
+        os.remove(os.path.join(self.root, "target/dep/lib/libdep.a"))
+        self.put("target/dep/lib/libother.a", "!<arch>\n")
+        status, why = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("target/own/sdk/lib/libdep.a is gone from dep", why)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "target/own/sdk/lib/libdep.a")))
 
     def test_without_the_store(self):
         self.built()

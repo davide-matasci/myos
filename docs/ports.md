@@ -353,7 +353,11 @@ After the first three the port is current and its record is of the
 dependencies as they are now; when its outputs did not change (`reuse`),
 neither does its output hash, and nothing over it has another key. A
 port is never reused without its record, with an output missing, or
-with a requirement that fails: the answer is then `recompile`.
+with a requirement that fails: the answer is then `recompile`. So it is
+for a port whose stamp was taken away (`rm target/.myos-<name>-version`
+asks for a build, as it always did), and for one that is current by its
+stamp while its script's own test says no (tcc's and curl's look into
+their programs).
 
 A key has two halves for this (`myos_hash`): the lines of the ports it
 is built against (`myos_dep_hash`'s `outputs[-<flavour>]:<piece>:<hash>`)
@@ -376,9 +380,15 @@ child of itself with its compiles and links watched
   conditional blocks, and lose comments; it may not change or lose a
   declaration the build read (a struct's layout, an inline function's
   body, a macro's value, a prototype), define a macro whose name the
-  build had seen as an identifier (it would expand in what was read),
-  or gain an `#include`, `#undef`, `#pragma` or `#error` outside what
-  was there. A header that was not there and is named as one the build
+  build had seen as an identifier (it would expand in what was read) or
+  that a `##` of the headers read could make of such names, or gain an
+  `#include`, `#undef`, `#pragma` or `#error` outside what was there. A
+  conditional is one that was there, with its `#else` and `#endif`, or
+  an added one around added lines alone: a declaration that was read
+  does not count as there under an `#if` that was not (the compiler may
+  no longer read it). An added declaration that is more than itself to
+  the ones after it fails too: a template, a `_Pragma`, a `using`, an
+  `asm` label. A header that was not there and is named as one the build
   read, or that a read header asks for with `__has_include`, fails too
   (`n`, `i` lines). A header of a port the key does not name (a library
   under one it does) is required the same way.
@@ -420,6 +430,20 @@ child of itself with its compiles and links watched
 - **`image`**, the hash of the `Dockerfile`, only where the outputs hold
   a program of the build machine.
 
+A record is of every compile whose object may still be in the port's
+build tree, not of the last build's alone. A script that builds in a
+tree it keeps (ninja, cargo) compiles what changed, and the log is of
+those compiles: so before a port is built again, the headers its record
+requires are set aside (`target/.myos-<piece>-requires.before`) and the
+new record requires them too; the log of a build that failed stays for
+the next one the same way. A port that was built here with no record
+(before there were records, by a build nothing watched, or with a
+record of another format) has every header of the ports under it
+required as it is (`H`), and stays so while it is built in that tree:
+nothing says what its objects read. Only the registry's build, pulled
+where the port was never built, is followed by a build from nothing,
+whose record is of itself alone.
+
 A requirement is conservative where the watch cannot see. A macro's
 value that changed in a header the build read fails the requirement
 whether or not the port's sources use the macro (a version number, in a
@@ -428,19 +452,32 @@ says what a source file expanded. A port none of
 whose headers were logged for a dependency (a Rust program, a port that
 only stages another's files, or a compiler that is not clang, such as
 tcc building its own runtime) takes all that dependency's headers as
-they are (`H`). A program no kept link
+they are (`H`). A compile that the environment does not reach
+(`env -i`), or that is not clang's driver (bindgen), logs nothing, and
+is covered only where none of a port's compiles logged. A program no
+kept link
 reproduces (linked by a path the watch is not in, or changed after its
 link by something that is not a strip) is recorded as such (`o`), with a
 digest of everything linkable of each dependency (`k`): any change to
 those compiles the port again. A build script that must run a linker by
 its path names it through `myos_watched_linker` (rustc's, for the Rust
 compiler it builds). The record says how many programs can be linked
-again, and names the ones that cannot, when it is written.
+again, and names the ones that cannot, when it is written. A link run
+again has to read the files the record says it read: one that now finds
+a library elsewhere (a new one earlier in its search path) is
+`recompile`. No record is written of a build over a port none of whose
+outputs is there, and none speaks for one.
 
 What a record does not see: an object of a dependency inside one of the
 port's own objects (a relocatable link, `ld -r`; no port makes one of
 another's); a file is a copy by its content and name, not by having been
-seen copied; a Rust program's use of the libc is through the `std`
+seen copied, so a header or an archive of the port's own that is,
+byte for byte and under the same name, a dependency's is taken for a
+copy of it and follows it (any other such file is required as it was);
+a macro in an added declaration that expands to a pragma; a new library
+of a name a program links, where its link would now find it first, while
+the one it read is unchanged (the program is the one that was built,
+not the one a build would make); a Rust program's use of the libc is through the `std`
 port's own declarations, which no header check reads (they change with
 the sysroot, which is in the port's own half). The Rust sysroot, the
 kernels and the Linux layer keep no record: they are keyed by their
@@ -459,9 +496,14 @@ Where a port is not current and no build from its sources is under
 `target/` (a CI job, a fresh clone), its build script takes that last
 build (`ci-registry.sh pull-candidate`) and asks its record, and fetches
 the store only when the answer needs a link (`pull-store`); no candidate,
-or no store when one is needed, is `recompile`. A plain pull
+or no store when one is needed, is `recompile`. The candidate takes the
+place of what is there of the port, not a place beside it. A plain pull
 (`ci-registry.sh pull`) never takes a candidate: what it leaves under
-`target/` is current or absent, and only a build script decides more.
+`target/` is current or absent, and only a build script decides more
+(the record it leaves is the artifact's own, or none). With
+`MYOS_CI_REGISTRY_PULL=0` a build script asks the registry nothing: for
+a build with no network, where each port that is not current would wait
+for it.
 So in CI a change to the libc starts the jobs of the ports over it as
 before (their keys changed), and each ends in a pull, a check and, for a
 program, a link, in place of a build; a pull request's jobs read
@@ -474,7 +516,8 @@ it: the header rules and the record's answers on small trees
 build scripts as the real ones, changed case by case: an addition to a
 library's header that nobody uses, a fix in its C, a struct one
 dependent compiles against, a new header a dependent ships, the CI
-image, a function removed, a build fetched from the registry.
+image, a function removed, a build fetched from the registry, a build
+that fails, a port built in a tree it keeps.
 
 ## What reads the descriptors
 
