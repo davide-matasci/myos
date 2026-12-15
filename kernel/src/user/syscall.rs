@@ -1934,6 +1934,9 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
     // tmpfs file no name reaches, made here and living by its references
     // (the regions of this process and, after a fork, its children's).
     let anon_shared = flags & MAP_ANON != 0 && flags & MAP_SHARED != 0;
+    // The file and what its fd allows, read once: `fd` may be another
+    // file by the next look (a thread's `dup2`).
+    let mut fd_writable = false;
     let file = if flags & MAP_ANON != 0 {
         None
     } else {
@@ -1941,8 +1944,11 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
             return SYSERR;
         }
         // Mapping a file reads it.
-        match task::fd_file_node(fd as usize).filter(|_| task::fd_readable(fd as usize)) {
-            Some(node) => Some(node),
+        match task::fd_mapped(fd as usize).filter(|f| f.readable) {
+            Some(f) => {
+                fd_writable = f.writable && !f.append_only;
+                Some(f.node)
+            }
             None => return SYSERR,
         }
     };
@@ -1960,14 +1966,13 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
         // at its open). An append-only fd's writes go to the end of the
         // file (docs/security.md): a store through a shared mapping would
         // go wherever the page is, over what is there.
-        let writable = task::fd_writable(fd as usize) && !task::fd_append_only(fd as usize);
-        if !writable && prot & PROT_WRITE != 0 {
+        if !fd_writable && prot & PROT_WRITE != 0 {
             return SYSERR;
         }
         if device {
             // Nor may `mprotect` make the device's pages writable later.
-            readonly = if writable { 0 } else { task::MMAP_READONLY };
-        } else if writable {
+            readonly = if fd_writable { 0 } else { task::MMAP_READONLY };
+        } else if fd_writable {
             shared = task::MMAP_SHARED;
         }
     } else if !device && flags & MAP_PRIVATE == 0 && flags & MAP_FIXED == 0 {

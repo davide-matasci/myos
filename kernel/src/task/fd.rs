@@ -145,33 +145,6 @@ fn open_file_readable(id: usize) -> bool {
     matches!(OPEN_FILES.lock().get(id), Some(f) if f.readable)
 }
 
-/// Whether file `fd` was opened for reading (a terminal or pipe end is).
-pub fn fd_readable(fd: usize) -> bool {
-    match with_process_mut(|t| t.fds.get(fd).copied()) {
-        Some(FdEntry::File(id)) => open_file_readable(id),
-        Some(FdEntry::Empty) | None => false,
-        Some(_) => true,
-    }
-}
-
-/// Whether file `fd` was opened for writing (a terminal or pipe end is).
-pub fn fd_writable(fd: usize) -> bool {
-    match with_process_mut(|t| t.fds.get(fd).copied()) {
-        Some(FdEntry::File(id)) => matches!(OPEN_FILES.lock().get(id), Some(f) if f.writable),
-        Some(FdEntry::Empty) | None => false,
-        Some(_) => true,
-    }
-}
-
-/// Whether file `fd` takes its writes at the end alone (see
-/// [`OpenFile::append_only`]).
-pub fn fd_append_only(fd: usize) -> bool {
-    match with_process_mut(|t| t.fds.get(fd).copied()) {
-        Some(FdEntry::File(id)) => open_file_append_only(id),
-        _ => false,
-    }
-}
-
 /// Make `fd` append-only (see [`OpenFile::append_only`]).
 pub fn fd_set_append_only(fd: usize) {
     let Some(FdEntry::File(id)) = with_process_mut(|t| t.fds.get(fd).copied()) else {
@@ -1469,6 +1442,29 @@ pub fn fd_file_node(fd: usize) -> Option<crate::fs::Vnode> {
         FdEntry::File(id) => open_file_node(id),
         _ => None,
     }
+}
+
+/// What `mmap` asks of the fd it maps: the file and the access its open
+/// file description gives.
+pub struct MappedFd {
+    pub node: crate::fs::Vnode,
+    pub readable: bool,
+    pub writable: bool,
+    /// See [`OpenFile::append_only`].
+    pub append_only: bool,
+}
+
+/// The file behind `fd` and its access, all of one open file description
+/// read once: the threads of a process share its fds, and asking for each
+/// in turn could pair one file with the access of another put at `fd`
+/// (`dup2`) in between. `None` when `fd` is not a file.
+pub fn fd_mapped(fd: usize) -> Option<MappedFd> {
+    let FdEntry::File(id) = with_process_mut(|t| t.fds.get(fd).copied())? else {
+        return None;
+    };
+    let files = OPEN_FILES.lock();
+    let f = files.get(id)?;
+    Some(MappedFd { node: f.node.clone(), readable: f.readable, writable: f.writable, append_only: f.append_only })
 }
 
 /// `pread` of file `fd` at `pos` for a module (the Linux layer): from the
