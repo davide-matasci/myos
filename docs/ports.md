@@ -471,7 +471,9 @@ digest of everything linkable of each dependency (`k`): any change to
 those compiles the port again. A build script that must run a linker by
 its path names it through `myos_watched_linker` (rustc's, for the Rust
 compiler it builds). The record says how many programs can be linked
-again, and names the ones that cannot, when it is written. A link is
+again, and names the ones that cannot, each with why (no link of it was
+seen; a file its link read was written again before the build ended; the
+link does not run again, or makes another file), when it is written. A link is
 run again by the linker of its name in `PATH`. A link run
 again has to read the files the record says it read: one that now finds
 a library elsewhere (a new one earlier in its search path) is

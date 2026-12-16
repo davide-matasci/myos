@@ -733,10 +733,13 @@ class Elf:
 
 def elf(full):
     """FULL as a program or shared object (ELF64, little endian), or None.
-    The fingerprint is of its PT_LOAD segments past the file's header:
-    llvm-strip rewrites the header (where the section table is) and the
-    sections no segment holds, and leaves what is loaded as it was, so a
-    program it stripped has the fingerprint of the link that made it."""
+    The fingerprint is of its PT_LOAD segments, less the file's header
+    and the table of program headers, which say where things are in the
+    file: llvm-strip rewrites the header (where the section table is)
+    and the sections no segment holds, and with them the place in the
+    file of a segment that is not loaded (RISC-V's attributes, after
+    what it took out), and leaves what is loaded as it was, so a program
+    it stripped has the fingerprint of the link that made it."""
     try:
         with open(full, "rb") as f:
             head = f.read(64)
@@ -750,6 +753,7 @@ def elf(full):
             f.seek(phoff)
             table = f.read(phentsize * phnum)
             interp, h = None, hashlib.sha256()
+            holes = sorted(((0, 64), (phoff, phoff + phentsize * phnum)))
             for i in range(phnum):
                 ptype, flags, offset, vaddr, _, filesz, memsz, _ = struct.unpack_from(
                     "<IIQQQQQQ", table, i * phentsize)
@@ -758,15 +762,17 @@ def elf(full):
                     interp = f.read(filesz).rstrip(b"\0").decode("utf-8", "surrogateescape")
                 elif ptype == 1:
                     h.update(struct.pack("<QQQI", vaddr, filesz, memsz, flags))
-                    start = max(offset, 64)
-                    f.seek(start)
-                    left = offset + filesz - start
-                    while left > 0:
-                        block = f.read(min(left, 1 << 20))
-                        if not block:
-                            break
-                        h.update(block)
-                        left -= len(block)
+                    at, end = offset, offset + filesz
+                    for lo, hi in holes + [(end, end)]:
+                        left = min(max(lo, at), end) - at
+                        f.seek(at)
+                        while left > 0:
+                            block = f.read(min(left, 1 << 20))
+                            if not block:
+                                break
+                            h.update(block)
+                            left -= len(block)
+                        at = max(at, min(hi, end))
     except (OSError, struct.error):
         return None
     return Elf(machine, interp, h.hexdigest())
@@ -1322,6 +1328,7 @@ class Links:
         self.build, self.spec, self.mine, self.store, self.tmp = build, spec, mine, store, tmp
         self.caps, self.by_print, self.by_sha, self.by_name = [], {}, {}, {}
         self.recipes, self.raws, self.kept, self.hashes, self.stored = {}, {}, [], {}, 0
+        self.why = {}  # {a program no kept link makes: why not}
         self.by_content = {}
         for path, digest in mine.items():
             self.by_content.setdefault(digest, path)
@@ -1398,7 +1405,9 @@ class Links:
                 if now is None or raw_hash(now) != x.sha:
                     return None
             inputs[x.was] = now
-        out = os.path.join(self.tmp, "raw.%d" % len(self.raws))
+        # (By the link's own name: one whose output this one reads was run
+        # again on the way here, and is not to be written over.)
+        out = os.path.join(self.tmp, "raw." + r.name)
         if run_link(r.real, r.words, inputs, out, self.tmp) is None:
             self.raws[r.name] = out
         return self.raws[r.name]
@@ -1437,6 +1446,7 @@ class Links:
         # the links of a file of the program's name. Either way a link
         # is the program's when it makes it, byte for byte.)
         caps = self.by_print.get(made.print) or self.by_name.get(os.path.basename(path), [])
+        self.why[path] = "no link of it was seen"
         for cap in reversed(caps[-3:]):
             r = self.recipe(cap)
             raw = self.raw(r) if r is not None else None
@@ -1444,7 +1454,11 @@ class Links:
             if step is not None:
                 self.keep(r)
                 r.outs.append((step[0], step[1], path))
+                del self.why[path]
                 return True
+            self.why[path] = ("a file its link read was written again before the build ended" if r is None
+                              else "its link does not run again as it ran" if raw is None
+                              else "its link run again makes another file, or what was done to it after is no strip")
         return False
 
 
@@ -1689,8 +1703,9 @@ def record(args):
     if kept or rec.opaque:
         told.append("%d of %d programs can be linked again" % (kept, kept + len(rec.opaque)))
     if rec.opaque:
-        told.append("not %s" % ", ".join(rec.opaque[:3]) + (" (and %d more)" % (len(rec.opaque) - 3)
-                                                             if len(rec.opaque) > 3 else ""))
+        told.append("not %s" % ", ".join("%s (%s)" % (path, links.why.get(path, "its build was not watched"))
+                                         for path in rec.opaque[:3])
+                    + (" (and %d more)" % (len(rec.opaque) - 3) if len(rec.opaque) > 3 else ""))
     if rec.copies:
         told.append("%d files are copies of a dependency's" % len(rec.copies))
     print("; ".join(["%d headers read" % (len(headers) + len(strangers))] + told))

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -688,6 +689,46 @@ class Links(Tree):
         self.assertEqual((status, "1 of 1 programs can be linked again" in told), (0, True), told)
         self.assertIn("\nl 1 strip -s target/own/bin/prog\n", self.body())
 
+    def test_a_program_over_a_library_of_the_same_build(self):
+        # The program comes first among the outputs, and its link reads
+        # what the library's link made (rustc over its librustc_driver):
+        # each of the two run again is a file of its own.
+        self.compile("work/so.o", "int so_f(void) { return 5; }\n")
+        subprocess.run(["ld.lld", "-shared", "-soname", "libso.so", "-o", "work/libso.so", "work/so.o"],
+                       cwd=self.root, env=self.env, check=True)
+        os.makedirs(os.path.join(self.root, "target/own/lib"))
+        shutil.copyfile(os.path.join(self.root, "work/libso.so"), os.path.join(self.root, "target/own/lib/libso.so"))
+        subprocess.run([STRIP, "-s", os.path.join(self.root, "target/own/lib/libso.so")], check=True)
+        self.link(more=["work/libso.so"])
+        status, told = self.record()
+        self.assertEqual((status, "2 of 2 programs can be linked again" in told), (0, True), told)
+        self.assertRegex(self.body(), r"\nx 2 link 1 @ROOT@/work/libso.so\n")
+
+    def test_a_fingerprint_is_of_what_is_loaded(self):
+        # A strip moves what is not loaded and says so in the table of
+        # program headers (llvm-strip, the segment of RISC-V's
+        # attributes): the program is still its link's. What is loaded
+        # is not its to change.
+        self.link(strip=None)
+        prog = os.path.join(self.root, "target/own/bin/prog")
+        with open(prog, "rb") as f:
+            data = bytearray(f.read())
+        phoff, = struct.unpack_from("<Q", data, 32)
+        phentsize, phnum = struct.unpack_from("<HH", data, 54)
+        loads = [struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize) for i in range(phnum)]
+        other = next(i for i, ph in enumerate(loads) if ph[0] != 1)
+        moved = bytearray(data)
+        struct.pack_into("<Q", moved, phoff + other * phentsize + 8, 0x7fff0)
+        with open(os.path.join(self.root, "moved"), "wb") as f:
+            f.write(moved)
+        self.assertEqual(requires.elf(os.path.join(self.root, "moved")).print, requires.elf(prog).print)
+        text = next(ph for ph in loads if ph[0] == 1 and ph[1] & 1)
+        changed = bytearray(data)
+        changed[text[2] + text[5] - 1] ^= 0xff
+        with open(os.path.join(self.root, "changed"), "wb") as f:
+            f.write(changed)
+        self.assertNotEqual(requires.elf(os.path.join(self.root, "changed")).print, requires.elf(prog).print)
+
     def test_a_link_the_compiler_runs_itself(self):
         # clang runs the linker beside itself before one of PATH, and the
         # watch before both (COMPILER_PATH): the link is made by the
@@ -783,6 +824,9 @@ class Links(Tree):
             f.write(b"signed")
         status, told = self.record()
         self.assertEqual((status, "0 of 2 programs can be linked again" in told), (0, True), told)
+        self.assertIn("target/own/bin/patched (its link run again makes another file, or what was done to it "
+                      "after is no strip)", told)
+        self.assertIn("target/own/bin/prog (no link of it was seen)", told)
         body = self.body()
         self.assertIn("\no target/own/bin/patched\no target/own/bin/prog\n", body)
         self.assertNotIn("\nr ", body)
