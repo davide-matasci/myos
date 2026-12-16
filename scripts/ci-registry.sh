@@ -241,15 +241,7 @@ pull_ref() (
     for f in "$tmp"/*.tar.zst "$tmp"/*.tar.zstd; do
       [ -f "$f" ] || continue
       status=1
-      mkdir -p "$ROOT/target"
-      if [ -n "$piece" ]; then
-        for member in $(port_members "$piece"); do
-          case "$member" in
-            target/?*) rm -rf "${ROOT:?}/$member" ;;
-          esac
-        done
-      fi
-      tar -C "$ROOT" --zstd --no-same-owner -xf "$f" 2>/dev/null && status=0
+      unpack "$f" "$piece" && status=0
       break
     done
   fi
@@ -257,21 +249,48 @@ pull_ref() (
   return "$status"
 )
 
-# The last build of PIECE from its own sources as they are now (its
-# `req-` tag), for its build script to ask the record of
-# (myos_requires_revalidate): 1 when the registry has none. What it
-# leaves under target/ is not current, and nothing but that script
+# Unpack the tarball FILE in the checkout; PIECE named, in place of what
+# is here of its outputs.
+unpack() (
+  mkdir -p "$ROOT/target"
+  if [ -n "${2:-}" ]; then
+    for member in $(port_members "$2"); do
+      case "$member" in
+        target/?*) rm -rf "${ROOT:?}/$member" ;;
+      esac
+    done
+  fi
+  tar -C "$ROOT" --zstd --no-same-owner -xf "$1" 2>/dev/null
+)
+
+# A build of PIECE from its own sources as they are now, for its build
+# script to ask the record of (myos_requires_revalidate): one a job of
+# this run left in the run's store under another key (built over a
+# dependency that came out otherwise there: the nearest to what is here),
+# else the registry's last (its `req-` tag). 1 when there is none. What
+# it leaves under target/ is not current, and nothing but that script
 # should take it for more.
 cmd_candidate() (
   port="$1"
   requires_piece "$port" || return 1
-  ref="$(registry_ref "$port" "req-$(myos_key_own "${port%%:*}")")"
+  own="$(myos_key_own "${port%%:*}")"
   rec="$(myos_requires_stamp "$port")"
-  status=0
-  pull_ref "$ref" "$port" || status=$?
+  status=2 from=""
+  if stored="$(store_candidate "$port" "$own")"; then
+    status=1 from=" (from the store of this run)"
+    unpack "$stored" "$port" && status=0
+  fi
+  if [ "$status" != 0 ] || [ ! -f "$rec" ]; then
+    # (Nothing in the registry leaves what the store's left.)
+    asked=0
+    pull_ref "$(registry_ref "$port" "req-$own")" "$port" || asked=$?
+    if [ "$asked" != 2 ]; then
+      status="$asked" from=""
+    fi
+  fi
   if [ "$status" = 0 ] && [ -f "$rec" ]; then
     rewrite_manifest_paths "$port"
-    echo "registry candidate ${port}: a build from the same sources, for other dependencies"
+    echo "registry candidate ${port}: a build from the same sources, for other dependencies${from}"
     return 0
   fi
   # (Unpacked and not whole: nothing a record could speak for.)
@@ -349,7 +368,10 @@ package_name() (
 # `....<id>.outputs`, the annotation, `<id>` being a hash of it: two jobs
 # that built the same piece (a dependency each lacked) then cannot leave
 # the tarball of one beside the output hash of the other, and every later
-# job takes the same one of the two, the first by name.
+# job takes the same one of the two, the first by name. A piece with a
+# requirement record has `....own` beside it, what the port is built from
+# beside the ports under it (the record's `own`): a later job that needs
+# the piece at another key finds it by that (store_candidate).
 store_dir() (
   [ -n "$1" ] || return 1
   case "$1" in
@@ -366,6 +388,29 @@ store_find() (
     for f in "$dir/$base.tar.zst" "$dir/$base".*.tar.zst; do
       [ -f "$f" ] || continue
       printf '%s' "$f"
+      return 0
+    done
+  done
+  return 1
+)
+
+# The store's tarball of a build of PIECE from its own sources OWN
+# (myos_key_own), whatever its key; 1 when it has none.
+store_candidate() (
+  base="ci-$(lower "$1" | tr : -)-"
+  for dir in "${MYOS_CI_STORE_OUT:-}" "${MYOS_CI_STORE:-}"; do
+    dir="$(store_dir "$dir")" || continue
+    for f in "$dir/$base"*.own; do
+      [ -f "$f" ] && [ -f "${f%.own}.tar.zst" ] || continue
+      # (`ci-glib-` starts `ci-glib-tools-` too: the key comes next.)
+      key="${f##*/}"
+      key="${key#"$base"}"
+      key="${key%%.*}"
+      case "$key" in
+        *[!0-9a-f]*) continue ;;
+      esac
+      [ "${#key}" = 64 ] && [ "$(cat "$f")" = "$2" ] || continue
+      printf '%s' "${f%.own}.tar.zst"
       return 0
     done
   done
@@ -415,9 +460,12 @@ store_push() (
   if [ -n "$outputs" ]; then
     printf '%s\n' "$outputs" >"$dir/$name.outputs"
   fi
+  if requires_piece "$port" && [ -f "$(myos_requires_stamp "$port")" ]; then
+    sed -n 's/^own //p' "$(myos_requires_stamp "$port")" | head -n 1 >"$dir/$name.own"
+  fi
   if ! tar -C "$ROOT" --sparse -I 'zstd -T0' -cf "$dir/$name.tar.zst.tmp" -T "$list" \
     || ! mv -f "$dir/$name.tar.zst.tmp" "$dir/$name.tar.zst"; then
-    rm -f "$list" "$dir/$name.tar.zst.tmp" "$dir/$name.outputs"
+    rm -f "$list" "$dir/$name.tar.zst.tmp" "$dir/$name.outputs" "$dir/$name.own"
     echo "registry push failed ${port}: the run's store"
     echo "registry push failed ${port}: the run's store" >&2
     return 1

@@ -310,7 +310,13 @@ the build job) downloads them all into `MYOS_CI_STORE`, where
 `ci-registry.sh` looks when the registry has nothing: the plan, the
 pulls and the dependents' keys go on as if the port had been pushed. Two
 jobs that each built the same missing dependency leave two files, named
-by their output hashes, and every job takes the first by name. Nothing
+by their output hashes, and every job takes the first by name. A port
+one job built over the other of the two is then under a key the run does
+not ask for (an arch of WebKitGTK, built in the first stage over its own
+build of glib): its tarball has the half of its key that is its own
+beside it (`….own`), and the job that needs it at the run's key takes it
+as a candidate and asks its record ("Requirement records" below), in
+place of building it again. Nothing
 outlives the run: a port the pull request changes is built again at each
 push to it, and once more by master's run after the merge, which is the
 build the registry keeps. A port the pull request does not change, over
@@ -512,7 +518,11 @@ So in CI a change to the libc starts the jobs of the ports over it as
 before (their keys changed), and each ends in a pull, a check and, for a
 program, a link, in place of a build; a pull request's jobs read
 master's candidates and stores and push nothing, as with the rest of the
-registry.
+registry. A candidate a job of the same run left in the run's store
+(above) is taken before the registry's, being built over dependencies
+nearer to the job's; the objects of its links are in no store, so it is
+reused or repackaged, and compiled where a program would have to be
+linked again.
 
 `scripts/test-requires.sh` (the `requires` job of `ci.yml`) tests all of
 it: the header rules and the record's answers on small trees

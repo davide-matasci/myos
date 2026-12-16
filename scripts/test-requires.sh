@@ -14,14 +14,14 @@
 # stamp (`lazy`). Each case changes
 # something and says who is built again, linked again, repackaged or
 # left as it is, and why. Its registry is a directory (the checkout's own
-# scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm and python3.
+# scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm, zstd and python3.
 set -euo pipefail
 
 REAL="$(cd "$(dirname "$0")/.." && pwd)"
 
 python3 -B "$REAL/scripts/requires-test.py"
 
-for tool in clang ld.lld ar nm; do
+for tool in clang ld.lld ar nm zstd; do
   command -v "$tool" >/dev/null || { echo "error: $0 needs $tool" >&2; exit 1; }
 done
 
@@ -33,8 +33,18 @@ trap 'rm -rf "$tmp"' EXIT
 ROOT="$tmp/root"
 mkdir -p "$ROOT/scripts" "$ROOT/toolchain/std" "$ROOT/target" "$ROOT/registry"
 for f in "$REAL"/scripts/*; do
-  [ "${f##*/}" = ci-registry.sh ] || ln -s "$f" "$ROOT/scripts/${f##*/}"
+  case "${f##*/}" in
+    ci-registry.sh | myos-c-userspace-lib.sh) ;;
+    *) ln -s "$f" "$ROOT/scripts/${f##*/}" ;;
+  esac
 done
+# (The keys of the ports here come with the library, for the real
+# ci-registry.sh too: `the-registry.sh` below.)
+cat >"$ROOT/scripts/myos-c-userspace-lib.sh" <<EOF
+. "$REAL/scripts/myos-c-userspace-lib.sh"
+. "$ROOT/keys.sh"
+EOF
+ln -s "$REAL/scripts/ci-registry.sh" "$ROOT/scripts/the-registry.sh"
 cp "$REAL/Dockerfile" "$ROOT/Dockerfile"
 cp "$REAL/toolchain/std/lib.sh" "$ROOT/toolchain/std/lib.sh"
 # (The linker by its path, for the link nothing watches; found before a
@@ -44,13 +54,16 @@ command -v llvm-strip >"$ROOT/strip" || command -v strip >"$ROOT/strip"
 
 # The registry: the last build of a piece from its own sources
 # (`<piece>.req-<own>.tar`) and the store of a build's links
-# (`<piece>.relink-<key>.tar`), as scripts/ci-registry.sh keeps them.
+# (`<piece>.relink-<key>.tar`), as scripts/ci-registry.sh keeps them; the
+# store of a run (MYOS_CI_STORE) is that script's own, the real one.
 cat >"$ROOT/scripts/ci-registry.sh" <<'EOF'
 #!/bin/sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -n "${MYOS_CI_STORE:-}" ]; then
+  exec "$ROOT/scripts/the-registry.sh" "$@"
+fi
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
-. "$ROOT/keys.sh"
 piece="$(printf '%s' "$2" | tr : -)"
 case "$1" in
   pull-candidate) f="$ROOT/registry/$piece.req-$(myos_key_own "${2%%:*}").tar" ;;
@@ -368,7 +381,8 @@ echo 'nothing' >"$ROOT/packages/lazy/src/lazy.txt"
 # ---- The cases ------------------------------------------------------------------
 
 export MYOS_ROOT="$ROOT"
-unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES || true
+unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES \
+  MYOS_CI_STORE MYOS_CI_STORE_OUT MYOS_CI_REGISTRY_PULL MYOS_CI_REGISTRY_PUSH COMPILER_PATH || true
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 # shellcheck source=scripts/ports.sh
@@ -671,6 +685,50 @@ expect "and the registry is not asked where it is turned off" "app" \
 if grep -q '^registry:' "$tmp/log"; then
   fail "the registry was asked with MYOS_CI_REGISTRY_PULL=0"
 fi
+
+# The store of a run (a pull request's jobs hand each other what they
+# build, and push to no registry): a job's build of the same sources under
+# another key, over a dependency that came out otherwise there, is asked
+# the same. By the real scripts/ci-registry.sh, with an oras that has
+# nothing.
+mkdir "$ROOT/oras"
+printf '#!/bin/sh\nexit 1\n' >"$ROOT/oras/oras"
+chmod +x "$ROOT/oras/oras"
+build_all
+(
+  unset GITHUB_TOKEN GH_TOKEN
+  MYOS_CI_REGISTRY_PUSH=false MYOS_CI_STORE_OUT="$ROOT/store" MYOS_ORAS_BINDIR="$ROOT/oras" \
+    "$ROOT/scripts/the-registry.sh" push app
+) >"$tmp/log" 2>&1 || { cat "$tmp/log"; fail "the push to the run's store failed"; }
+[ "$(cat "$ROOT"/store/ci-app-*.own 2>/dev/null)" = "$(myos_key_own app)" ] \
+  || fail "the run's store does not say what its build of app was built from"
+wipe_app
+cat >>"$ROOT/packages/base/src/extra.h" <<'EOF'
+struct base_more { int m; };
+EOF
+(
+  unset GITHUB_TOKEN GH_TOKEN
+  MYOS_CI_STORE="$ROOT/store" MYOS_ORAS_BINDIR="$ROOT/oras"
+  export MYOS_CI_STORE MYOS_ORAS_BINDIR
+  build_all
+  printf '%s' "$BUILT" >"$tmp/built"
+)
+BUILT="$(cat "$tmp/built")"
+expect "a build of this run under another key is taken and asked" "base" \
+  "registry candidate app: a build from the same sources, for other dependencies (from the store of this run)" \
+  "==> app: repackage: base changed, and still supplies what its compiles required: copied 1 of its files anew"
+wipe_app
+rm "$ROOT"/store/ci-app-*.own
+(
+  unset GITHUB_TOKEN GH_TOKEN
+  MYOS_CI_STORE="$ROOT/store" MYOS_ORAS_BINDIR="$ROOT/oras"
+  export MYOS_CI_STORE MYOS_ORAS_BINDIR
+  build_all
+  printf '%s' "$BUILT" >"$tmp/built"
+)
+BUILT="$(cat "$tmp/built")"
+expect "and one the store does not name is not" "app" \
+  "registry candidate app: none" "==> app: recompile: no build from its sources as they are"
 
 # A build that fails: its status, and nothing that says the port is built.
 cp "$ROOT/packages/one/src/one.c" "$tmp/one.c"
