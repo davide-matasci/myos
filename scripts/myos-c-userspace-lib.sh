@@ -347,6 +347,13 @@ myos_piece_flavour_hash() (
 # that flavour's hash, `outputs-<flavour>:<piece>:<hash>`, so that the
 # other files are not in the key; the whole hash while the dependency's
 # record has no such flavour (one made before it was recorded).
+# Of a port built an arch at a time, every piece whose outputs are known;
+# one that is not known leaves the key undefined, unless the key is of a
+# port built an arch at a time too, asked for other arches than that
+# piece's (`_myos_hash_arches`, which the key function of such a port
+# sets to its MYOS_<NAME>_ARCHES): a build of rustc for x86_64 alone, over
+# an LLVM built for x86_64 alone, has a key, and takes nothing of the
+# others. (The key it has with all of them known is CI's.)
 myos_dep_hash() {
   # For one half of a key (myos_hash): no line in the port's own, and
   # the lines as they are in the other, each from the dependency's whole
@@ -364,17 +371,23 @@ myos_dep_hash() {
     printf 'dep-hash-unknown:%s\n' "$_dh_name"
     return 0
   fi
-  _dh_vh="$("$_dh_fn")"
+  # (Its key is its own: asked as the dependency itself would ask it.)
+  _dh_vh="$(_myos_hash_arches=""; "$_dh_fn")"
   case "$_dh_vh" in
     ""|unknown-*)
       printf 'dep-hash-unknown:%s\n' "$_dh_name"
       return 0 ;;
   esac
   myos_ports_lib
-  # (Every piece of it: a build of one arch alone, over a port built an
-  # arch at a time for that arch alone, has no key. Issue #900.)
   for _dh_piece in $(myos_port_jobs "$_dh_name"); do
     if ! _dh_h="$(myos_piece_output_hash "$_dh_piece" "$_dh_vh")" || [ -z "$_dh_h" ]; then
+      case "$_dh_piece:${_myos_hash_arches:+some}" in
+        *:*:some)
+          case " $_myos_hash_arches " in
+            *" ${_dh_piece#*:} "*) ;;
+            *) continue ;;
+          esac ;;
+      esac
       printf 'dep-hash-unknown:%s\n' "$_dh_name"
       return 0
     fi
@@ -2748,6 +2761,7 @@ myos_libsoup_is_current() (
 # only its programs link: issue #664), SQLite; the cross compilers and
 # meson helpers. A libc fix rebuilds none of it (#773).
 myos_webkitgtk_version_hash() (
+  _myos_hash_arches="${MYOS_WEBKITGTK_ARCHES:-}"
   h="$(
     {
       myos_dep_hash mlibc compile
@@ -2785,6 +2799,7 @@ myos_webkitgtk_is_current() (
 # and whose development files the package ships; the cross compilers its
 # build writes.
 myos_llvm_version_hash() (
+  _myos_hash_arches="${MYOS_LLVM_ARCHES:-}"
   h="$(
     {
       myos_dep_hash mlibc
@@ -2823,6 +2838,7 @@ myos_llvm_is_current() (
 # what the programs link: mlibc, libc++, LibreSSL and the llvm port's
 # LLVM libraries; the cross compilers its build writes.
 myos_rustc_version_hash() (
+  _myos_hash_arches="${MYOS_RUSTC_ARCHES:-}"
   h="$(
     {
       myos_dep_hash mlibc

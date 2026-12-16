@@ -137,6 +137,16 @@ The keys of the two compilers (`myos_llvm_version_hash`,
 `myos_rustc_version_hash`) leave their `test.sh` and `README.md` out:
 neither is in what is built, and a rebuild is one to two hours an arch.
 
+The key function of such a port starts with
+`_myos_hash_arches="${MYOS_<NAME>_ARCHES:-}"`: the arches the key is
+asked for. Over another port built an arch at a time, an arch of that
+one whose outputs are not known is then left out of the key when it is
+not one of those arches, where it would leave any other key undefined
+(`myos_dep_hash`). So `MYOS_RUSTC_ARCHES=x86_64` over an LLVM built for
+x86_64 alone has a key, is current once built, and has a record that is
+asked when its LLVM changes; with every arch of the port under it known,
+the key is the one every arch has, CI's.
+
 ## Cache keys
 
 The shell selects and sorts output paths in byte order. One Python 3

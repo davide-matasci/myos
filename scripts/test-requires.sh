@@ -13,7 +13,8 @@
 # a library built in a tree it keeps, whose
 # script looks into what it made (`kept`); one whose script leaves no
 # stamp (`lazy`); a library whose script is another port's too, by its
-# argument (`plain`, and `alt`, whose own script ends in it). Each case changes
+# argument (`plain`, and `alt`, whose own script ends in it); one built
+# an arch at a time over another that is (`three`). Each case changes
 # something and says who is built again, linked again, repackaged or
 # left as it is, and why. Its registry is a directory (the checkout's own
 # scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm, zstd and python3.
@@ -200,6 +201,19 @@ myos_alt_is_current() (
 )
 myos_lazy_is_current() (
   stamped lazy "$(myos_lazy_version_hash)" && [ -d "$T/lazy" ]
+)
+# (Of the arches it is asked for, as the real ones built an arch at a
+# time: myos_dep_hash.)
+MYOS_THREE_ARCHES="${MYOS_THREE_ARCHES:-x86_64 aarch64 riscv64}"
+myos_three_version_hash() (
+  _myos_hash_arches="$MYOS_THREE_ARCHES"
+  { sources three; myos_dep_hash two; } | myos_hash
+)
+myos_three_is_current() (
+  h="$(myos_three_version_hash)"
+  for arch in $MYOS_THREE_ARCHES; do
+    stamped "three-$arch" "$h" && [ -f "$T/three-$arch/lib/libthree.a" ] || return 1
+  done
 )
 EOF
 
@@ -417,6 +431,25 @@ echo driver >>"$ROOT/built"
 ' 'PORT_DEPS="base"' 'PORT_OUTPUTS="driver"' 'PORT_READY="driver/bin/driver"'
 cp "$ROOT/packages/opaque/src/opaque.c" "$ROOT/packages/driver/src/driver.c"
 
+# Built an arch at a time, over `two`, which is too.
+port three '
+for arch in $MYOS_THREE_ARCHES; do
+  if (MYOS_THREE_ARCHES="$arch"; myos_three_is_current); then
+    continue
+  fi
+  rm -rf "$work-$arch" "$T/three-$arch"
+  mkdir -p "$work-$arch" "$T/three-$arch/lib"
+  $CC -c "$src/three.c" -o "$work-$arch/three.o"
+  ar rcsD "$T/three-$arch/lib/libthree.a" "$work-$arch/three.o"
+  myos_three_version_hash >"$T/.myos-three-$arch-version"
+  echo "three:$arch" >>"$ROOT/built"
+done
+' 'PORT_LIBRARY=1' 'PORT_ARCH_JOBS=1' 'PORT_DEPS="two"' 'PORT_OUTPUTS="three-{arch}"' 'PORT_READY="three-{arch}/lib/libthree.a"'
+cat >"$ROOT/packages/three/src/three.c" <<'EOF'
+int two(void);
+int three(void) { return two() + 1; }
+EOF
+
 # Its build leaves no stamp: never current.
 port lazy '
 mkdir -p "$T/lazy"
@@ -459,6 +492,7 @@ chmod +x "$ROOT/packages/alt/build.sh"
 
 export MYOS_ROOT="$ROOT"
 unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_PORT_HOOKED MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES \
+  MYOS_THREE_ARCHES \
   MYOS_CI_STORE MYOS_CI_STORE_OUT MYOS_CI_REGISTRY_PULL MYOS_CI_REGISTRY_PUSH COMPILER_PATH || true
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
@@ -736,6 +770,33 @@ if grep -q -e 'two:x86_64' -e 'two:riscv64' "$tmp/log"; then
 fi
 build_all
 expect "and the others in theirs" "two:x86_64 two:riscv64 opaque"
+
+# A port built an arch at a time over another: one arch of it, where
+# only that arch of the other is built, has a key (of that arch's piece)
+# and a record, and is current; with the others there its key is the one
+# every arch has, and its record answers for it.
+rm -rf "$T/two-x86_64" "$T/two-riscv64" "$T/.myos-two-x86_64-version" "$T/.myos-two-riscv64-version" \
+  "$T/.myos-two-x86_64-outputs" "$T/.myos-two-riscv64-outputs" "$T/.myos-two-x86_64-requires" "$T/.myos-two-riscv64-requires"
+MYOS_TWO_ARCHES=aarch64 MYOS_THREE_ARCHES=aarch64
+export MYOS_TWO_ARCHES MYOS_THREE_ARCHES
+must_build three
+expect "one arch of a port, over that arch alone of the port under it, is built" "three:aarch64" \
+  "==> three:aarch64: recorded what its build required: "
+case "$(myos_three_version_hash)" in
+  unknown-*) fail "one arch of a port over one arch of another has no key" ;;
+esac
+(myos_three_is_current) || fail "one arch of a port over one arch of another is not current when built"
+must_build three
+expect "and current" ""
+edit two/src/two.c 's/return base_area(&b);/return 0 + base_area(\&b);/'
+must_build two three
+expect "and asked its record when that arch changes" "two:aarch64" \
+  "==> three:aarch64: reuse: two:aarch64 changed, and still supplies what its build required"
+unset MYOS_TWO_ARCHES MYOS_THREE_ARCHES
+must_build two three
+expect "and when the other arches come" "two:x86_64 two:riscv64 three:x86_64 three:riscv64" \
+  "==> three:aarch64: reuse: "
+build_all
 
 # The registry: what is not here is its last build from the same sources,
 # asked the same; the objects of its links only when one is run.
