@@ -349,6 +349,10 @@ echo 'one two three' >"$ROOT/packages/base/src/words.txt"
 # against what base.h brings: the point.
 cat >"$ROOT/packages/one/src/one.c" <<'EOF'
 #include <base.h>
+#ifndef BASE_SPARE
+#define BASE_SPARE 8
+#endif
+char one_spare[BASE_SPARE];
 int one(void) { struct base_point p = { 3, 4 }; return base_add(base_norm(&p), BASE_VERSION); }
 EOF
 echo 'int one(void);' >"$ROOT/packages/one/src/one.h"
@@ -608,7 +612,7 @@ unset GITHUB_STEP_SUMMARY
 expect "an addition nobody uses compiles nobody whose link is known" "base opaque" \
   "==> one: reuse: base changed, and still supplies what its build required" \
   "==> two:x86_64: reuse: base changed" "==> two:riscv64: reuse: base changed" "==> tool: reuse: base changed" \
-  "==> app: relink: base changed, and still supplies what its compiles required: linked target/app/bin/app again, copied 1 of its files anew"
+  "==> app: relink: base changed, and still supplies what its compiles required: linked target/app/bin/app again (target/base/lib/libbase.a changed), copied 1 of its files anew (target/base/include/base.h changed)"
 cmp -s "$T/base/include/base.h" "$T/app/sdk/include/base.h" || fail "a header it ships was not copied again"
 # shellcheck disable=SC2016
 grep -F -q -e '- `one`: **reuse**: base changed' "$tmp/summary" || fail "the job's summary does not say what was reused"
@@ -642,7 +646,8 @@ build_all
 expect "a struct one of them compiles against compiles that one" "base two:x86_64 two:aarch64 two:riscv64 opaque" \
   "==> one: reuse: base changed" "==> tool: reuse: base changed" \
   "==> two:x86_64: recompile: base: target/base/include/base/box.h: a declaration the build read is gone or changed" \
-  "==> app: relink: " "linked target/app/bin/app again, copied 1 of its files anew"
+  "==> app: relink: base, two:x86_64, two:aarch64, two:riscv64 changed, and still supply" \
+  "linked target/app/bin/app again (target/base/lib/libbase.a, target/two-x86_64/lib/libtwo.a changed), copied 1 of its files anew (target/base/include/base/box.h changed)"
 fresh_app
 cmp -s "$T/app/bin/app" "$tmp/fresh" || fail "the program linked with the new library is not the one a build makes"
 
@@ -663,6 +668,28 @@ must_build base one two tool
 expect "a macro of a name a build had seen compiles it" "base two:x86_64 two:aarch64 two:riscv64" \
   "==> one: reuse: base changed" \
   "==> two:x86_64: recompile: base: target/base/include/base/box.h: it now defines base_box, a name the build had seen"
+build_all
+
+# A macro no header spells, that a source has its own number for: what
+# the compiles' sources saw is in the record with what the headers did.
+edit base/src/base.h 's/^int base_add/#define BASE_SPARE 64\
+int base_add/'
+must_build base one two
+expect "a macro only a source tests compiles that source's port" "base one" \
+  "==> one: recompile: base: target/base/include/base.h: it now defines BASE_SPARE, a name the build had seen" \
+  "==> two:x86_64: reuse: base changed"
+build_all
+
+# A file it ships as a dependency's and that is gone is put back before
+# the port is current again, with what else there is to copy.
+rm "$T/app/sdk/include/base/box.h"
+edit base/src/point.h 's/^struct base_point/struct base_spot { int s; };\
+struct base_point/'
+must_build base app
+expect "a copy that is gone is put back" "base" \
+  "==> app: repackage: base changed" "target/base/include/base/point.h changed" \
+  "put back 1 of its files that were gone or no longer a dependency's (target/app/sdk/include/base/box.h)"
+cmp -s "$T/base/include/base/box.h" "$T/app/sdk/include/base/box.h" || fail "the copy that was gone was not put back"
 build_all
 
 # Never without its record, nor with an output missing.

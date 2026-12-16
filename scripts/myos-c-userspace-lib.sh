@@ -371,6 +371,8 @@ myos_dep_hash() {
       return 0 ;;
   esac
   myos_ports_lib
+  # (Every piece of it: a build of one arch alone, over a port built an
+  # arch at a time for that arch alone, has no key. Issue #900.)
   for _dh_piece in $(myos_port_jobs "$_dh_name"); do
     if ! _dh_h="$(myos_piece_output_hash "$_dh_piece" "$_dh_vh")" || [ -z "$_dh_h" ]; then
       printf 'dep-hash-unknown:%s\n' "$_dh_name"
@@ -396,11 +398,12 @@ myos_dep_hash() {
 # against. So every port keeps a **requirement record** beside its
 # outputs, target/.myos-<name>[-<arch>]-requires (scripts/requires.py):
 # what its build took of each port its key names (the headers its
-# compiles read, as their declarations; the symbols its archives leave to
-# them; their other files), how each of its programs was linked (the
-# link, kept as it ran and proved by running it again; the objects it
-# read in the store, target/.myos-<name>[-<arch>]-relink), and which of
-# its outputs are a dependency's file as it is.
+# compiles read, as their declarations, and the names their sources saw;
+# the symbols its archives leave to them; their other files), how each
+# of its programs was linked (the link, kept as it ran and proved by
+# running it again; the objects it read in the store,
+# target/.myos-<name>[-<arch>]-relink), and which of its outputs are a
+# dependency's file as it is.
 #
 # No build script says a word of it: a port's build script sources this
 # file, and that is where its build is taken in hand (myos_port_hook, the
@@ -535,7 +538,8 @@ myos_requires_record() (
 # and the objects of the others are still what the build before made of
 # the headers it read. A piece built before with no record (before there
 # were records, or by a build nothing watched) has all the headers of
-# every port required as they are, `H *`: nothing says what it read.
+# every port required as they are, `H *`: nothing says what it read
+# (nor, later, that no object of it is left: issue #899).
 myos_requires_forget() (
   piece="$1" arch=""
   case "$piece" in *:*) arch="${piece#*:}" ;; esac
@@ -808,6 +812,9 @@ myos_port_hook() {
   (
     MYOS_PORT_BUILDING="$_pr_name" MYOS_LINK_LOG="$_pr_dir"
     CC_PRINT_HEADERS=1 CC_PRINT_HEADERS_FILE="$_pr_dir/headers"
+    # And every compile its own line, with the source it compiles: what a
+    # source tests and no header of a dependency spells (requires.py, saw).
+    CC_PRINT_OPTIONS=1 CC_PRINT_OPTIONS_FILE="$_pr_dir/options"
     # clang looks for its linker beside itself before it looks in PATH,
     # and in COMPILER_PATH before both: a link it runs itself
     # (-fuse-ld=lld) is seen too, and made by the linker beside it
@@ -816,6 +823,7 @@ myos_port_hook() {
     export COMPILER_PATH
     PATH="$MYOS_ROOT/target/.myos-build/bin:$PATH"
     export MYOS_PORT_BUILDING MYOS_LINK_LOG CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE PATH
+    export CC_PRINT_OPTIONS CC_PRINT_OPTIONS_FILE
     # cargo's linker of a myos target is rust-lld by name, which rustc
     # finds beside itself before any PATH: by its path here.
     for _pr_target in "$MYOS_ROOT"/targets/*.json; do
