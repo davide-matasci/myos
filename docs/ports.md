@@ -489,11 +489,15 @@ Later a header the build read may change, and the record is asked
   nothing says what the build named, and the record says so (`i *`, and
   in the line the build prints): every name counts as named and every
   header as asked for.
-- **The symbols its archives leave undefined**, by the archive of a
+- **The symbols its archives leave undefined**, by every archive of a
   dependency that defines each (`s` lines), of the same machine (a
-  port's archives are of every arch, each over its own arch's libc): a
-  function that goes fails the requirement even where its declaration
-  stays, and for the arch it went from. An archive of its
+  port's archives are of every arch, each over its own arch's libc; and
+  of a port built against both libcs, of each libc, with nothing to say
+  which archive is linked with which: a symbol newlib still defines does
+  not stand in for one mlibc lost, nor does the port's own archive for
+  newlib that defines what newlib lacks): a function that goes fails the
+  requirement even where its declaration stays, and for the arch and
+  the libc it went from. An archive of its
   own that holds a dependency's objects (two archives made one, x11-dev's
   `libX11.a`: a member that is a member of theirs, byte for byte) holds
   them as they were, so that archive of the dependency is required whole

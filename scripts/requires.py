@@ -1898,7 +1898,8 @@ def which_strip(raw, installed, machine, tmp):
 #                               an earlier build in the tree read nobody knows what: all of them
 #   i NAME                      a header one of those asks for (__has_include)
 #   n DEP PATH                  a header not read, named as one read or asked for
-#   s DEP PATH NAME...          symbols its archives leave to an archive of a dependency
+#   s DEP PATH NAME...          symbols its archives leave to an archive of a dependency (to each
+#                               archive of their machine that defines them)
 #   f DEP PATH HASH             another file of a dependency
 #   e DEP PATH HASH OWN         an archive of a dependency whose objects the archive OWN holds
 #   names BITS HEX              the names the build saw
@@ -2444,17 +2445,20 @@ def record(args, given=None):
             if is_header(path) and path not in headers and (
                     os.path.basename(path) in read_names or asked(path, asks)):
                 rec.compile.append("n %s %s" % (dep, quote(path)))
-    # What its own archives leave undefined, and which archive of a
-    # dependency defines it: one of the same machine (a port's archives
-    # are of every arch, and each arch's are linked with its own libc).
-    defined, undefined = {}, {}
+    # What its own archives leave undefined, and which archives of a
+    # dependency define it: those of the same machine (a port's archives
+    # are of every arch, and each arch's are linked with its own libc),
+    # every one of them (a port built against two libcs has an archive
+    # for each, and nothing says which of them one is linked with: a
+    # symbol that goes from either is gone for the archive that needs it
+    # there).
+    # (What one of its archives leaves to another of its own is not
+    # taken off: the other may be the one for another libc, which does
+    # not define what this libc's does.)
+    undefined = {}
     for path in sorted(mine):
         if is_archive(path) and not os.path.islink(os.path.join(ROOT, path)):
-            m = machine(path)
-            defined.setdefault(m, set()).update(symbols(path))
-            undefined.setdefault(m, set()).update(symbols(path, undefined=True))
-    for m in undefined:
-        undefined[m] -= defined[m]
+            undefined.setdefault(machine(path), set()).update(symbols(path, undefined=True) - symbols(path))
     for dep in spec.order:
         for path in sorted(files.get(dep, [])):
             if not is_archive(path) or not any(undefined.values()):
@@ -2463,7 +2467,6 @@ def record(args, given=None):
             for m in undefined:
                 if m is None or of is None or m == of:
                     names |= undefined[m] & theirs
-                    undefined[m] -= theirs
             if names:
                 rec.compile.append("s %s %s %s" % (dep, quote(path), " ".join(sorted(names))))
 

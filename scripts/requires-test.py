@@ -695,6 +695,36 @@ class Records(Tree):
         self.archive("target/dep/lib-x86_64/libdep.a", "int dep_other(void) { return 0; }\n", "x86_64-unknown-none")
         self.assertEqual(self.check(), (1, "recompile: dep: target/dep/lib-x86_64/libdep.a no longer defines dep_f"))
 
+    @unittest.skipUnless(shutil.which("clang"), "no clang here")
+    def test_a_symbol_gone_from_one_of_two_that_define_it(self):
+        # Built against two libcs, with an archive for each of the same
+        # machine: one that still defines a function does not stand in
+        # for the other that lost it.
+        os.remove(os.path.join(self.root, "target/own/lib/libown.a"))
+        for libc in ("newlib", "mlibc"):
+            self.archive("target/dep/lib-%s/libdep.a" % libc, "int dep_f(void *s) { return 0; }\n", "x86_64-unknown-none")
+            self.archive("target/own/lib-%s/libown.a" % libc, "int dep_f(void *s);\nint own_f(void) { return dep_f(0); }\n",
+                         "x86_64-unknown-none")
+        self.assertEqual(self.record()[0], 0)
+        body = self.body()
+        self.assertIn("\ns dep target/dep/lib-newlib/libdep.a dep_f\n", body)
+        self.assertIn("\ns dep target/dep/lib-mlibc/libdep.a dep_f\n", body)
+        self.assertEqual(self.check()[0], 0)
+        self.archive("target/dep/lib-mlibc/libdep.a", "int dep_other(void) { return 0; }\n", "x86_64-unknown-none")
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/lib-mlibc/libdep.a no longer defines dep_f"))
+        # Nor does its own archive for one libc, which defines what that
+        # libc lacks, for what the other archive leaves to the other libc.
+        self.archive("target/dep/lib-mlibc/libdep.a", "int dep_f(void *s) { return 0; }\nint dep_g(void) { return 0; }\n",
+                     "x86_64-unknown-none")
+        self.archive("target/own/lib-newlib/libown.a", "int dep_g(void) { return 1; }\nint own_f(void) { return dep_g(); }\n",
+                     "x86_64-unknown-none")
+        self.archive("target/own/lib-mlibc/libown.a", "int dep_g(void);\nint own_f(void) { return dep_g(); }\n",
+                     "x86_64-unknown-none")
+        self.assertEqual(self.record()[0], 0)
+        self.assertIn("\ns dep target/dep/lib-mlibc/libdep.a dep_g\n", self.body())
+        self.archive("target/dep/lib-mlibc/libdep.a", "int dep_f(void *s) { return 0; }\n", "x86_64-unknown-none")
+        self.assertEqual(self.check(), (1, "recompile: dep: target/dep/lib-mlibc/libdep.a no longer defines dep_g"))
+
     def test_a_header_gone(self):
         os.remove(os.path.join(self.root, "target/dep/include/dep/kinds.h"))
         self.assertEqual(self.check(), (1, "recompile: dep: target/dep/include/dep/kinds.h is gone"))
