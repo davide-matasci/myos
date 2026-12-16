@@ -570,10 +570,13 @@ class Records(Tree):
         self.assertIn("\nh dep target/dep/include/dep.h ", body)
         self.assertIn("\ns dep target/dep/lib/libdep.a dep_f\n", body)
         self.assertIn("\nf dep target/dep/lib/pkgconfig/dep.pc ", body)
-        # Neither a header that was not read, a build host's tool, its own
-        # files, nor anything of a link: it has no program.
-        for text in ("unread.h", "dep-host/bin/gen", "target/own/", "\nr ", "\no ", "\nstore ", "\nimage "):
+        # Neither a header that was not read, a build host's tool, nor
+        # anything of a link: it has no program. Its own files only as
+        # what its build made, to be there.
+        for text in ("unread.h", "dep-host/bin/gen", "\nr ", "\no ", "\nstore ", "\nimage "):
             self.assertNotIn(text, body)
+        self.assertEqual([line for line in body.split("\n") if "target/own/" in line],
+                         ["m target/own/include/own.h", "m target/own/lib/libown.a"])
 
     def test_compatible_changes(self):
         self.put("target/dep/include/dep.h", "#include <dep/kinds.h>\nstruct dep_s { int a; };\nint dep_new(void);\nint dep_f(struct dep_s *s);\nint dep_g(void);\n")
@@ -1510,7 +1513,8 @@ class Copies(Tree):
         # no copy; its own file is its own.
         self.assertNotIn("\nt dep target/dep/lib ", body)
         self.assertNotIn(" target/own/empty.h ", body)
-        self.assertNotIn("own.h", body)
+        self.assertEqual([line for line in body.split("\n") if "own.h" in line], ["m target/own/sdk/include/more/own.h"])
+        self.assertNotIn("\nm target/own/sdk/include/a.h\n", body)
         # A file that is no header may have been read too: as it was.
         self.assertIn("\nf dep target/dep/lib/one.txt ", body)
         self.assertNotIn("\nd ", body)
@@ -1556,6 +1560,22 @@ class Copies(Tree):
         self.assertIn("put back 1 of its files", why)
         self.assertEqual(self.get("target/own/sdk/include/a.h"), b"int a;\n")
         self.assertEqual(self.get("target/own/sdk/include/sub/new/d.h"), b"int d;\n")
+
+    def test_a_file_of_its_own_that_is_gone(self):
+        # Beside a copy to put back and a new file of the dependency's:
+        # what the build made and nothing here makes again has to be
+        # there, or the port is not the one the record is of.
+        self.put("target/own/sdk/own.h", "int own;\n")
+        self.assertEqual(self.record()[0], 0)
+        self.assertIn("\nm target/own/sdk/own.h\n", self.body())
+        self.assertNotIn("\nm target/own/sdk/include/a.h\n", self.body())
+        os.remove(os.path.join(self.root, "target/own/sdk/own.h"))
+        os.remove(os.path.join(self.root, "target/own/sdk/include/a.h"))
+        self.put("target/dep/include/sub/new/d.h", "int d;\n")
+        self.assertEqual(self.check(), (1, "recompile: target/own/sdk/own.h, a file its build made, is gone"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "target/own/sdk/include/a.h")))
+        self.put("target/own/sdk/own.h", "int own;\n")
+        self.assertEqual(self.check()[:1], (0,))
 
     def test_a_copy_whose_file_is_gone(self):
         os.remove(os.path.join(self.root, "target/dep/lib/one.txt"))

@@ -549,10 +549,11 @@ Later a header the build read may change, and the record is asked
   file changed and the compiles' requirements hold, and put back when it
   is gone or no longer that file while the dependency's is what it was
   (a port is not current with a file it ships missing); one that is an
-  "other file" above is required as it was, like any. The programs the
-  record names have to be there too, or the answer is `recompile`; the
-  rest of a port's outputs are for its script's own test to find, as
-  they always were.
+  "other file" above is required as it was, like any. Every other file
+  the build made has to be there too (`m` lines: a program, a header or
+  an archive of its own, a data file), or the answer is `recompile`: a
+  port with a file missing is not the one the record is of, whatever
+  its script's own test looks at (LLVM's looks at `bin/llvm` alone).
 - **`image`**, the hash of the `Dockerfile`, only where the outputs hold
   a program of the build machine.
 

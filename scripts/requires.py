@@ -25,7 +25,8 @@ its own outputs: every link
 that made a program of them (`link`, below, kept each in DIR), proved
 by running it again, with the inputs that are the port's own kept in
 the store; the files that are copies of a dependency's; the programs
-no kept link makes. SPEC says what is whose: `line KEYLINE` (a
+no kept link makes; every other file it made, which has to be there
+for the record to speak. SPEC says what is whose: `line KEYLINE` (a
 dependency as the port's key has it), `root PIECE PATH` (an output of
 a port the key names), `own PATH` (an output of the port itself),
 `other PORT PATH` (an output of any other port), `image HASH` (the CI
@@ -1915,6 +1916,7 @@ def which_strip(raw, installed, machine, tmp):
 #   t DEP FROM TO               ... every file under a directory of a dependency, under a directory
 #   o PATH                      a program no kept link makes
 #   k DEP HASH                  for those: the archives, objects and shared objects of a dependency
+#   m PATH                      a file its build made that is no copy: there while the record speaks
 
 
 class Input:
@@ -1932,7 +1934,7 @@ class Record:
     def __init__(self):
         self.piece = self.own = self.key = self.store = self.image = ""
         self.lines, self.compile, self.recipes = [], [], {}
-        self.copies, self.same, self.trees, self.opaque, self.links = [], [], [], [], {}
+        self.copies, self.same, self.trees, self.opaque, self.links, self.made = [], [], [], [], {}, []
 
     def body(self):
         body = [VERSION, "piece " + self.piece, "own " + self.own]
@@ -1963,6 +1965,7 @@ class Record:
         body += ["t %s %s %s" % (dep, qw(frm), qw(to)) for dep, frm, to in self.trees]
         body += ["o " + qw(path) for path in self.opaque]
         body += ["k %s %s" % (dep, self.links[dep]) for dep in sorted(self.links)]
+        body += ["m " + qw(path) for path in self.made]
         return body
 
     @staticmethod
@@ -2016,6 +2019,8 @@ class Record:
                     rec.opaque.append(uqw(rest))
                 elif word == "k":
                     rec.links[fields[0]] = fields[1]
+                elif word == "m":
+                    rec.made.append(uqw(rest))
                 else:
                     return raw
             except (IndexError, KeyError, ValueError):
@@ -2533,6 +2538,8 @@ def record(args, given=None):
     rec.copies = sorted((dep, frm, to, digest) for to, (dep, frm, digest) in copies.items())
     rec.same = sorted((dep, frm, to) for to, more in others.items() for dep, frm in more)
     rec.trees = find_trees(copies, spec.roots)
+    # The rest of what it made: there while the record speaks for it.
+    rec.made = sorted(path for path in mine if path not in copies)
     if rec.opaque:
         rec.links = {dep: tree_hash(link_files(files.get(dep, [])), raw_path_hash) for dep in spec.order}
 
@@ -2819,10 +2826,16 @@ def check(args):
             if rec.links.get(dep) != tree_hash(link_files(files.get(dep, [])), raw_path_hash):
                 return say("recompile", "%s changed what a program links, and no link of %s was kept" % (
                     dep, some(rec.opaque, 2)))
-    # (The rest of its outputs are for its script's own test to find.)
     for path in [path for rid in sorted(rec.recipes) for _, _, path in rec.recipes[rid].outs] + rec.opaque:
         if not os.path.lexists(os.path.join(ROOT, path)):
             return say("recompile", "%s, a program its build made, is gone" % path)
+    # The rest of what its build made, which nothing here can make again
+    # (a header of its own, an archive, a data file): a port with one
+    # missing is not the one the record is of, whatever its script's own
+    # test looks at.
+    for path in rec.made:
+        if not os.path.lexists(os.path.join(ROOT, path)):
+            return say("recompile", "%s, a file its build made, is gone" % path)
     going = {to for _, _, to, _ in remove}
     for rid in sorted(rec.recipes):
         for x in rec.recipes[rid].inputs:

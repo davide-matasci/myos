@@ -778,6 +778,18 @@ expect "a copy that is gone is put back" "base" \
 cmp -s "$T/base/include/base/box.h" "$T/app/sdk/include/base/box.h" || fail "the copy that was gone was not put back"
 build_all
 
+# Nor is a port current with a file of its own missing that its script's
+# own test does not look at (a header it installs: the ports over it
+# compile against it), whatever else its record would answer.
+rm "$T/one/include/one.h"
+edit base/src/base.h 's/^int base_add/int base_unused_again(int a);\
+int base_add/'
+must_build base one
+expect "a port with a file of its own missing is built" "base one" \
+  "==> one: recompile: target/one/include/one.h, a file its build made, is gone"
+[ -f "$T/one/include/one.h" ] || fail "the file that was missing is still missing"
+build_all
+
 # Never without its record, nor with an output missing.
 rm "$T/.myos-one-requires" "$T/two-aarch64/lib/libtwo.a"
 edit base/src/base.h 's/^int base_add/int base_unused_too(int a);\
@@ -785,7 +797,8 @@ int base_add/'
 build_all
 expect "nothing is reused without its record or its outputs" "base one two:aarch64" \
   "==> one: recompile: no build from its sources as they are, here or in the registry" \
-  "==> two:x86_64: reuse: base changed" "==> two:aarch64: recompile: its outputs are not all here" \
+  "==> two:x86_64: reuse: base changed" \
+  "==> two:aarch64: recompile: target/two-aarch64/lib/libtwo.a, a file its build made, is gone" \
   "==> app: repackage: base changed"
 # Built over what a build with no record left: nothing says what that
 # build read, and nothing of it is in what this one made, which made
