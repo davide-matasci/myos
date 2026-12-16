@@ -5,17 +5,22 @@ still supply it (docs/ports.md, "Requirement records").
   requires.py record --out FILE --piece PIECE --own HASH --key KEY [--build DIR --store DIR --before FILE] <SPEC
   requires.py check --record FILE --piece PIECE --own HASH [--store DIR] <SPEC
   requires.py link TOOL ARG...
+  requires.py opens DIR PID <SPEC
   requires.py compact LOG PID
   requires.py carry RECORD FILE
   requires.py carry-log LOG FILE
   requires.py chunks FILE
 
 `record` writes the record of a build that has just ended. Of each port
-its key names: the headers its compiles read (clang's CC_PRINT_HEADERS
-log in DIR), each as the list of its declarations; the symbols its
-archives leave to them; their other files; the names its build saw
-(in those headers, and in the sources its compiles name in clang's
-CC_PRINT_OPTIONS log, DIR/options) and the headers they ask for. Of
+its key names: the headers its compiles read, each as the list of its
+declarations with the names they declare; the symbols its archives
+leave to them; their other files, whole the ones the build opened; the
+names its build named in its own files (its sources, its headers, its
+flags) and the headers they ask for. What the compiles read is what
+their compiler kept in DIR as each ran (scripts/requires-cc.py: the
+sources, the headers, the objects made); a compile by another compiler
+is read from clang's logs there (CC_PRINT_HEADERS, CC_PRINT_OPTIONS),
+where its files still are. Of
 its own outputs: every link
 that made a program of them (`link`, below, kept each in DIR), proved
 by running it again, with the inputs that are the port's own kept in
@@ -38,13 +43,16 @@ a record says nothing of the machine it was made on.
 `link` stands where a build finds its linker (the name it is run by is
 TOOL's): it runs the linker, and where a build is being recorded
 (MYOS_LINK_LOG) keeps what the link read and how it was run.
+`opens` runs beside a build (while process PID lives) and writes to DIR
+which of the dependencies' other files were opened: see watch_opens().
 `compact` runs beside a build (while process PID lives) and keeps the
 compilers' log small: see compact().
-`carry` adds to FILE the headers RECORD requires, before a build that
-replaces it: a build in a tree it kept compiles what changed, and its
-log is of those compiles alone (`record --before FILE` requires the
-headers of both). `carry-log` does the same with the log of a build
-that did not end with a record.
+`carry` adds to FILE what RECORD requires of headers and other files,
+before a build that replaces it: a build in a tree it kept compiles
+what changed, and its log is of those compiles alone (`record --before
+FILE` requires both, unless the build is seen to have started from
+nothing: from_nothing()). `carry-log` does the same with the log of a
+build that did not end with a record.
 """
 import hashlib
 import json
@@ -60,15 +68,15 @@ import time
 
 # The first line of a record. Another number when what a record holds, or
 # how it is compared, changes: the records there are then none (a build).
-VERSION = "myos-requires 5"
+VERSION = "myos-requires 6"
 ROOT = os.environ.get("MYOS_ROOT", os.getcwd())
 
 # ---- A header as its declarations -------------------------------------------
 #
 # A header is cut into chunks: a preprocessor directive, or a declaration
 # at file scope (up to its `;`, or the `}` of a function's body). A header
-# that only gained chunks still gives a build what it read, as long as
-# what was added cannot change what was there: see compatible().
+# whose chunks came, went or changed still gives a build what it read, as
+# long as the build used nothing of them: see changes() and reach().
 
 PUNCT = [
     "%:%:", "...", "<<=", ">>=", "->*", "<=>", "##", "->", "++", "--", "<<", ">>", "<=", ">=",
@@ -97,7 +105,9 @@ NOT_A_FUNCTION = {"struct", "union", "enum", "class", "typedef", "="}
 # What makes a declaration more than itself to the ones after it: a
 # template (it may specialize one already used), a pragma said as an
 # operator (`_Pragma("pack(1)")`), a name brought in from elsewhere
-# (`using`), another name for a symbol (an `asm` label).
+# (`using`), another name for a symbol (an `asm` label); and an operator
+# declared outside a class (operator_at_top()), which an expression takes
+# without a name.
 ACTS = {"template", "_Pragma", "using", "asm", "__asm", "__asm__"}
 OPENS = {"if", "ifdef", "ifndef"}
 
@@ -114,6 +124,21 @@ class Chunk:
     def __init__(self, context, kind, text, name=""):
         self.kind, self.name, self.text = kind, name, text
         self.fp = hashlib.sha256(("%s\0%s\0%s" % (context, kind, text)).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def operator_at_top(toks):
+    """Whether the declaration of TOKS declares an operator outside the
+    braces of a class: `a == b` takes it and names nothing (one inside
+    them is taken of an object of the class, which something names)."""
+    depth = 0
+    for t in toks:
+        if t == "{":
+            depth += 1
+        elif t == "}":
+            depth -= 1
+        elif t == "operator" and depth <= 0:
+            return True
+    return False
 
 
 def chunks(data):
@@ -138,7 +163,7 @@ def chunks(data):
         toks = pending if toks is None else toks
         if toks:
             body = " ".join(toks)
-            if kind == "p" and not ACTS.isdisjoint(toks):
+            if kind == "p" and (not ACTS.isdisjoint(toks) or operator_at_top(toks)):
                 kind = "x"
             out.append(Chunk(start if ctx is None else ctx, kind, body, name))
         if toks is pending:
@@ -263,17 +288,112 @@ def pasted(name, seen):
     return False
 
 
-def compatible(old, new, seen):
-    """Whether a header whose chunks were OLD (fingerprints) still gives
-    its reader what it had, now that its chunks are NEW: every old chunk
-    is there, in order and under the same conditionals, and what was
-    added between them is inert. A conditional around added chunks alone
-    changes nothing that was there, nor does a declaration of names the
-    reader's build had not seen (SEEN; declares()). A #define does when
-    its name is one the build had seen (it may now expand), or one a `##`
-    of what it read could make of such names; any other directive, a linkage or namespace brace, a declaration that
-    acts on the ones after it (ACTS) and tokens without their end may.
-    Returns None when compatible, else the reason."""
+def makes(text):
+    """Whether the declaration TEXT may put something in every object
+    whose compile reads it, named there or not: a function with its body
+    that is neither static nor inline, a variable that is defined (in
+    C++ one may be constructed when the program starts, and it names
+    what its type is made of). Not so a typedef, a prototype, an
+    `extern`, an assertion, a struct, union or enum by itself, and a
+    function that is static or inline, which is in an object only when
+    something there names it. A macro said by itself (`DECLARE(x);`)
+    reads as a prototype and is taken for a declaration, as the ones the
+    headers here are full of are (GLib's): what it declares is asked by
+    its names, as a prototype's is."""
+    toks = [t for t in text.split(" ") if t and not t.startswith("\n")]
+    top, depth = [], 0
+    for i, t in enumerate(toks):
+        # (A name in parentheses of its own, before its parameters, is
+        # the name: `int (f)(int);`.)
+        if not depth and t == "(" and toks[i + 2:i + 4] == [")", "("]:
+            top.append(toks[i + 1])
+            depth += 1
+        elif t in CLOSES:
+            if not depth:
+                top.append(t)
+            depth += 1
+        elif t in (")", "]", "}"):
+            depth = max(0, depth - 1)
+        elif not depth:
+            top.append(t)
+    words = [t for t in top if t not in ("(", "[", "{", ";")]
+    if not words or "typedef" in words or words[0] in ("static_assert", "_Static_assert"):
+        return False
+    if text.endswith("}"):
+        return not {"static", "inline", "__inline", "__inline__", "constexpr", "consteval"} & set(words)
+    if "=" in words:
+        return True
+    if "extern" in words:
+        return False
+    # What stands before the first parentheses that are not an
+    # attribute's: a name, for a prototype (a type, for a variable that
+    # holds a function's address).
+    for i, t in enumerate(top):
+        if t == "(" and i and top[i - 1] not in TAKES:
+            name = top[i - 1]
+            return not (IDENT.fullmatch(name.encode("utf-8", "surrogateescape")) and name not in WORDS)
+    # No parentheses: a tag by itself (`struct s;`, `struct s { ... };`,
+    # `enum e { ... } __attribute__((...));`), or a variable.
+    for i, t in enumerate(top):
+        if t in TAGS:
+            rest = top[i + 1:]
+            if "{" in rest:
+                rest = rest[rest.index("{") + 1:]
+            elif ":" in rest:
+                return False  # (`enum e : int;`)
+            rest = [r for r in rest if r not in WORDS and r not in TAKES and r not in ("(", "[", "{", ";")]
+            # (Without its braces, the first of them is the tag's name.)
+            return bool(rest if "{" in top[i + 1:] else rest[1:])
+    return True
+
+
+def nh(name):
+    """A name as a record holds it, and as the names a build saw are
+    kept by (Names): eight hex digits. (Two names of one hash are taken
+    for one, which only costs a rebuild.)"""
+    if isinstance(name, str):
+        name = name.encode("utf-8", "surrogateescape")
+    return hashlib.blake2b(name, digest_size=4).hexdigest()
+
+
+def said(chunk):
+    """A chunk as an `h` line holds it: its fingerprint, and for a
+    declaration or a #define `=` and the names it declares (nh), which
+    say who a change to it reaches (changes(), reach()). A chunk that
+    acts on what follows it is its fingerprint alone: it may not change."""
+    if chunk.kind == "d":
+        names = [chunk.name]
+    elif chunk.kind == "p":
+        names = declares(chunk.text)
+    else:
+        return chunk.fp
+    return chunk.fp + "=" + ",".join(sorted(nh(n) for n in names))
+
+
+def unsaid(fields):
+    """The chunks of an `h` line: [(fingerprint, the names it declares or
+    None)]."""
+    out = []
+    for field in fields:
+        fp, eq, names = field.partition("=")
+        out.append((fp, tuple(n for n in names.split(",") if n) if eq else None))
+    return out
+
+
+def changes(old, new):
+    """What became of a header whose chunks were OLD (unsaid()), now that
+    they are NEW: (None, {the hash of a name: (the name or None, what
+    became of it)}) for the names whose declarations were added, changed
+    or taken away, or (the reason, None) when the header changed in a way
+    no name tells the reach of. The old chunks that are still there are
+    so in order and under the same conditionals; between them a
+    declaration or a #define may have come, gone or changed (to the
+    compiles that use none of its names it is the header it was:
+    reach()), and a conditional around added chunks alone changes
+    nothing that was there. Any other directive, a linkage or namespace
+    brace, a declaration that acts on the ones after it (ACTS) and tokens
+    without their end may neither come nor go; nor may a definition come
+    that every compile reading the header makes its own (makes())."""
     # Each conditional of NEW with its #endif.
     close, stack = {}, []
     for j, c in enumerate(new):
@@ -281,12 +401,20 @@ def compatible(old, new, seen):
         if word in OPENS:
             stack.append(j)
         elif word and not stack:
-            return "its conditionals do not pair: %s" % brief(c.text)
+            return "its conditionals do not pair: %s" % brief(c.text), None
         elif word == "endif":
             close[stack.pop()] = j
     if stack:
-        return "its conditionals do not pair: %s" % brief(new[stack[-1]].text)
-    added = []
+        return "its conditionals do not pair: %s" % brief(new[stack[-1]].text), None
+    added, gone = [], []
+
+    def find(i, fp):
+        """Where FP is in OLD from I on, past chunks that may go (their
+        names are known); None when it is not there before one that may
+        not."""
+        while i < len(old) and old[i][0] != fp and old[i][1] is not None:
+            i += 1
+        return i if i < len(old) and old[i][0] == fp else None
 
     def follow(j, end, i, take):
         """NEW[j:end] against OLD from I: the I after it, or None when a
@@ -301,22 +429,28 @@ def compatible(old, new, seen):
         while j < end:
             c = new[j]
             word = word_of(c)
+            at = find(i, c.fp) if take else None
             if word in OPENS:
                 k = close[j]
-                if take and i < len(old) and c.fp == old[i]:
-                    mark = len(added)
-                    got = follow(j + 1, k, i + 1, True)
-                    if got is not None and got < len(old) and new[k].fp == old[got]:
-                        i, j = got + 1, k + 1
+                if at is not None:
+                    marks = len(added), len(gone)
+                    gone.extend(old[i:at])
+                    got = follow(j + 1, k, at + 1, True)
+                    last = find(got, new[k].fp) if got is not None else None
+                    if last is not None:
+                        gone.extend(old[got:last])
+                        i, j = last + 1, k + 1
                         continue
-                    del added[mark:]
+                    del added[marks[0]:]
+                    del gone[marks[1]:]
                 added.append(c)
                 follow(j + 1, k, i, False)
                 added.append(new[k])
                 j = k + 1
                 continue
-            if take and i < len(old) and c.fp == old[i]:
-                i += 1
+            if at is not None:
+                gone.extend(old[i:at])
+                i = at + 1
             elif word and take:
                 return None
             else:
@@ -324,21 +458,116 @@ def compatible(old, new, seen):
             j += 1
         return i
 
-    if follow(0, len(new), 0, True) < len(old):
-        return "a declaration the build read is gone or changed%s" % near(old, new)
-    pastes = "##" in seen
+    gone.extend(old[follow(0, len(new), 0, True):])
+    if any(names is None for _, names in gone):
+        return "a declaration the build read is gone or changed%s" % near([fp for fp, _ in old], new), None
+    found = {}
     for c in added:
+        if c.kind in ("x", "u"):
+            return "an addition that acts on what follows it: %s" % brief(c.text), None
         if c.kind == "d":
-            if c.name in seen:
-                return "it now defines %s, a name the build had seen" % c.name
-            if pastes and pasted(c.name, seen):
-                return "it now defines %s, a name a ## of the headers read could make" % c.name
-        elif c.kind in ("x", "u"):
-            return "an addition that acts on what follows it: %s" % brief(c.text)
+            found[nh(c.name)] = (c.name, "it now defines %s" % c.name, "")
         elif c.kind == "p":
-            again = sorted(n for n in declares(c.text) if n in seen)
-            if again:
-                return "it now declares %s, a name the build had seen: %s" % (again[0], brief(c.text))
+            if makes(c.text):
+                return "a definition every compile that reads it makes its own came or changed: %s" % brief(c.text), None
+            for name in sorted(declares(c.text)):
+                found.setdefault(nh(name), (name, "it now declares %s" % name, ": %s" % brief(c.text)))
+    for _, names in gone:
+        for name in names:
+            found.setdefault(name, (None, "it no longer declares a name", ""))
+    return None, found
+
+
+class Read:
+    """The headers a build read, as they are now: who names what."""
+
+    def __init__(self, headers):
+        self.headers = headers  # [(dependency, path)]
+        self.ids, self.hashes, self.cut = {}, {}, {}
+
+    def names(self, path):
+        """The identifiers in header PATH."""
+        if path not in self.ids:
+            try:
+                self.ids[path] = set(IDENT.findall(read(path)))
+            except OSError:
+                self.ids[path] = set()
+        return self.ids[path]
+
+    def naming(self, name):
+        """(dependency, path, chunk, the hashes of the names in it) of
+        every chunk that names the name of hash NAME."""
+        for dep, path in self.headers:
+            if path not in self.hashes:
+                self.hashes[path] = {nh(i) for i in self.names(path)}
+            if name not in self.hashes[path]:
+                continue
+            if path not in self.cut:
+                self.cut[path] = [(c, {nh(i) for i in IDENT.findall(c.text.encode("utf-8", "surrogateescape"))})
+                                  for c in chunks(read(path))]
+            for c, inside in self.cut[path]:
+                if name in inside:
+                    yield dep, path, c, inside
+
+    def __contains__(self, name):
+        if isinstance(name, str):
+            name = name.encode("utf-8", "surrogateescape")
+        return any(name in self.names(path) for _, path in self.headers)
+
+
+def reach(found, headers, used):
+    """Whether a change to the declarations of the names FOUND ({hash:
+    (name or None, the header, what became of it, the declaration)})
+    reaches what a build compiled: None, or the reason. USED: the names
+    in the build's own sources and headers and in its flags (Seen).
+    HEADERS: the headers it read ([(dependency, path)], as they are now).
+    A name reaches the build when the build's own files spell it; when a
+    conditional, a directive or a declaration that acts on what follows
+    it in a header it read does, or a definition every compile that
+    reads the header makes its own (makes()); when a declaration or a
+    #define of such
+    a header does, by the names that one declares in turn (a struct that
+    holds the one that changed, a macro that expands to it); or when a
+    `##` of the names the build read could make it, where one pastes."""
+    def told(entry, more):
+        return "%s: %s%s%s" % (entry[1], entry[2], entry[3], more)
+
+    for key in sorted(found):
+        if used.has(key):
+            name, where, how, tail = found[key]
+            return "%s: %s%s%s" % (where, how, ", a name the build had seen" if name else " the build had seen", tail)
+    read_ = Read(headers)
+    work, done = sorted(found), set()
+    while work:
+        key = work.pop()
+        for dep, path, c, inside in read_.naming(key):
+            if (path, c.fp) in done:
+                continue
+            done.add((path, c.fp))
+            if c.kind == "x" and re.match(r"#include (<|\")", c.text):
+                continue  # (a header's name is no name)
+            if c.kind in ("c", "x", "u") or (c.kind == "p" and makes(c.text)):
+                return told(found[key], "; `%s` in %s names it" % (brief(c.text), path))
+            for name in [c.name] if c.kind == "d" else sorted(declares(c.text)):
+                new = nh(name)
+                if new in found:
+                    continue
+                found[new] = (name,) + found[key][1:]
+                if used.has(new):
+                    return told(found[key], "; %s (%s), a name the build had seen, is declared with it" % (name, path))
+                work.append(new)
+    if used.has(nh("##")):
+        class Parts:
+            def __contains__(self, name):
+                return name in used or name in read_
+
+        parts = Parts()
+        for key in sorted(found):
+            name = found[key][0]
+            if name is None:
+                return told(found[key], "; a ## of what the build read may have made it")
+            if pasted(name, parts):
+                return told(found[key], "; a ## of what the build read could make %s" % name)
     return None
 
 
@@ -501,31 +730,38 @@ class Names:
     def of(cls, names):
         f = cls(max(1024, 10 * len(names)))
         for n in names:
-            for b in f._bits(n):
+            for b in f._bits(nh(n)):
                 f.data[b >> 3] |= 1 << (b & 7)
         return f
 
-    def _bits(self, name):
-        if isinstance(name, str):
-            name = name.encode("utf-8", "surrogateescape")
-        h = hashlib.blake2b(name, digest_size=16).digest()
-        a, b = int.from_bytes(h[:8], "little"), int.from_bytes(h[8:], "little") | 1
+    def _bits(self, key):
+        """The bits of the name of hash KEY (nh: a record holds a name a
+        header declares by it, and asks with it)."""
+        a = int(key, 16)
+        b = ((a * 0x9E3779B97F4A7C15) >> 24) & 0xFFFFFFFF | 1
         return [(a + i * b) % self.bits for i in range(self.K)]
 
+    def has(self, key):
+        return all(self.data[b >> 3] & (1 << (b & 7)) for b in self._bits(key))
+
     def __contains__(self, name):
-        return all(self.data[b >> 3] & (1 << (b & 7)) for b in self._bits(name))
+        return self.has(nh(name))
 
 
 class Seen:
-    """The names a record's build saw: those of its filters (the build's,
-    and one of each build before it in the tree it kept), or every name
-    (EVERY) where a file a compile read was not there to be read."""
+    """The names a record's build saw in its own files (its sources, its
+    headers, its flags): those of its filters (the build's, and one of
+    each build before it in the tree it kept), or every name (EVERY)
+    where a file a compile read was not there to be read."""
 
     def __init__(self, filters, every=False):
         self.filters, self.every = filters, every
 
+    def has(self, key):
+        return self.every or any(f.has(key) for f in self.filters)
+
     def __contains__(self, name):
-        return self.every or any(name in f for f in self.filters)
+        return self.has(nh(name))
 
 
 # ---- Files -------------------------------------------------------------------
@@ -550,12 +786,15 @@ def asked(path, asks):
     return "*" in asks or any("/".join(parts[i:]) in asks for i in range(1, len(parts)))
 
 
-def scan(data, seen, asks):
-    """What the bytes of a header say to a build: its identifiers, to
-    SEEN (a macro of one would expand in it; `##` itself where it pastes
-    names: pasted()), and the headers it asks whether are there, to
-    ASKS."""
-    seen.update(IDENT.findall(data))
+def scan(data, seen, asks, own=True):
+    """What the bytes of a file a compile read say to a build: its
+    identifiers, to SEEN, when the file is the build's OWN (a source, a
+    header of its tree: a change to a declaration of one of those names
+    reaches it, reach(); a dependency's header is asked again as it is
+    then); `##` where it pastes names (pasted()); and the headers it asks
+    whether are there, to ASKS."""
+    if own:
+        seen.update(IDENT.findall(data))
     if b"##" in data:
         seen.add(b"##")
     asks.update(n.decode("utf-8", "surrogateescape") for n in HAS_INCLUDE.findall(data))
@@ -922,22 +1161,52 @@ def compiles(log):
     return cwds, sources, names, whole
 
 
-def saw(build):
+def kept_headers(build):
+    """The headers the compiler of a watched build kept
+    (scripts/requires-cc.py): [(ident, path)]; an ident `-` is of a
+    header outside the checkout, which is read where it is."""
+    out = []
+    for line in sorted(lines_of(os.path.join(build, "headers.kept"))):
+        ident, _, path = line.partition(" ")
+        if path:
+            out.append((ident, path))
+    return out
+
+
+def kept_file(build, ident):
+    """Where the header of IDENT was kept, or None when what is there is
+    no longer what the compile read (written again in place since)."""
+    place = os.path.join(build, "hdr", ident)
+    try:
+        st = os.stat(place)
+    except OSError:
+        return None
+    return place if ident.split(".", 2)[2] == "%d.%d" % (st.st_mtime_ns, st.st_size) else None
+
+
+def saw(build, theirs=()):
     """What the compiles of the build watched in BUILD read, their
-    sources and every header: (the names in them and in their flags, the
-    headers they ask whether are there, a file of them that could not be
-    read). The last is None when each was read; else nothing says what
-    the build saw (a configure script's probe, gone when it was
-    compiled; a build tree its script removed)."""
+    sources and every header: (the names in the build's own of them and
+    in their flags, the headers they ask whether are there, a file of
+    them that could not be read). THEIRS: the headers that are a
+    dependency's (scan()). The last is None when each was read; else
+    nothing says what the build saw. The compiler of a watched build
+    keeps what each compile read as it reads it (scripts/requires-cc.py:
+    a configure script's probe, a build tree its script removes); a
+    compile by another compiler, or by one run by its path, is read here
+    when the build has ended, where its files still are."""
     seen, asks, lost = set(), set(), None
     lines = logged_lines(os.path.join(build, "headers"))
+    kept = kept_headers(build)
     got = compiles(os.path.join(build, "options"))
+    if os.path.exists(os.path.join(build, "not-kept-cc")):
+        lost = "a compile its watch could not keep"
     if got is None:
-        return seen, asks, "the list of its compiles" if lines else None
+        return seen, asks, lost or ("the list of its compiles" if lines or kept else None)
     cwds, sources, flags, whole = got
     seen |= flags
     if not whole:
-        lost = "a line of the list of its compiles"
+        lost = lost or "a line of the list of its compiles"
     paths = {os.path.normpath(p) for p in sources}
     for line in lines or ():
         if os.path.isabs(line):
@@ -948,13 +1217,227 @@ def saw(build):
         if not found:
             lost = lost or line
         paths.update(found)
-    for path in sorted(paths):
+    places = {p: p for p in paths}
+    for ident, path in kept:
+        place = path if ident == "-" else kept_file(build, ident)
+        if place is None:
+            lost = lost or rel(path) or path
+        else:
+            places[place] = path
+    for place in sorted(places):
+        try:
+            with open(place, "rb") as f:
+                scan(f.read(), seen, asks, places[place] not in theirs)
+        except OSError:
+            lost = lost or rel(places[place]) or places[place]
+    return seen, asks, lost
+
+
+def made(path):
+    """When a directory was made (nanoseconds), or None where the system
+    does not say (statx's birth time)."""
+    try:
+        import ctypes  # pylint: disable=import-outside-toplevel
+        buf = ctypes.create_string_buffer(256)
+        if ctypes.CDLL(None, use_errno=True).statx(-100, os.fsencode(path), 0, 0x800, buf) != 0:
+            return None
+        if not int.from_bytes(buf.raw[0:4], "little") & 0x800:
+            return None
+        return int.from_bytes(buf.raw[80:88], "little", signed=True) * 10 ** 9 + int.from_bytes(buf.raw[88:92], "little")
+    except (OSError, AttributeError, ImportError):
+        return None
+
+
+def kept_links(build):
+    """The links a watched build kept (keep_link), in the order they ran."""
+    try:
+        names = sorted(os.listdir(os.path.join(build, "links")))
+    except OSError:
+        names = []
+    caps = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(build, "links", name), "r", encoding="utf-8", errors="surrogateescape") as f:
+                cap = json.load(f)
+        except (OSError, ValueError):
+            continue
+        cap["name"] = name
+        caps.append(cap)
+    return caps
+
+
+def from_nothing(build, spec, mine=(), copies=()):
+    """Whether the build watched in BUILD started from nothing: every
+    directory its compiles wrote to, and every one its links read a file
+    of its own from, was made after it began, and every object in what
+    it made (MINE, its outputs, but the COPIES of a dependency's files;
+    what its links read) is one its compiles wrote. Then no object an
+    earlier build compiled is in what it made, whatever carried it there
+    (an archiver nothing watches), nor a file an earlier build generated
+    beside its objects (a configuration), and its record is of itself
+    alone; a build that goes on in a tree it kept compiles what changed,
+    and requires what the builds before it did too (record --before).
+    Not so when a compile read a file of the build's own from an older
+    directory that holds one of those (sources beside a kept
+    configuration, their objects in a directory made anew); when a
+    compile was not seen by the build's compiler (nothing says where it
+    wrote while the build ran, nor what it made); and where the system
+    does not say when a directory was made. (A program among its outputs
+    whose link was not seen is of objects nothing names: record().)"""
+    try:
+        start = os.stat(os.path.join(build, "start")).st_mtime_ns
+    except OSError:
+        return False
+    wrote, read_ = {}, {}
+    try:
+        names = os.listdir(os.path.join(build, "dir"))
+    except OSError:
+        names = []
+    for name in names:
+        for line in lines_of(os.path.join(build, "dir", name)):
+            kind, when, path = (line.split("\t", 2) + ["", ""])[:3]
+            (wrote if kind == "w" else read_)[path] = int(when) if when.isdigit() else None
+    kept = os.path.join(build, "src") + os.sep
+    got = compiles(os.path.join(build, "options"))
+    if got is not None and (not got[3] or any(not p.startswith(kept) for p in got[1])):
+        return False
+    if os.path.exists(os.path.join(build, "not-kept-cc")) or logged_lines(os.path.join(build, "headers")):
+        return False
+    links = kept_links(build)
+    # (What a kept link made is the build's too: an object of objects,
+    # `ld -r`, a library a later link reads.)
+    linked = {cap["out"] for cap in links}
+    held = []
+    for cap in links:
+        for path, ident in cap["inputs"]:
+            inside = rel(path)
+            if inside is None or (not spec.mine(inside) and (spec.roots.find(inside) or spec.others.find(inside))):
+                continue
+            wrote[os.path.dirname(path)] = (cap.get("dirs") or {}).get(os.path.dirname(path))
+            if path not in linked:
+                held.append(os.path.join(build, "in", ident))
+    if not wrote or any(when is None or when < start for when in wrote.values()):
+        return False
+    old = [d for d, when in read_.items() if when is None or when < start]
+    if any(w.startswith(d + os.sep) for d in old for w in wrote):
+        return False
+    try:
+        objects = set(os.listdir(os.path.join(build, "obj")))
+    except OSError:
+        objects = set()
+    objects |= {cap["sha"] for cap in links}
+    held += [os.path.join(ROOT, p) for p in sorted(mine)
+             if is_archive(p) and p not in copies and not os.path.islink(os.path.join(ROOT, p))]
+    for path in dict.fromkeys(held):
         try:
             with open(path, "rb") as f:
-                scan(f.read(), seen, asks)
+                head = f.read(8)
         except OSError:
-            lost = lost or rel(path) or path
-    return seen, asks, lost
+            return False
+        # (What a link read that is no object: a script of the linker's.)
+        if not head.startswith((b"\x7fELF", b"!<arch>\n", b"!<thin>\n", b"BC\xc0\xde")):
+            continue
+        if any(part_hash(path, at, size) not in objects for at, size in members(path)):
+            return False
+    return True
+
+
+# ---- The other files a build read -----------------------------------------------
+#
+# A dependency's headers are read by the compiles, which say so, and its
+# archives by the links. Its other files (a pkg-config file, a script, its
+# data) are read by anything: a build is asked nothing, and the files are
+# watched instead (inotify: every open of one, by whichever name). Beside
+# a build, as compact() is; without it, or where a file could not be
+# watched, nothing says which were read, and all are taken for read.
+
+IN_OPEN, IN_Q_OVERFLOW, IN_IGNORED = 0x20, 0x4000, 0x8000
+
+
+def other_files(spec):
+    """Of the dependencies' files, those that neither a compile nor a
+    link says it read: [(dependency, path)]."""
+    out = []
+    for dep, paths in sorted(spec.files().items()):
+        out += [(dep, path) for path in sorted(paths) if not is_header(path) and not is_archive(path)]
+    return out
+
+
+def watch_opens(build, pid):
+    """Beside a build: BUILD/opens.ready once every file of other_files()
+    is watched, and when the build's script (process PID) is gone or this
+    one is asked to end, BUILD/opens: the files that were opened. No
+    BUILD/opens when one of them could not be watched, or an open was
+    lost."""
+    import ctypes  # pylint: disable=import-outside-toplevel
+    import select  # pylint: disable=import-outside-toplevel
+    import signal  # pylint: disable=import-outside-toplevel
+
+    spec = Spec(sys.stdin.read())
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        return 1
+    watched, whole = {}, True
+    for _, path in other_files(spec):
+        full = os.path.join(ROOT, path)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue  # (a link is taken for read: record())
+        wd = libc.inotify_add_watch(fd, os.fsencode(full), IN_OPEN)
+        if wd < 0:
+            whole = False
+            break
+        watched.setdefault(wd, []).append(path)
+    opened, ended = set(), []
+    signal.signal(signal.SIGTERM, lambda *_: ended.append(1))
+
+    def drain():
+        nonlocal whole
+        while True:
+            try:
+                data = os.read(fd, 1 << 16)
+            except (BlockingIOError, InterruptedError):
+                return
+            at = 0
+            while at + 16 <= len(data):
+                wd, mask, _, size = struct.unpack_from("iIII", data, at)
+                at += 16 + size
+                if mask & (IN_Q_OVERFLOW | IN_IGNORED):
+                    whole = False  # (an open was lost, or the file was put there anew)
+                opened.update(watched.get(wd, ()))
+
+    with open(os.path.join(build, "opens.ready"), "w", encoding="utf-8") as f:
+        f.write("%d\n" % len(watched))
+    while not ended:
+        try:
+            select.select([fd], [], [], 1.0)
+        except InterruptedError:
+            pass
+        drain()
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        except OSError:
+            pass
+        if not os.path.isdir(build):
+            return 0
+    drain()
+    if whole:
+        write(os.path.join(build, "opens"), sorted(quote(p) for p in opened))
+    return 0
+
+
+def opens(build):
+    """The dependencies' other files the build watched in BUILD opened,
+    or None when nothing says."""
+    try:
+        with open(os.path.join(build, "opens"), "r", encoding="utf-8", errors="surrogateescape") as f:
+            return {unquote(line) for line in f.read().splitlines() if line}
+    except OSError:
+        return None
 
 
 # ---- Programs ------------------------------------------------------------------
@@ -1206,11 +1689,13 @@ def keep_link(log, tool, real, words, dep):
                 os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
                 os.replace(tmp, place)
         inputs.append([path, ident])
-    made = elf(out)
+    program = elf(out)
     info = {
         "tool": tool, "real": real, "out": out, "sha": raw_hash(out),
-        "print": made.print if made else None,
+        "print": program.print if program else None,
         "args": said_again(words, cwd, {p for p, _ in inputs}, out), "inputs": inputs,
+        # (When the directories it read from were made: from_nothing().)
+        "dirs": {d: made(d) for d in {os.path.dirname(p) for p, _ in inputs} if rel(d + "/") is not None},
     }
     name = os.path.join(log, "links", "%020d.%d.json" % (time.time_ns(), os.getpid()))
     with open(name + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
@@ -1465,7 +1950,7 @@ class Record:
                     rec.image = rest
                 elif word == "line":
                     rec.lines.append(rest)
-                elif word in ("h", "H", "i", "n", "s", "f", "e", "names"):
+                elif word in ("h", "H", "i", "n", "s", "f", "g", "e", "names"):
                     rec.compile.append(raw)
                 elif word == "r":
                     rec.recipes[int(fields[0])] = Recipe(fields[1], [])
@@ -1595,19 +2080,7 @@ class Links:
                 if not os.path.islink(os.path.join(ROOT, path)):
                     self.theirs.setdefault(os.path.getsize(os.path.join(ROOT, path)), []).append(path)
         self.same = []  # [(a dependency's file, the copy a link read)]: required as it is
-        try:
-            names = sorted(os.listdir(os.path.join(build, "links")))
-        except OSError:
-            names = []
-        for name in names:
-            if not name.endswith(".json"):
-                continue
-            try:
-                with open(os.path.join(build, "links", name), "r", encoding="utf-8", errors="surrogateescape") as f:
-                    cap = json.load(f)
-            except (OSError, ValueError):
-                continue
-            cap["name"] = name
+        for cap in kept_links(build):
             self.caps.append(cap)
             if cap["print"]:
                 self.by_print.setdefault(cap["print"], []).append(cap)
@@ -1841,9 +2314,13 @@ def find_trees(copies, roots):
     return sorted(trees)
 
 
-def record(args):
+def record(args, given=None):
+    """(GIVEN: the ports it was given, when it starts again for a build
+    that turns out not to have started from nothing.)"""
     piece, out = args["--piece"], args["--out"]
-    spec = Spec(sys.stdin.read())
+    kept_tree = given is not None
+    given = sys.stdin.read() if given is None else given
+    spec = Spec(given)
     rec = Record()
     rec.piece, rec.own, rec.lines = piece, args["--own"], list(spec.lines)
     build, store = args.get("--build"), args.get("--store")
@@ -1860,10 +2337,19 @@ def record(args):
     # the log. `H DEP` there (`*`: every port): what was read of it is
     # not known, and all its headers are required as they are.
     read_, whole = [], set()
-    seen, asks, earlier = set(), set(), set()
+    seen, asks, earlier, opened_before = set(), set(), set(), set()
     for line in (logged_lines(os.path.join(build, "headers")) if build else None) or ():
         read_ += logged(line)
-    for raw in sorted(lines_of(args["--before"])) if args.get("--before") else ():
+    for _, path in kept_headers(build) if build else ():
+        read_ += logged(path)
+    # (Nothing of them for a build that started from nothing.)
+    mine = {}
+    for root in spec.own:
+        for path in walk(root):
+            mine[path] = raw_hash(os.path.join(ROOT, path))
+    copies, others = find_copies(mine, files)
+    alone = bool(build and args.get("--before")) and not kept_tree and from_nothing(build, spec, mine, copies)
+    for raw in sorted(lines_of(args["--before"])) if args.get("--before") and not alone else ():
         word, _, rest = raw.partition(" ")
         if word == "h":
             read_.append(unquote(rest))
@@ -1871,6 +2357,8 @@ def record(args):
             whole.add(rest)
         elif word == "i":
             asks.add(unquote(rest))
+        elif word == "f":
+            opened_before.add(unquote(rest))
         elif word == "names":
             earlier.add(raw)
     headers, strangers = {}, {}
@@ -1884,13 +2372,14 @@ def record(args):
             strangers.setdefault(path, spec.others.find(path))
     for path, dep in sorted(list(headers.items()) + list(strangers.items())):
         data = read(path)
-        scan(data, seen, asks)
-        rec.compile.append("h %s %s %s %s" % (dep, quote(path), sha(data), " ".join(c.fp for c in chunks(data))))
+        scan(data, seen, asks, False)
+        rec.compile.append("h %s %s %s %s" % (dep, quote(path), sha(data), " ".join(said(c) for c in chunks(data))))
     # What its compiles saw beside those: their own sources and headers,
-    # and their flags. Where one of them is no longer there, or the build
+    # and their flags. Where one of them could not be read, or the build
     # before left no record, nothing says which names the build saw or
     # which headers it asked for: all of them (`i *`).
-    more, more_asks, lost = saw(build) if build else (set(), set(), None)
+    theirs = {os.path.join(ROOT, path) for path in list(headers) + list(strangers)}
+    more, more_asks, lost = saw(build, theirs) if build else (set(), set(), None)
     seen |= more
     asks |= more_asks
     if lost or "*" in whole:
@@ -1904,13 +2393,12 @@ def record(args):
         if own and (dep not in headers.values() or dep in whole or "*" in whole):
             rec.compile.append("H %s %s" % (dep, tree_hash(own)))
     # Its own installed headers are its interface: the ports over it
-    # compile against them beside its dependencies' headers.
-    mine = {}
-    for root in spec.own:
-        for path in walk(root):
-            mine[path] = raw_hash(os.path.join(ROOT, path))
-            if is_header(path) and not os.path.islink(os.path.join(ROOT, path)):
-                scan(read(path), seen, asks)
+    # compile against them beside its dependencies' headers. (But a copy
+    # of a dependency's file, which is copied anew when that one changes:
+    # its names are the dependency's.)
+    for path in sorted(mine):
+        if is_header(path) and path not in copies and not os.path.islink(os.path.join(ROOT, path)):
+            scan(read(path), seen, asks)
     rec.compile += ["i " + quote(name) for name in sorted(asks)]
     # The headers it did not read that are named as one it read, or that
     # one of those asks for (__has_include): there already. A header of
@@ -1948,7 +2436,6 @@ def record(args):
     # An archive of its own that holds objects of a dependency's (two
     # archives made one, x11-dev's libX11.a) holds them as they were:
     # that archive of the dependency is required as it is.
-    copies, others = find_copies(mine, files)
     archives = [p for p in sorted(mine) if p.endswith(".a") and p not in copies
                 and not os.path.islink(os.path.join(ROOT, p))]
     for dep in spec.order if archives else ():
@@ -1973,6 +2460,11 @@ def record(args):
                 rec.opaque.append(path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # (A program whose link was not seen, or of the build machine's own
+    # linker: nothing says which objects it is of, and the build is not
+    # known to have started from nothing.)
+    if alone and (rec.opaque or hosts):
+        return record(args, given)
     # An object or archive of the build's own that a kept link read and
     # that holds a dependency's objects (their archive made anew in a
     # directory of the build's, an object taken out of it) holds them as
@@ -2007,9 +2499,13 @@ def record(args):
     if rec.opaque:
         rec.links = {dep: tree_hash(link_files(files.get(dep, [])), raw_path_hash) for dep in spec.order}
 
-    # Their other files (the pkg-config files, the data), whole: nothing
-    # says which of them the build read (one it ships as it is too: it
-    # may have read it all the same).
+    # Their other files (the pkg-config files, the data): whole, the ones
+    # the build opened (`f`; and the ones a build before it in its tree
+    # did: what a configuration read is not read twice); the others have
+    # to be there (`g`). All of them whole where nothing says which were
+    # opened (no watch, or a build before it that left no record), and a
+    # symbolic link, which is read without an open.
+    opened = opens(build) if build else None
     for dep in spec.order:
         for path in sorted(files.get(dep, [])):
             full = os.path.join(ROOT, path)
@@ -2017,7 +2513,11 @@ def record(args):
                 continue
             if not os.path.islink(full) and is_program(full):
                 continue
-            rec.compile.append("f %s %s %s" % (dep, quote(path), file_hash(path)))
+            if (opened is None or path in opened or path in opened_before or "*" in whole
+                    or "*" in opened_before or os.path.islink(full)):
+                rec.compile.append("f %s %s %s" % (dep, quote(path), file_hash(path)))
+            else:
+                rec.compile.append("g %s %s" % (dep, quote(path)))
     names = Names.of(seen)
     rec.compile += sorted(earlier | {"names %d %s" % (names.bits, bytes(names.data).hex())})
     write(out, rec.body())
@@ -2033,14 +2533,20 @@ def record(args):
     if lost:
         told.append("what its compiles saw is not all known (%s is not there to be read): "
                     "a header of a dependency may gain nothing" % lost)
+    if alone:
+        told.append("it made every directory it compiled and linked in, and every object in what it made: "
+                    "nothing of the build before it is required")
+    others_ = [raw[0] for raw in rec.compile if raw.startswith(("f ", "g "))]
+    if opened is not None and others_:
+        told.append("%d of the %d other files of its dependencies opened" % (others_.count("f"), len(others_)))
     print("; ".join(["%d headers read" % (len(headers) + len(strangers))] + told))
 
 
 def carry(record_, out):
-    """To OUT: the headers RECORD_ requires and the names its build saw,
-    for the record of the build that replaces it (record --before). One
-    that cannot be read says nothing of what its build read: every
-    port's headers, whole."""
+    """To OUT: the headers RECORD_ requires, the names its build saw and
+    the other files it opened, for the record of the build that replaces
+    it (record --before). One that cannot be read says nothing of what
+    its build read: every port's headers and files, whole."""
     body = load(record_)
     rec = Record.parse(body) if body is not None else None
     lines = ["H *"]
@@ -2052,6 +2558,8 @@ def carry(record_, out):
                 lines.append("h " + fields[2])
             elif fields[0] == "H":
                 lines.append("H " + fields[1])
+            elif fields[0] == "f":
+                lines.append("f " + fields[2])
             elif fields[0] in ("i", "names"):
                 lines.append(raw)
     with open(out, "a", encoding="utf-8", errors="surrogateescape") as f:
@@ -2060,14 +2568,18 @@ def carry(record_, out):
 
 
 def carry_log(log, out):
-    """To OUT: the headers the compiles of a build logged (LOG), and what
-    they saw beside them (saw(), while their sources are there), for the
-    record of the build that goes on from its tree."""
-    lines = sorted({"h " + quote(path) for line in logged_lines(log) or () for path in logged(line)
+    """To OUT: the headers the compiles of a build logged (LOG), what
+    they saw beside them (saw()) and the other files it opened (opens()),
+    for the record of the build that goes on from its tree."""
+    build = os.path.dirname(log)
+    said_ = list(logged_lines(log) or ()) + [path for _, path in kept_headers(build)]
+    lines = sorted({"h " + quote(path) for line in said_ for path in logged(line)
                     if os.path.isfile(os.path.join(ROOT, path))})
-    seen, asks, lost = saw(os.path.dirname(log))
+    seen, asks, lost = saw(build)
     names = Names.of(seen)
     lines += ["i " + quote(name) for name in sorted(asks | ({"*"} if lost else set()))]
+    opened = opens(build)
+    lines += ["f " + quote(path) for path in sorted(opened if opened is not None else ["*"])]
     lines.append("names %d %s" % (names.bits, bytes(names.data).hex()))
     with open(out, "a", encoding="utf-8", errors="surrogateescape") as f:
         f.write("".join(line + "\n" for line in lines))
@@ -2126,7 +2638,7 @@ def compiled(rec, spec):
         return "its record is not whole"
     names = Seen(filters, "*" in asks)
     unseen = " (a file its compiles read was not there when the build ended: every name counts as seen)"
-    files, cache = spec.files(), {}
+    files, cache, found = spec.files(), {}, {}
     known = {unquote(fields[1]) for word, fields in items if word in ("h", "n")}
     read_names = {os.path.basename(unquote(fields[1])) for word, fields in items if word == "h"}
     # Every requirement, also of a port whose line is what it was: the
@@ -2145,9 +2657,13 @@ def compiled(rec, spec):
         if word == "h":
             data = read(path)
             if sha(data) != fields[2]:
-                why = compatible(fields[3:], chunks(data), names)
+                why, changed = changes(unsaid(fields[3:]), chunks(data))
                 if why:
-                    return "%s: %s: %s%s" % (dep, path, why, unseen if names.every and "had seen" in why else "")
+                    return "%s: %s: %s" % (dep, path, why)
+                for key, (name, how, tail) in changed.items():
+                    found.setdefault(key, (name, "%s: %s" % (dep, path), how, tail))
+        elif word == "g":
+            pass  # (there: it was not opened)
         elif word == "f":
             if file_hash(path) != fields[2]:
                 return "%s: %s changed" % (dep, path)
@@ -2160,6 +2676,12 @@ def compiled(rec, spec):
             gone = [n for n in fields[2:] if n not in cache[path]]
             if gone:
                 return "%s: %s no longer defines %s" % (dep, path, some(gone, 5))
+    # The declarations that came, went or changed in the headers it read:
+    # whether the build used one of their names.
+    if found:
+        why = reach(found, [(fields[0], unquote(fields[1])) for word, fields in items if word == "h"], names)
+        if why:
+            return why + (unseen if names.every and "had seen" in why else "")
     # A header that was not there: named as one the build read, a compile
     # may now find it first; one a header the build read asks for
     # (__has_include), that header now declares something else.
@@ -2416,12 +2938,14 @@ def check(args):
 def main(argv):
     if len(argv) >= 2 and argv[1] == "link" and len(argv) >= 3:
         return link(argv[2:])
-    if len(argv) < 2 or argv[1] not in ("record", "check", "compact", "carry", "carry-log", "chunks") or (
-            argv[1] in ("compact", "carry", "carry-log") and len(argv) != 4):
+    if len(argv) < 2 or argv[1] not in ("record", "check", "compact", "opens", "carry", "carry-log", "chunks") or (
+            argv[1] in ("compact", "opens", "carry", "carry-log") and len(argv) != 4):
         print(__doc__, file=sys.stderr)
         return 2
     if argv[1] == "compact":
         return compact(argv[2], int(argv[3]))
+    if argv[1] == "opens":
+        return watch_opens(argv[2], int(argv[3]))
     if argv[1] == "carry":
         return carry(argv[2], argv[3])
     if argv[1] == "carry-log":
@@ -2429,7 +2953,7 @@ def main(argv):
     if argv[1] == "chunks":
         with open(argv[2], "rb") as f:
             for c in chunks(f.read()):
-                print(c.fp, c.kind + (":" + c.name if c.name else ""), brief(c.text))
+                print(said(c), c.kind + (":" + c.name if c.name else ""), brief(c.text))
         return 0
     args, rest = {}, argv[2:]
     while rest:

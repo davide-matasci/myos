@@ -551,8 +551,10 @@ myos_requires_record() (
 # and the objects of the others are still what the build before made of
 # the headers it read. A piece built before with no record (before there
 # were records, or by a build nothing watched) has all the headers of
-# every port required as they are, `H *`: nothing says what it read
-# (nor, later, that no object of it is left: issue #899).
+# every port required as they are, `H *`: nothing says what it read.
+# (Until a build makes every directory it compiles and links in: that one
+# started from nothing, and its record is of itself alone, whatever is
+# kept here. requires.py, from_nothing.)
 myos_requires_forget() (
   piece="$1" arch=""
   case "$piece" in *:*) arch="${piece#*:}" ;; esac
@@ -623,8 +625,10 @@ myos_requires_revalidate() (
   if ! { [ -f "$rec" ] && grep -F -x "own $own" "$rec" >/dev/null; }; then
     why="no build from its sources as they are, here or in the registry"
     [ ! -f "$rec" ] || why="its own sources changed"
+    # (Built here before: by its stamp, or by the record of a build
+    # whose stamp was taken away.)
     here=""
-    [ ! -e "$stamp" ] || here=1
+    { [ ! -e "$stamp" ] && [ ! -f "$rec" ]; } || here=1
     if ! myos_requires_registry pull-candidate "$piece"; then
       myos_requires_say "$piece" recompile "$why"
       return 1
@@ -670,9 +674,11 @@ myos_requires_revalidate() (
 )
 
 # The linkers a watched build finds first (scripts/requires.py link), in
-# target/.myos-build/bin.
+# target/.myos-build/bin, and the compilers (scripts/requires-cc.py):
+# clang by every name PATH has it under (`clang`, `clang++`, `clang-20`).
 myos_requires_shims() (
-  bin="$MYOS_ROOT/target/.myos-build/bin"
+  top="$MYOS_ROOT/target/.myos-build"
+  bin="$top/bin"
   mkdir -p "$bin"
   for tool in ld.lld rust-lld; do
     cat >"$bin/$tool.tmp.$$" <<EOS
@@ -684,6 +690,94 @@ EOS
     chmod +x "$bin/$tool.tmp.$$"
     mv -f "$bin/$tool.tmp.$$" "$bin/$tool"
   done
+  compilers="$(
+    IFS=:
+    for dir in $PATH; do
+      [ "${dir:-.}" != "$bin" ] || continue
+      for tool in "${dir:-.}"/clang "${dir:-.}"/clang++ "${dir:-.}"/clang-[0-9]* "${dir:-.}"/clang++-[0-9]*; do
+        [ ! -x "$tool" ] || [ -d "$tool" ] || echo "${tool##*/}"
+      done
+    done | sort -u
+  )"
+  for name in $compilers; do
+    hit="$(myos_requires_find "$name" "$bin")" && real="$(readlink -f "$hit")" || continue
+    dir="${real%/*}"
+    # (The name it has in that directory: /usr/bin/clang++-20 is
+    # clang++ there.)
+    while [ -L "$hit" ] && [ "$(cd "${hit%/*}" 2>/dev/null && pwd -P)" != "$dir" ]; do
+      link="$(readlink "$hit")"
+      case "$link" in
+        /*) hit="$link" ;;
+        *) hit="${hit%/*}/$link" ;;
+      esac
+    done
+    mirror="$(myos_requires_mirror "$dir")" || continue
+    ln -s "$mirror/${hit##*/}" "$bin/$name.tmp.$$"
+    mv -f "$bin/$name.tmp.$$" "$bin/$name"
+  done
+)
+
+# The first program NAME in PATH past the directory SKIP.
+myos_requires_find() (
+  IFS=:
+  for dir in $PATH; do
+    [ "${dir:-.}" != "$2" ] || continue
+    if [ -x "${dir:-.}/$1" ] && [ ! -d "${dir:-.}/$1" ]; then
+      printf '%s\n' "${dir:-.}/$1"
+      return 0
+    fi
+  done
+  return 1
+)
+
+# myos_requires_mirror DIR: the directory that stands for DIR, the one a
+# clang is in, in a watched build, printed: every file of DIR by a link
+# to it, but the compilers, which are the watch's (scripts/requires-cc.py
+# runs the one it stands for), and beside it a link to everything that
+# is beside DIR. So what a build finds from where its compiler is, it
+# finds as it did: llvm-ar beside clang (toolchain/libcxx/build.sh, and
+# CMake for a compiler it was given), ../lib. Made once, and again when
+# DIR changes.
+myos_requires_mirror() (
+  dir="$1" top="$MYOS_ROOT/target/.myos-build/cc"
+  base="${dir##*/}" up="${dir%/*}"
+  [ -n "$up" ] || up=/
+  [ -n "$base" ] && [ -d "$dir" ] || return 1
+  place="$top/$(printf '%s' "$dir" | tr -c 'A-Za-z0-9._\n-' '_')"
+  shim="#!/bin/sh
+MYOS_ROOT=$(myos_sh_quote "$MYOS_ROOT")
+export MYOS_ROOT
+exec python3 -S \"\$MYOS_ROOT/scripts/requires-cc.py\" $(myos_sh_quote "$dir") \"\$0\" \"\$@\""
+  # (-S: without the site's packages, which the start of every compile
+  # would read.)
+  stamp="$({ ls -la "$dir" "$up"; printf '%s\n' "$shim"; } | cksum)"
+  if [ "$(cat "$place/.stamp" 2>/dev/null)" != "$stamp" ]; then
+    tmp="$place.tmp.$$"
+    rm -rf "$tmp"
+    mkdir -p "$tmp/$base"
+    for entry in "$up"/* "$up"/.[!.]*; do
+      [ ! -e "$entry" ] && [ ! -L "$entry" ] || [ "${entry##*/}" = "$base" ] || ln -s "$entry" "$tmp/${entry##*/}"
+    done
+    for entry in "$dir"/* "$dir"/.[!.]*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      case "${entry##*/}" in
+        clang | clang++ | clang-[0-9]* | clang++-[0-9]*)
+          if [ -x "$entry" ] && [ ! -d "$entry" ]; then
+            printf '%s\n' "$shim" >"$tmp/$base/${entry##*/}"
+            chmod +x "$tmp/$base/${entry##*/}"
+            continue
+          fi ;;
+      esac
+      ln -s "$entry" "$tmp/$base/${entry##*/}"
+    done
+    printf '%s\n' "$stamp" >"$tmp/.stamp"
+    if [ -e "$place" ]; then
+      mv "$place" "$place.gone.$$"
+    fi
+    mv "$tmp" "$place"
+    rm -rf "$place.gone.$$"
+  fi
+  printf '%s\n' "$place/$base"
 )
 
 # myos_watched_linker PATH: for a build script that runs a linker by its
@@ -821,12 +915,33 @@ myos_port_hook() {
   # a larger log).
   python3 "$MYOS_ROOT/scripts/requires.py" compact "$_pr_dir/headers" $$ </dev/null >/dev/null 2>&1 &
   _pr_compactor=$!
+  # The files of the ports under it that neither a compile nor a link
+  # says it read (a pkg-config file, a script, their data) are watched
+  # from before the build starts: the ones it opens are required as they
+  # are (requires.py opens; a build without the watch requires them all).
+  for _pr_piece in $_pr_todo; do
+    myos_requires_spec "$_pr_piece"
+  done | python3 "$MYOS_ROOT/scripts/requires.py" opens "$_pr_dir" $$ >/dev/null 2>&1 &
+  _pr_watch=$!
+  _pr_tries=0
+  while [ ! -e "$_pr_dir/opens.ready" ] && [ "$_pr_tries" -lt 120 ] && kill -0 "$_pr_watch" 2>/dev/null; do
+    sleep 1
+    _pr_tries=$((_pr_tries + 1))
+  done
+  [ -e "$_pr_dir/opens.ready" ] || kill "$_pr_watch" 2>/dev/null || true
+  # (When the build began: a directory made after it is the build's own,
+  # requires.py from_nothing.)
+  : >"$_pr_dir/start"
   _pr_status=0
   (
     MYOS_PORT_BUILDING="$_pr_name" MYOS_LINK_LOG="$_pr_dir"
+    # The compiles: clang is found in target/.myos-build/bin first, where
+    # what each reads is kept while it is there (scripts/requires-cc.py:
+    # a probe a configure script writes over, a tree the script removes).
+    # One run by its path, or by another clang than PATH's, logs the
+    # headers it read and its own line, with the source it compiles, and
+    # is read when the build has ended (requires.py, saw).
     CC_PRINT_HEADERS=1 CC_PRINT_HEADERS_FILE="$_pr_dir/headers"
-    # And every compile its own line, with the source it compiles: what a
-    # source tests and no header of a dependency spells (requires.py, saw).
     CC_PRINT_OPTIONS=1 CC_PRINT_OPTIONS_FILE="$_pr_dir/options"
     # clang looks for its linker beside itself before it looks in PATH,
     # and in COMPILER_PATH before both: a link it runs itself
@@ -849,8 +964,8 @@ myos_port_hook() {
       *) exec "./$0" "$@" ;;
     esac
   ) || _pr_status=$?
-  kill "$_pr_compactor" 2>/dev/null || true
-  wait "$_pr_compactor" 2>/dev/null || true
+  kill "$_pr_compactor" "$_pr_watch" 2>/dev/null || true
+  wait "$_pr_compactor" "$_pr_watch" 2>/dev/null || true
   # (A build that fails leaves its log where the next one finds it:
   # myos_requires_leftover.)
   if [ "$_pr_status" != 0 ]; then

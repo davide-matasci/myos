@@ -13,8 +13,10 @@
 # a library built in a tree it keeps, whose
 # script looks into what it made (`kept`); one whose script leaves no
 # stamp (`lazy`); a library whose script is another port's too, by its
-# argument (`plain`, and `alt`, whose own script ends in it); one built
-# an arch at a time over another that is (`three`). Each case changes
+# argument (`plain`, and `alt`, whose own script ends in it); a library
+# that is configured first, by a probe that is gone when its build ends
+# (`probe`); one built an arch at a time over another that is
+# (`three`). Each case changes
 # something and says who is built again, linked again, repackaged or
 # left as it is, and why. Its registry is a directory (the checkout's own
 # scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm, zstd and python3.
@@ -202,6 +204,12 @@ myos_alt_is_current() (
 myos_lazy_is_current() (
   stamped lazy "$(myos_lazy_version_hash)" && [ -d "$T/lazy" ]
 )
+myos_probe_version_hash() (
+  { sources probe; myos_dep_hash base; } | myos_hash
+)
+myos_probe_is_current() (
+  stamped probe "$(myos_probe_version_hash)" && [ -f "$T/probe/lib/libprobe.a" ]
+)
 # (Of the arches it is asked for, as the real ones built an arch at a
 # time: myos_dep_hash.)
 MYOS_THREE_ARCHES="${MYOS_THREE_ARCHES:-x86_64 aarch64 riscv64}"
@@ -249,7 +257,7 @@ done
 $CC -I"$T/base/include" -c "$src/base.c" -o "$work/base.o"
 ar rcsD "$T/base/lib/libbase.a" "$work/base.o"
 $CC -c "$src/plugin.c" -o "$T/base/lib/plugin/plugin.o"
-printf "prefix=%s\nCflags: -I\${prefix}/include\n" "$T/base" >"$T/base/lib/pkgconfig/base.pc"
+printf "prefix=%s\nVersion: %s\nCflags: -I\${prefix}/include\n" "$T/base" "$(cat "$src/version")" >"$T/base/lib/pkgconfig/base.pc"
 cp "$src/words.txt" "$T/base/share/base/words.txt"
 cp "$src/gen.sh" "$T/base-host/bin/gen"
 myos_base_version_hash >"$T/.myos-base-version"
@@ -358,6 +366,7 @@ EOF
 echo 'int base_plugin(void) { return 1; }' >"$ROOT/packages/base/src/plugin.c"
 echo 'echo generated' >"$ROOT/packages/base/src/gen.sh"
 echo 'one two three' >"$ROOT/packages/base/src/words.txt"
+echo 1 >"$ROOT/packages/base/src/version"
 
 # `one` compiles against the point, `two` against the box, the programs
 # against what base.h brings: the point.
@@ -431,6 +440,41 @@ echo driver >>"$ROOT/built"
 ' 'PORT_DEPS="base"' 'PORT_OUTPUTS="driver"' 'PORT_READY="driver/bin/driver"'
 cp "$ROOT/packages/opaque/src/opaque.c" "$ROOT/packages/driver/src/driver.c"
 
+# Configured as a configure script does it: its flags from base's
+# pkg-config file, a probe compiled and gone, the answer in a header of
+# its own; and its tree is gone when the build ends. It looks for what
+# is beside its compiler, as a script that takes llvm-ar from there does
+# (toolchain/libcxx/build.sh), and runs the compiler it finds there.
+port probe '
+rm -rf "$work" "$T/probe"
+mkdir -p "$work" "$T/probe/lib"
+beside="$(dirname "$(readlink -f "$(command -v clang)")")"
+ls "$beside" >"$ROOT/beside-clang"
+"$beside/clang" --version >/dev/null
+flags="$(sed -n "s|^Cflags: ||p" "$T/base/lib/pkgconfig/base.pc" | sed "s|\${prefix}|$T/base|")"
+printf "#include <base.h>\n#ifndef BASE_FAST\n#error slow\n#endif\n" >"$work/conftest.c"
+if $CC $flags -c "$work/conftest.c" -o "$work/conftest.o" 2>/dev/null; then
+  echo "#define HAVE_FAST 1" >"$work/config.h"
+else
+  : >"$work/config.h"
+fi
+rm -f "$work/conftest.c" "$work/conftest.o"
+$CC $flags -I"$work" -c "$src/probe.c" -o "$work/probe.o"
+ar rcsD "$T/probe/lib/libprobe.a" "$work/probe.o"
+rm -rf "$work"
+myos_probe_version_hash >"$T/.myos-probe-version"
+echo probe >>"$ROOT/built"
+' 'PORT_LIBRARY=1' 'PORT_DEPS="base"' 'PORT_OUTPUTS="probe"' 'PORT_READY="probe/lib/libprobe.a"'
+cat >"$ROOT/packages/probe/src/probe.c" <<'EOF'
+#include <base.h>
+#include "config.h"
+#ifdef HAVE_FAST
+int probe(void) { return base_add(1, 2); }
+#else
+int probe(void) { return base_add(2, 1); }
+#endif
+EOF
+
 # Built an arch at a time, over `two`, which is too.
 port three '
 for arch in $MYOS_THREE_ARCHES; do
@@ -492,7 +536,7 @@ chmod +x "$ROOT/packages/alt/build.sh"
 
 export MYOS_ROOT="$ROOT"
 unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_PORT_HOOKED MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES \
-  MYOS_THREE_ARCHES \
+  MYOS_THREE_ARCHES CC_PRINT_OPTIONS CC_PRINT_OPTIONS_FILE \
   MYOS_CI_STORE MYOS_CI_STORE_OUT MYOS_CI_REGISTRY_PULL MYOS_CI_REGISTRY_PUSH COMPILER_PATH || true
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
@@ -594,7 +638,8 @@ done
 if grep -q "$tmp" $records \
   || ! grep -q '^h base target/base/include/base/point.h ' "$T/.myos-one-requires" \
   || grep -q 'box.h' "$T/.myos-one-requires" \
-  || ! grep -q '^f base target/base/lib/pkgconfig/base.pc ' "$T/.myos-one-requires" \
+  || ! grep -q '^g base target/base/lib/pkgconfig/base.pc$' "$T/.myos-one-requires" \
+  || ! grep -q '^g base target/base/share/base/words.txt$' "$T/.myos-one-requires" \
   || grep -q 'base-host' "$T/.myos-one-requires" \
   || ! grep -q '^h base target/base/include/base/box.h ' "$T/.myos-two-aarch64-requires" \
   || ! grep -q '^s base target/base/lib/libbase.a base_area$' "$T/.myos-two-riscv64-requires" \
@@ -679,7 +724,7 @@ edit base/src/box.h 's/int w; int h;/long w; long h;/'
 build_all
 expect "a struct one of them compiles against compiles that one" "base two:x86_64 two:aarch64 two:riscv64 opaque" \
   "==> one: reuse: base changed" "==> tool: reuse: base changed" \
-  "==> two:x86_64: recompile: base: target/base/include/base/box.h: a declaration the build read is gone or changed" \
+  "==> two:x86_64: recompile: base: target/base/include/base/box.h: it now declares base_box, a name the build had seen" \
   "==> app: relink: base, two:x86_64, two:aarch64, two:riscv64 changed, and still supply" \
   "linked target/app/bin/app again (target/base/lib/libbase.a, target/two-x86_64/lib/libtwo.a changed), copied 1 of its files anew (target/base/include/base/box.h changed)"
 fresh_app
@@ -687,9 +732,16 @@ cmp -s "$T/app/bin/app" "$tmp/fresh" || fail "the program linked with the new li
 
 edit base/src/point.h 's/int x; int y;/int y; int x;/'
 build_all
-expect "and the others', the others" "base one app opaque bypath tool" \
-  "==> one: recompile: base: target/base/include/base/point.h" "==> two:aarch64: reuse: base changed" \
-  "==> app: recompile: base: target/base/include/base/point.h"
+# The others read it, and only `one` names it: a declaration nobody of a
+# port's own files names is nothing to that port, in a header it read
+# or not.
+expect "and of the others, the one that names it" "base one opaque" \
+  "==> one: recompile: base: target/base/include/base/point.h: it now declares base_point, a name the build had seen" \
+  "==> two:aarch64: reuse: base changed" "==> tool: reuse: base changed" \
+  "==> bypath: relink: base changed, and still supplies what its compiles required" \
+  "==> app: relink: base changed, and still supplies what its compiles required: linked target/app/bin/app again (target/base/lib/libbase.a changed), copied 1 of its files anew (target/base/include/base/point.h changed)"
+fresh_app
+cmp -s "$T/app/bin/app" "$tmp/fresh" || fail "the program linked with the library compiled again is not the one a build makes"
 
 edit one/src/one.c 's/BASE_VERSION)/BASE_VERSION + 1)/'
 build_all
@@ -736,17 +788,19 @@ expect "nothing is reused without its record or its outputs" "base one two:aarch
   "==> two:x86_64: reuse: base changed" "==> two:aarch64: recompile: its outputs are not all here" \
   "==> app: repackage: base changed"
 # Built over what a build with no record left: nothing says what that
-# build read and what of it is still in the tree, so every header of the
-# ports under it is required as it is.
-grep -q '^H base ' "$T/.myos-one-requires" \
-  || fail "the record of a port built again without one requires only what this build read"
-[ ! -e "$T/.myos-one-requires.before" ] || fail "what the record holds was kept beside it"
-# (From nothing, for the cases below: its record is of what it read.)
-rm -rf "$T/one" "$T/one-build" "$T/.myos-one-version" "$T/.myos-one-outputs" "$T/.myos-one-requires"
-build_all
-if grep -q '^H base ' "$T/.myos-one-requires"; then
-  fail "a port built from nothing requires every header"
+# build read, and nothing of it is in what this one made, which made
+# every directory it compiled in and every object in its archive. Its
+# record is of what it read, as a first build's.
+if grep -q -e '^H base ' -e '^i \*$' "$T/.myos-one-requires" \
+  || ! grep -q '==> one: recorded what its build required: 2 headers read; it made every directory it compiled and linked in' "$tmp/log"; then
+  fail "a port built from nothing over a build with no record requires every header"
 fi
+[ ! -e "$T/.myos-one-requires.before" ] || fail "what the record holds was kept beside it"
+edit base/src/base.h 's/^int base_add/int base_unused_again(int a);\
+int base_add/'
+must_build base one
+expect "and is reused as any other" "base" "==> one: reuse: base changed, and still supplies what its build required"
+build_all
 
 # The declaration stays and the function goes: the headers say nothing.
 cp "$ROOT/packages/base/src/base.c" "$tmp/base.c"
@@ -796,6 +850,56 @@ unset MYOS_TWO_ARCHES MYOS_THREE_ARCHES
 must_build two three
 expect "and when the other arches come" "two:x86_64 two:riscv64 three:x86_64 three:riscv64" \
   "==> three:aarch64: reuse: "
+
+# A port that is configured first: what its probe read is kept while it
+# is there (the probe is gone before the build ends, and the tree with
+# its answer after it), and of base's other files it requires as they
+# are the one it opened.
+must_build probe
+expect "a port a probe configures" "probe" \
+  "==> probe: recorded what its build required: 2 headers read; 1 of the 2 other files of its dependencies opened"
+if grep -q '^i \*$' "$T/.myos-probe-requires" \
+  || ! grep -q '^f base target/base/lib/pkgconfig/base.pc ' "$T/.myos-probe-requires" \
+  || ! grep -q '^g base target/base/share/base/words.txt$' "$T/.myos-probe-requires"; then
+  fail "the record of a configured port is not what its build read"
+fi
+# The compiler a watched build finds is the watch's: what the build finds
+# beside it is what is beside the real one.
+ls "$(dirname "$(readlink -f "$(command -v clang)")")" >"$tmp/beside-clang"
+cmp -s "$ROOT/beside-clang" "$tmp/beside-clang" \
+  || fail "a watched build does not find beside its compiler what is beside the real one"
+echo 'one two three four' >"$ROOT/packages/base/src/words.txt"
+must_build base one probe
+expect "a file nobody opened changes for nobody" "base" \
+  "==> one: reuse: base changed, and still supplies what its build required" \
+  "==> probe: reuse: base changed, and still supplies what its build required"
+echo 2 >"$ROOT/packages/base/src/version"
+must_build base one probe
+expect "a file one of them opened compiles that one" "base probe" \
+  "==> one: reuse: base changed, and still supplies what its build required" \
+  "==> probe: recompile: base: target/base/lib/pkgconfig/base.pc changed"
+edit base/src/base.h 's/^int base_add/#define BASE_FAST 1\
+int base_add/'
+must_build base one probe
+expect "a macro only a probe tested compiles the port it configured" "base probe" \
+  "==> one: reuse: base changed, and still supplies what its build required" \
+  "==> probe: recompile: base: target/base/include/base.h: it now defines BASE_FAST, a name the build had seen"
+# Built by a build that left no record (before there were records): the
+# next build makes its tree anew, and requires what it read alone.
+rm "$T/.myos-probe-requires"
+edit base/src/base.h 's/^int base_add/int base_unused_more(int a);\
+int base_add/'
+must_build base probe
+expect "a port with no record is built" "base probe" \
+  "==> probe: recompile: no build from its sources as they are, here or in the registry" \
+  "it made every directory it compiled and linked in, and every object in what it made: nothing of the build before it is required"
+if grep -q -e '^H base ' -e '^i \*$' "$T/.myos-probe-requires"; then
+  fail "a port built from nothing over a build with no record requires every header"
+fi
+edit base/src/base.h 's/^int base_add/int base_unused_most(int a);\
+int base_add/'
+must_build base probe
+expect "and reused from then on" "base" "==> probe: reuse: base changed, and still supplies what its build required"
 build_all
 
 # The registry: what is not here is its last build from the same sources,
@@ -933,7 +1037,7 @@ if [ -e "$T/.myos-one-requires" ] || (myos_one_is_current); then
 fi
 # (What it compiled before it failed may be in its tree: its log stays
 # for the record of the build that goes on from there.)
-[ -s "$T/.myos-build/one/headers" ] || fail "a build that failed left no log of what it read"
+[ -s "$T/.myos-build/one/headers.kept" ] || fail "a build that failed left no log of what it read"
 cp "$tmp/one.c" "$ROOT/packages/one/src/one.c"
 build_all
 expect "and is built when it can be" "one"
@@ -956,6 +1060,23 @@ edit base/src/box.h 's/long h; long w;/long w; long h;/'
 must_build base kept
 expect "and still requires what its other objects read" "base" \
   "==> kept: recompile: base: target/base/include/base/box.h"
+
+# Built by a build that left no record, in the tree it keeps: the objects
+# of that build are in what the next one makes, and nothing says what
+# they read. Every header of the ports under it is required as it is.
+rm "$T/.myos-kept-requires"
+edit base/src/base.h 's/^int base_add/int base_unused_last(int a);\
+int base_add/'
+must_build base kept
+expect "a port with no record, in a tree it keeps, compiles what changed" "base" \
+  "==> kept: recompile: no build from its sources as they are, here or in the registry"
+grep -q '^H base ' "$T/.myos-kept-requires" \
+  || fail "the record of a build over objects nothing knows requires only what the build read"
+edit kept/src/a.c 's/return p->x + 0;/return 0 + p->x;/'
+must_build kept
+expect "and one of its files" "kept:a" "==> kept: recompile: its own sources changed"
+grep -q '^H base ' "$T/.myos-kept-requires" \
+  || fail "a build that compiled one file of a kept tree is taken for one from nothing"
 
 # Current by its stamp, and its script's own test says no: built by the
 # script as before there were records, from the sources and the ports

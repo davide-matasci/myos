@@ -402,55 +402,86 @@ The build that `recompile` asks for is the same script, run again as a
 child of itself with its compiles and links watched
 (`target/.myos-build/<name>/`, gone when it ends):
 
-- **The headers its compiles read**: clang writes every header it opens
-  to a log (`CC_PRINT_HEADERS`). A header of a dependency is recorded as
-  its **declarations** (`h` lines): the file cut into top-level
-  declarations, each with the preprocessor conditions it stands under,
-  hashed. Later the header may gain declarations, macros and whole
-  conditional blocks, and lose comments; it may not change or lose a
-  declaration the build read (a struct's layout, an inline function's
-  body, a macro's value, a prototype), define a macro whose name the
-  build had seen as an identifier (it would expand in what was read) or
-  that a `##` of the headers read could make of such names, declare a
-  name the build had seen (below), or gain an
-  `#include`, `#undef`, `#pragma` or `#error` outside what was there. A
-  conditional is one that was there, with its `#else` and `#endif`, or
-  an added one around added lines alone: a declaration that was read
-  does not count as there under an `#if` that was not (the compiler may
-  no longer read it). An added declaration that is more than itself to
-  the ones after it fails too: a template, a `_Pragma`, a `using`, an
-  `asm` label. A header that was not there and is named as one the build
-  read, or that a read header asks for with `__has_include`, fails too
-  (`n`, `i` lines). A header of a port the key does not name (a library
-  under one it does) is required the same way.
-- **The names its compiles saw** (`names`: a Bloom filter, so a name in
-  a hundred is taken for seen and costs a build): every identifier in
-  the headers above, in the port's own headers, and in **the sources it
-  compiled** with the macros their flags define. clang's driver writes
-  each compile to a second log (`CC_PRINT_OPTIONS`), with the source's
-  name and the directory it ran in; the sources and the headers beside
-  them are read when the build ends. So a macro no header of the
-  dependency spells and a source has its own number for
-  (`#ifndef DEP_BYTES`) fails the requirement the day the dependency
-  defines it, and so does a header a source asks for with
-  `__has_include`. An **added declaration** is held to the same names:
-  one that declares, or declares again, a name the build had seen may
-  change what was there (`struct __attribute__((packed)) item;` before
-  the struct's definition, an overload a call now takes, a prototype of
-  a function the port has under that name), and fails; `struct item;`
-  alone does not. The names a declaration declares are read from its
-  words, never fewer than it does (`declares()` in the script): the
-  type of what it returns and of its parameters are not among them, a
-  macro after its parameter list is (an attribute said by a macro the
-  headers already use, as newlib's are, costs a build). Where a file a
-  compile read is **not there when the build ends** (a configure
-  script's probe, deleted as soon as it was compiled; a build tree the
-  script removed), nothing says what the build saw, and the record says
-  so (`i *`, and in the line the build prints): every name counts as
-  seen and every header as asked for, so a header of a dependency may
-  change in its comments and nothing else. That is most ports built by
-  a configure script, CMake or meson (issue #897); what they link and
-  ship is followed all the same.
+- **The headers its compiles read**: the clang a watched build finds
+  first in `PATH` is the watch's (`scripts/requires-cc.py`, under every
+  name clang has in `PATH`: `clang`, `clang++`, `clang-20`), by a link
+  into a directory that stands for the real one's
+  (`target/.myos-build/cc/`: every other file of that directory by a
+  link to it, and what is beside the directory too), so that a build
+  which looks for `llvm-ar` beside its compiler, or for `../lib`, finds
+  what it found. It runs the
+  real one, which says which headers it opened and what it ran
+  (`CC_PRINT_HEADERS`, `CC_PRINT_OPTIONS`), and keeps what the compile
+  read **while it is there**: the source (also one given on standard
+  input, `clang -x c -`), a hard link of every header under the
+  checkout, and the hash of the object it made. A configure script's
+  probe, written over by the next one and deleted when it has answered,
+  a CMake or meson check, a build tree the script removes when it ends:
+  all are read from what was kept, when the record is written. A header
+  of a dependency is recorded as its **declarations** (`h` lines): the
+  file cut into top-level declarations, each with the preprocessor
+  conditions it stands under, hashed, and with the names it declares
+  (hashed too: a struct's tag, a function, a typedef, a macro, an
+  enumerator). A header of a port the key does not name (a library under
+  one it does) is recorded the same way.
+- **The names its build named** (`names`: a Bloom filter, so a name in a
+  hundred is taken for named and costs a build): every identifier in
+  **the build's own files**, which are the sources it compiled, the
+  headers of its own that they read (a `config.h` its configure wrote),
+  the macros its flags define and the headers it installs. Not the
+  identifiers of the dependency's headers: those are the dependency's
+  declarations, asked one by one when they change.
+
+Later a header the build read may change, and the record is asked
+**which declarations changed and whether the build uses them**:
+
+- A declaration or macro that was added, changed or removed is known by
+  the names it declares, before and after. It **reaches** the build when
+  one of the build's own files names one of them (the struct a source
+  takes the size of, the function it calls, the macro it tests, also in
+  an `#ifndef` with a fallback of its own); when a declaration of a
+  header the build read names it and declares a name the build names (a
+  struct that holds the changed one, an inline function that uses the
+  changed macro: followed from declaration to declaration, through every
+  header read, whichever port it is of); when a preprocessor condition
+  or directive of a header read names it (`#if DEP_WIDE`: what the
+  compiler reads next may differ); or when a `##` in what the build read
+  could make its name. The answer names the declaration and the path it
+  reached the build by.
+- So a struct that changes beside the one a source uses, in the same
+  header, a prototype nobody calls, a macro nobody tests and a version
+  number no source names change nothing for that port; the same change
+  compiles the port beside it that does use them. An **added**
+  declaration is held to the same test: one that declares, or declares
+  again, a name the build names may change what was there
+  (`struct __attribute__((packed)) item;` before the struct's
+  definition, an overload a call now takes, a macro that now expands in
+  a source), and fails; `struct item;` alone does not. The names a
+  declaration declares are read from its words, never fewer than it does
+  (`declares()` in the script): the type of what it returns and of its
+  parameters are not among them, a macro after its parameter list is.
+- What is more than itself to the lines after it is not asked by name:
+  an added or changed `#include`, `#undef`, `#pragma` or `#error`, a
+  template, a `_Pragma`, a `using`, an `asm` label, an operator declared
+  outside a class, a conditional that no longer pairs with what was
+  there (an `#if` put around declarations that were read: the compiler
+  may no longer read them). Each fails the requirement as it is. So
+  does a **definition** that every compile reading the header makes its
+  own, named there or not: a variable that is defined (a C++ object is
+  constructed when the program starts), a function with its body that
+  is neither `static` nor `inline` (`makes()` in the script; an inline
+  function said by a macro, as mlibc's and newlib's are, reads as one).
+  One that came or changed fails, and one that names a declaration that
+  changed takes the change to every port that read it.
+- A header that was not there and is named as one the build read, or
+  that a file the build read asks for with `__has_include`, fails too
+  (`n`, `i` lines).
+- Where the watch could **not keep** what a compile read (a file it
+  could not read or link; a compile by a clang run by its path, or by
+  one that is not in `PATH`, whose source is gone when the build ends),
+  nothing says what the build named, and the record says so (`i *`, and
+  in the line the build prints): every name counts as named and every
+  header as asked for.
 - **The symbols its archives leave undefined**, by the archive of a
   dependency that defines each (`s` lines), of the same machine (a
   port's archives are of every arch, each over its own arch's libc): a
@@ -460,11 +491,21 @@ child of itself with its compiles and links watched
   `libX11.a`: a member that is a member of theirs, byte for byte) holds
   them as they were, so that archive of the dependency is required whole
   (`e` lines).
-- **The dependency's other files**, whole (`f` lines): the pkg-config
-  files, the cross-compiler wrappers with their flags, the data; nothing
-  says which of them a build read. Not its programs, nor a build host's
-  tools under `<name>-host/`: a tool that changed did not change what
-  was built with it.
+- **The dependency's other files** (the pkg-config files, the
+  cross-compiler wrappers with their flags, the data): no compile or
+  link says it read one, so they are watched themselves, from before
+  the build starts until it ends (`requires.py opens`: inotify, an open
+  of the file by whichever process and name, a run of a script
+  included). The ones the build **opened** are required whole (`f`
+  lines), with the ones a build before it in the same tree opened (a
+  configuration is not read twice); the others only have to be there
+  (`g`). A `.pc` file whose version changed, of a library the port never
+  asked pkg-config about, changes nothing for it. All of them are
+  required whole where the watch could not be set (no inotify, more
+  files than it may watch) or lost an open, and a symbolic link is,
+  which is read without one. Not the dependency's programs, nor a build
+  host's tools under `<name>-host/`: a tool that changed did not change
+  what was built with it.
 - **Its links** (`r`, `a`, `x`, `l` lines): the linker a build finds
   first in `PATH` is the watch's (`scripts/requires.py link`), and so is
   the one clang runs for a link of its own (`-fuse-ld=lld`: the watch is
@@ -507,29 +548,48 @@ child of itself with its compiles and links watched
 A record is of every compile whose object may still be in the port's
 build tree, not of the last build's alone. A script that builds in a
 tree it keeps (ninja, cargo) compiles what changed, and the log is of
-those compiles: so before a port is built again, the headers its record
-requires are set aside (`target/.myos-<piece>-requires.before`) and the
-new record requires them too; the log of a build that failed stays for
-the next one the same way. A port that was built here with no record
-(before there were records, by a build nothing watched, or with a
-record of another format) has every header of the ports under it
-required as it is (`H`), and stays so while it is built in that tree:
-nothing says what its objects read. Only the registry's build, pulled
-where the port was never built, is followed by a build from nothing,
-whose record is of itself alone. (Nothing here knows a port's build
-tree, so nothing can see that a later build left no object of the
-unwatched one: to say so, remove the port's stamp and its record
-before the build, `rm target/.myos-<piece>-version
-target/.myos-<piece>-requires`; issue #899. A CI job starts from no
-tree and has no such line.)
+those compiles: so before a port is built again, what its record
+requires of headers and other files is set aside
+(`target/.myos-<piece>-requires.before`) and the new record requires it
+too; the log of a build that failed stays for the next one the same
+way. A port that was built here with no record (before there were
+records, by a build nothing watched, or with a record of another
+format) has every header of the ports under it required as it is (`H`),
+while it is built in that tree: nothing says what its objects read.
 
-A requirement is conservative where the watch cannot see. A macro's
-value that changed in a header the build read fails the requirement
-whether or not the port's sources use the macro (a version number, in a
-dependency's release), and so does a struct that changed beside the one
-a source uses in the same header: the record says which names a build
-saw, not which declarations it used (issue #898, with the pkg-config
-files, required whole). A port none of
+All of that ends with the first build that **started from nothing**,
+which the record sees for itself (`from_nothing()` in the script; no
+script says where it builds): every directory its compiles wrote to,
+and every one its links read a file of the port's own from, was made
+after the build began (the file system says when: `statx`), and every
+object in what it made, in the archives among its outputs and in what
+its links read, is one of its own compiles' (by the hashes kept as each
+was compiled), so that an object of an earlier build is found whatever
+put it there, an archiver nothing watches included. Then nothing an
+earlier build compiled or configured is in what this one made, its
+record is of itself alone, and the build prints so. LLVM's script
+removes its tree and WebKitGTK's starts clean: a port with a cache from
+before there were records is reused from its next build on, as one CI
+built. It stays a build in a kept tree, with what was set aside, where
+any of this cannot be seen: a compile the watch did not run (another
+compiler, a clang by its path), a program among the outputs whose link
+was not seen or that is the build machine's, an object that was
+changed after its compile (`objcopy`), a file system that does not say
+when a directory was made, and sources read from an older directory
+that the objects' own directory is under (a configuration kept beside
+them). What it does not see is a file other than an object that an
+earlier build generated in a directory no compile of this build wrote
+under (a configuration kept in a source tree whose objects are built in
+a directory made anew beside it): no port builds so. The registry's
+build, pulled where the port was never built, is followed by a build
+from nothing too, as before.
+
+A requirement is conservative where the watch cannot see. A name counts
+as used wherever a file of the build's own spells it: in a branch the
+preprocessor skipped, in a comment's neighbour of the same spelling, as
+a field of another struct (names are not scoped). A declaration is
+followed to the ones that name it by its words, not by what the
+compiler made of them. A port none of
 whose headers were logged for a dependency (a Rust program, a port that
 only stages another's files, or a compiler that is not clang, such as
 tcc building its own runtime) takes all that dependency's headers as
@@ -561,7 +621,12 @@ seen to be gone); a file is a copy by its content and name, not by having been
 seen copied, so a header or an archive of the port's own that is,
 byte for byte and under the same name, a dependency's is taken for a
 copy of it and follows it (any other such file is required as it was);
-a macro in an added declaration that expands to a pragma; a new library
+a macro in an added declaration that expands to a pragma, or a macro
+said by itself (`DECLARE(x);`) that defines a variable (it reads as a
+prototype, and so does a C++ object constructed from names, `T x(y);`);
+a use of a declaration by a compile nothing watched (another compiler)
+in a port whose watched compiles read the same header and do not name
+it; a new library
 of a name a program links, where its link would now find it first, while
 the one it read is unchanged (the program is the one that was built,
 not the one a build would make); a Rust program's use of the libc is through the `std`
@@ -606,9 +671,13 @@ it: the header rules and the record's answers on small trees
 (`scripts/requires-test.py`), then a checkout of its own whose ports have
 build scripts as the real ones, changed case by case: an addition to a
 library's header that nobody uses, a fix in its C, a struct one
-dependent compiles against, a new header a dependent ships, the CI
-image, a function removed, a macro only a source tests, a shipped file
-that is gone, a build fetched from the registry, an oras that fails its
+dependent compiles against (and the ones that read it and do not), a
+new header a dependent ships, the CI image, a function removed, a macro
+only a source tests, a shipped file that is gone, one arch of a port
+over one arch of another, a port a probe configures (a macro only the
+probe tested, a pkg-config file it opened and a data file it did not),
+a port left by a build with no record (in a tree made anew, and in one
+it keeps), a build fetched from the registry, an oras that fails its
 checksum, a build that fails, a port built in a tree it keeps.
 
 ## What reads the descriptors
