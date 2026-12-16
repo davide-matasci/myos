@@ -68,7 +68,7 @@ import time
 
 # The first line of a record. Another number when what a record holds, or
 # how it is compared, changes: the records there are then none (a build).
-VERSION = "myos-requires 6"
+VERSION = "myos-requires 7"
 ROOT = os.environ.get("MYOS_ROOT", os.getcwd())
 
 # ---- A header as its declarations -------------------------------------------
@@ -288,6 +288,11 @@ def pasted(name, seen):
     return False
 
 
+# The attributes that put a function or an object in every object file
+# whose compile reads it, named there or not.
+KEEPS = frozenset(w for a in ("constructor", "destructor", "used", "retain", "alias", "ifunc") for w in (a, "__%s__" % a))
+
+
 def makes(text):
     """Whether the declaration TEXT may put something in every object
     whose compile reads it, named there or not: a function with its body
@@ -296,7 +301,8 @@ def makes(text):
     what its type is made of). Not so a typedef, a prototype, an
     `extern`, an assertion, a struct, union or enum by itself, and a
     function that is static or inline, which is in an object only when
-    something there names it. A macro said by itself (`DECLARE(x);`)
+    something there names it (but one an attribute keeps or runs:
+    `constructor`, `used`, `alias`). A macro said by itself (`DECLARE(x);`)
     reads as a prototype and is taken for a declaration, as the ones the
     headers here are full of are (GLib's): what it declares is asked by
     its names, as a prototype's is."""
@@ -319,7 +325,15 @@ def makes(text):
     words = [t for t in top if t not in ("(", "[", "{", ";")]
     if not words or "typedef" in words or words[0] in ("static_assert", "_Static_assert"):
         return False
+    # (Said to be kept, run or another symbol's name: in the object
+    # whatever names it.)
+    if KEEPS & set(toks) and {"__attribute__", "__attribute", "["} & set(toks):
+        return True
     if text.endswith("}"):
+        # (`extern inline` is the one definition of C99's inline, and
+        # none at all to GNU C before it: nothing says which is meant.)
+        if "extern" in words and {"inline", "__inline", "__inline__"} & set(words):
+            return True
         return not {"static", "inline", "__inline", "__inline__", "constexpr", "consteval"} & set(words)
     if "=" in words:
         return True
@@ -360,10 +374,12 @@ def said(chunk):
     """A chunk as an `h` line holds it: its fingerprint, and for a
     declaration or a #define `=` and the names it declares (nh), which
     say who a change to it reaches (changes(), reach()). A chunk that
-    acts on what follows it is its fingerprint alone: it may not change."""
+    acts on what follows it, and a definition every compile that reads
+    it makes its own (makes(): the object holds it, named or not), is
+    its fingerprint alone: it may neither change nor go."""
     if chunk.kind == "d":
         names = [chunk.name]
-    elif chunk.kind == "p":
+    elif chunk.kind == "p" and not makes(chunk.text):
         names = declares(chunk.text)
     else:
         return chunk.fp
@@ -460,7 +476,8 @@ def changes(old, new):
 
     gone.extend(old[follow(0, len(new), 0, True):])
     if any(names is None for _, names in gone):
-        return "a declaration the build read is gone or changed%s" % near([fp for fp, _ in old], new), None
+        return "a declaration the build read, or a definition it made its own, is gone or changed%s" % near(
+            [fp for fp, _ in old], new), None
     found = {}
     for c in added:
         if c.kind in ("x", "u"):
@@ -603,8 +620,10 @@ def declares(text):
     specifier says the type (`size_t f(void);`: a typedef's name is the
     type), the names a parenthesized declarator holds (`(*f)(int)`,
     `(getc)(FILE *)`), the tag a `struct` defines or is alone with, an
-    enum's enumerators, and every word of what reads as a macro's use
-    (`DECLARE(x);`). `struct s;` alone says nothing of s."""
+    enum's enumerators, the tags and enumerators a body holds (`struct
+    a { struct b { int n; } b; enum { RED } c; };` declares b and RED
+    for the whole file in C), and every word of what reads as a macro's
+    use (`DECLARE(x);`). `struct s;` alone says nothing of s."""
     toks = [(m.lastgroup, m.group(m.lastgroup)) for m in TOKEN.finditer(text)
             if m.lastgroup not in ("ws", "nl", "comment")]
     if len(toks) == 3 and toks[0][1] in ("struct", "union", "class") and toks[1][0] == "id" and toks[2][1] == ";":
@@ -636,6 +655,34 @@ def declares(text):
 
     names, units, typed = set(), [], False
 
+    def tag(i, stop):
+        """The tag at I and, of an enum, its enumerators: the index past
+        the tag's name (past an enum's body)."""
+        tok = toks[i][1]
+        j = past_attributes(i + 1)
+        if tok == "enum" and j < len(toks) and toks[j][1] in ("class", "struct"):
+            j = past_attributes(j + 1)
+        if plain(j):
+            after = past_attributes(j + 1)
+            if after < len(toks) and toks[after][1] in ("{", ";", ":"):
+                names.add(toks[j][1])
+            j += 1
+        if tok == "enum":
+            if j < stop and toks[j][1] == ":":  # (the type under it)
+                while j < stop and toks[j][1] not in ("{", ";"):
+                    j += 1
+            if j < stop and toks[j][1] == "{":
+                close, depth = end(j), 0
+                for k in range(j + 1, close):
+                    if toks[k][1] in CLOSES:
+                        depth += 1
+                    elif toks[k][1] in (")", "]", "}"):
+                        depth -= 1
+                    elif not depth and toks[k][0] == "id" and toks[k - 1][1] in ("{", ","):
+                        names.add(toks[k][1])
+                j = close + 1
+        return j
+
     def walk(i, stop):
         nonlocal typed
         while i < stop:
@@ -657,35 +704,22 @@ def declares(text):
                     names.update(t for k, t in toks[i + 1:close] if k == "id" and t not in WORDS)
                     names.add(toks[i - 1][1])
                 i = close + 1
-            elif tok in ("[", "{"):
+            elif tok == "{":
+                # What a body holds is said with it: in C a tag or an
+                # enumerator declared inside a struct is one of the file,
+                # and is used without a word of the struct around it.
+                close = end(i)
+                for k in range(i + 1, close):
+                    if toks[k][0] == "id" and toks[k][1] in TAGS:
+                        tag(k, close)
+                i = close + 1
+            elif tok == "[":
                 i = end(i) + 1
             elif kind != "id":
                 i += 1
             elif tok in TAGS:
                 typed = True
-                j = past_attributes(i + 1)
-                if tok == "enum" and j < len(toks) and toks[j][1] in ("class", "struct"):
-                    j = past_attributes(j + 1)
-                if plain(j):
-                    after = past_attributes(j + 1)
-                    if after < len(toks) and toks[after][1] in ("{", ";", ":"):
-                        names.add(toks[j][1])
-                    j += 1
-                if tok == "enum":
-                    if j < stop and toks[j][1] == ":":  # (the type under it)
-                        while j < stop and toks[j][1] not in ("{", ";"):
-                            j += 1
-                    if j < stop and toks[j][1] == "{":
-                        close, depth = end(j), 0
-                        for k in range(j + 1, close):
-                            if toks[k][1] in CLOSES:
-                                depth += 1
-                            elif toks[k][1] in (")", "]", "}"):
-                                depth -= 1
-                            elif not depth and toks[k][0] == "id" and toks[k - 1][1] in ("{", ","):
-                                names.add(toks[k][1])
-                        j = close + 1
-                i = j
+                i = tag(i, stop)
             elif tok in WORDS:
                 typed = typed or tok in TYPES
                 i += 1

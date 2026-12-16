@@ -422,7 +422,10 @@ child of itself with its compiles and links watched
   file cut into top-level declarations, each with the preprocessor
   conditions it stands under, hashed, and with the names it declares
   (hashed too: a struct's tag, a function, a typedef, a macro, an
-  enumerator). A header of a port the key does not name (a library under
+  enumerator, and the tags and enumerators inside a struct's body,
+  which C declares for the whole file: `struct header` in
+  `struct packet { struct header { int len; } h; };` is used without a
+  word of `packet`). A header of a port the key does not name (a library under
   one it does) is recorded the same way.
 - **The names its build named** (`names`: a Bloom filter, so a name in a
   hundred is taken for named and costs a build): every identifier in
@@ -469,10 +472,14 @@ Later a header the build read may change, and the record is asked
   does a **definition** that every compile reading the header makes its
   own, named there or not: a variable that is defined (a C++ object is
   constructed when the program starts), a function with its body that
-  is neither `static` nor `inline` (`makes()` in the script; an inline
+  is neither `static` nor `inline`, or that an attribute keeps or runs
+  whatever names it (`constructor`, `used`, `alias`), an `extern inline`
+  (`makes()` in the script; an inline
   function said by a macro, as mlibc's and newlib's are, reads as one).
-  One that came or changed fails, and one that names a declaration that
-  changed takes the change to every port that read it.
+  One that came, changed or went fails (the objects still hold what
+  the header no longer defines, and the port that defines it now is
+  linked with them), and one that names a declaration that changed
+  takes the change to every port that read it.
 - A header that was not there and is named as one the build read, or
   that a file the build read asks for with `__has_include`, fails too
   (`n`, `i` lines).

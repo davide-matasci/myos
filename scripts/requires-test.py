@@ -130,6 +130,12 @@ class Headers(unittest.TestCase):
         self.assertEqual(names("extern existing;"), ["existing"])
         self.assertEqual(names("enum kind which = FIRST, *other;"), ["other", "which"])
         self.assertEqual(names("enum : char { A, B } pair;"), ["A", "B", "pair"])
+        # What a body holds is declared for the whole file, in C.
+        self.assertEqual(names("struct a { struct b { int n; struct c { int m; } c; } b; struct later *l; };"),
+                         ["a", "b", "c"])
+        self.assertEqual(names("struct a { enum { RED, GREEN = 2 } c; union u { int i; } u; enum e kind; };"),
+                         ["GREEN", "RED", "a", "u"])
+        self.assertEqual(names("typedef struct { struct inner { int n; } i; } outer_t;"), ["inner", "outer_t"])
 
     def test_a_block_added_under_a_conditional(self):
         self.same(BASE.replace(b"int base_add", b"#ifdef BASE_EXTRAS\nint base_sub(int a, int b);\n#else\nextern int base_none;\n#endif\nint base_add"))
@@ -158,7 +164,13 @@ class Headers(unittest.TestCase):
                 ("int x;", True), ("static const int k = 5;", True), ("constexpr int k = 4;", True),
                 ("struct s { int a; } v;", True), ("struct s *p;", True), ("int (*fp)(int);", True),
                 ("const char *const names[] = { \"a\" };", True), ("static Init init;", True),
-                ("DECLARE_THING(foo);", False), ("int (f)(int a);", False), ("int (*f(void))(int);", True)):
+                ("DECLARE_THING(foo);", False), ("int (f)(int a);", False), ("int (*f(void))(int);", True),
+                # Kept or run whatever names it, and the one definition of an inline.
+                ("__attribute__((constructor)) static void init(void) { }", True),
+                ("__attribute__((__used__)) static int f(void) { return 1; }", True),
+                ("int f(void) __attribute__((alias(\"g\")));", True),
+                ("extern inline int f(void) { return 1; }", True),
+                ("static int used(int constructor) { return constructor; }", False)):
             cut = [c for c in requires.chunks(text.encode()) if c.kind == "p"]
             self.assertEqual((text, len(cut)), (text, 1))
             self.assertEqual((text, requires.makes(cut[0].text)), (text, makes))
@@ -170,8 +182,15 @@ class Headers(unittest.TestCase):
         # One that came, and one that changed.
         self.assertIn("a definition every compile that reads it makes its own came or changed",
                       verdict(old, old + b"int base_count;\n", uses=[b"base_use"]))
-        self.assertIn("a definition every compile that reads it makes its own came or changed",
+        self.assertIn("a definition it made its own, is gone or changed",
                       verdict(old, old.replace(b"static struct base_init", b"struct base_init"), uses=[b"base_use"]))
+        # One that went, to the port's own source: the objects that read
+        # the header still define it, and are linked with that port.
+        moved = b"int base_version = 1;\nint base_read(void);\n"
+        self.assertIn("a definition it made its own, is gone or changed",
+                      verdict(moved, b"int base_read(void);\n", uses=[b"base_read"]))
+        self.assertIn("a definition it made its own, is gone or changed",
+                      verdict(moved, moved.replace(b"int base_version = 1;", b"extern int base_version;"), uses=[b"base_read"]))
         # (What is only declared may come.)
         self.assertIsNone(verdict(old, old + b"extern int base_count;\nstatic inline int base_one(void) { return 1; }\n",
                                   uses=[b"base_use"]))
@@ -212,6 +231,17 @@ class Headers(unittest.TestCase):
         cxx = b"struct base_n { int v; };\nbool operator==(const base_n &, const base_n &);\n"
         self.assertIn("gone or changed", verdict(cxx, cxx.replace(b"bool operator", b"int operator"), uses=[]))
         self.assertIn("acts on what follows", verdict(cxx, cxx + b"bool operator<(const base_n &, const base_n &);\n", uses=[]))
+
+    def test_a_tag_declared_inside_another(self):
+        # A struct declared in another's body is used by its own name: a
+        # build that names it alone is one its layout reaches.
+        old = (b"struct base_packet { struct base_header { int len; } h; enum { BASE_RED, BASE_GREEN } c; };\n"
+               b"void base_fill(struct base_header *h);\n")
+        wider = old.replace(b"int len;", b"long len;")
+        self.assertIn("base_header, a name the build had seen", verdict(old, wider, uses=[b"base_header", b"base_fill"]))
+        self.assertIn("BASE_GREEN, a name the build had seen",
+                      verdict(old, old.replace(b"BASE_RED,", b"BASE_BLUE, BASE_RED,"), uses=[b"BASE_GREEN"]))
+        self.assertIsNone(verdict(old, wider, uses=[b"base_other"]))
 
     def test_a_declaration_gone_or_moved(self):
         self.differs(BASE.replace(b"int base_add(int a, int b);\n", b""))
