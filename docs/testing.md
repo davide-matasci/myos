@@ -411,6 +411,9 @@ The image carries the Linux layer
 (`MYOS_CI_FEATURES=linux_compat`) when a `linux` test runs. Adding the
 `ci:full`, `ci:self-host` or `ci:prerelease` label (`docs/packages.md`,
 "Publishing") starts the run again with it; another label starts nothing.
+Taking a label away starts nothing either, and a run keeps the labels it
+started with, when it is run again too: the pull request's next push
+runs without it.
 
 ### Machines
 
