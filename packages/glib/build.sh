@@ -174,8 +174,12 @@ build_host() (
   echo "==> glib (build host)"
   rm -rf "$build" "$out"
   mkdir -p "$build/libffi" "$build/pcre2" "$build/zlib" "$out/bin"
+  # (--without-gcc-arch: libffi's configure otherwise reads the build
+  # machine's CPU and compiles for it, -march=<that cpu>, and the tools
+  # linked with it, which are among the outputs, differ from one CI
+  # runner to the next: issue #891.)
   (cd "$build/libffi" && "$T/libffi-src/configure" --prefix="$build/prefix" --disable-shared \
-      --disable-docs --disable-multi-os-directory >configure.log 2>&1 && make -j"$(nproc)" install \
+      --disable-docs --disable-multi-os-directory --without-gcc-arch >configure.log 2>&1 && make -j"$(nproc)" install \
       >make.log 2>&1) || { tail -20 "$build/libffi/make.log" "$build/libffi/configure.log" >&2; exit 1; }
   (cd "$build/pcre2" && "$T/pcre2-src/configure" --prefix="$build/prefix" --disable-shared \
       >configure.log 2>&1 && make -j"$(nproc)" install >make.log 2>&1) \
