@@ -803,6 +803,37 @@ BUILT="$(cat "$tmp/built")"
 expect "and one the store does not name is not" "app" \
   "registry candidate app: none" "==> app: recompile: no build from its sources as they are"
 
+# An oras that could not be fetched as the file its pin names (here: an
+# archive of another program, from a curl that answers anything) is not
+# installed, and nothing of it is run: the registry then has no answer.
+mkdir "$ROOT/fetch" "$ROOT/no-oras"
+printf '#!/bin/sh\n: >"%s/ran"\n' "$ROOT/fetch" >"$ROOT/fetch/oras"
+chmod +x "$ROOT/fetch/oras"
+tar -czf "$ROOT/fetch/oras.tar.gz" -C "$ROOT/fetch" oras
+cat >"$ROOT/fetch/curl" <<EOS
+#!/bin/sh
+while [ \$# -gt 1 ]; do
+  [ "\$1" != -o ] || cp "$ROOT/fetch/oras.tar.gz" "\$2"
+  shift
+done
+EOS
+chmod +x "$ROOT/fetch/curl"
+if (
+  unset GITHUB_TOKEN GH_TOKEN MYOS_CI_STORE
+  PATH="$ROOT/fetch:$PATH" MYOS_ORAS_BINDIR="$ROOT/no-oras" "$ROOT/scripts/the-registry.sh" pull-candidate app
+) >"$tmp/log" 2>&1; then
+  cat "$tmp/log"
+  fail "a registry without its oras answered"
+elif [ -e "$ROOT/no-oras/oras" ] || [ -e "$ROOT/fetch/ran" ]; then
+  cat "$tmp/log"
+  fail "an oras that is not the file its pin names was installed or run"
+elif ! grep -q 'is not the file its pin names' "$tmp/log"; then
+  cat "$tmp/log"
+  fail "a fetch that failed its check was not said"
+else
+  echo "ok: an oras that fails its checksum is neither installed nor run"
+fi
+
 # A build that fails: its status, and nothing that says the port is built.
 cp "$ROOT/packages/one/src/one.c" "$tmp/one.c"
 echo 'int broken(void) { return; } }' >>"$ROOT/packages/one/src/one.c"

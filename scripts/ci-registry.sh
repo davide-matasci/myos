@@ -493,15 +493,26 @@ ensure_oras() {
   esac
   _eo_url="https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_${_eo_os}_${_eo_arch}.tar.gz"
   mkdir -p "$_eo_bindir"
-  _eo_tgz="$(mktemp "${TMPDIR:-/tmp}/oras.XXXXXX.tar.gz")"
+  # Each step is tested here, not left to `set -e`: called as a test
+  # (`ensure_oras || ...`, pull_ref) the shell would go on past a step
+  # that failed. And the program is put in place only once it is the
+  # file the pin names: nothing that was fetched and is not that file is
+  # ever where it could be run.
+  _eo_tmp="$(mktemp -d "$_eo_bindir/.fetch.XXXXXX")" || return 1
   # Retried on any error, backing off for about a minute: GitHub's release
   # host answered 504 for over 20 s and left a job without oras for its
   # first pull (newlib's), which no later pull redid.
-  curl -fsSL --retry 6 --retry-all-errors "$_eo_url" -o "$_eo_tgz"
-  echo "${_eo_sha}  ${_eo_tgz}" | sha256sum -c - >/dev/null
-  tar -xzf "$_eo_tgz" -C "$_eo_bindir" oras
-  rm -f "$_eo_tgz"
-  chmod +x "$_eo_bindir/oras"
+  if curl -fsSL --retry 6 --retry-all-errors "$_eo_url" -o "$_eo_tmp/oras.tar.gz" \
+    && echo "${_eo_sha}  $_eo_tmp/oras.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
+    && tar -xzf "$_eo_tmp/oras.tar.gz" -C "$_eo_tmp" oras \
+    && chmod +x "$_eo_tmp/oras" \
+    && mv -f "$_eo_tmp/oras" "$_eo_bindir/oras"; then
+    rm -rf "$_eo_tmp"
+    return 0
+  fi
+  rm -rf "$_eo_tmp"
+  echo "error: oras ${ORAS_VERSION} was not fetched, or is not the file its pin names (sha256 ${_eo_sha})" >&2
+  return 1
 }
 
 # One oras login per job: `login` writes the marker, the pulls and pushes
