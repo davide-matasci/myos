@@ -15,7 +15,7 @@ is_elf() (
   [ "$mag" = "7f454c46" ]
 )
 
-if myos_git_is_current || myos_port_reuse git; then
+if myos_git_is_current; then
   echo "git ELFs up to date"
   exit 0
 fi

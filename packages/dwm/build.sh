@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/dwm/versions.env
 . "$HERE/versions.env"
 
-if myos_dwm_is_current || myos_port_reuse dwm; then
+if myos_dwm_is_current; then
   echo "dwm up to date"
   exit 0
 fi

@@ -53,7 +53,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/rustc/versions.env
 . "$HERE/versions.env"
 
-if myos_rustc_is_current || myos_port_reuse rustc; then
+if myos_rustc_is_current; then
   echo "rustc up to date"
   exit 0
 fi

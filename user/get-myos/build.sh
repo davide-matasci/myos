@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 export PATH="$ROOT/target/newlib-bin:$PATH"
 myos_ensure_llvm_bin
 
-if myos_get_myos_is_current || myos_port_reuse get-myos; then
+if myos_get_myos_is_current; then
   echo "get-myos up to date"
   exit 0
 fi

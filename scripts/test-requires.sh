@@ -3,7 +3,8 @@
 # records"): scripts/requires-test.py (what a header may gain, what a
 # record's check answers, a link kept and run again), then the port
 # library's side on a checkout made here, whose ports have build scripts
-# as the real ones (the same first test, myos_port_reuse) and are built by
+# as the real ones (they source the library, which takes their build in
+# hand: myos_port_hook) and are built by
 # the host's clang and ld.lld: a library `base`; two libraries over it
 # (`one`; `two`, built an arch at a time); a program over the three that
 # ships base's headers (`app`); a program whose link is not seen
@@ -11,7 +12,8 @@
 # build machine (`tool`); a program the compiler links itself (`driver`);
 # a library built in a tree it keeps, whose
 # script looks into what it made (`kept`); one whose script leaves no
-# stamp (`lazy`). Each case changes
+# stamp (`lazy`); a library whose script is another port's too, by its
+# argument (`plain`, and `alt`, whose own script ends in it). Each case changes
 # something and says who is built again, linked again, repackaged or
 # left as it is, and why. Its registry is a directory (the checkout's own
 # scripts/ci-registry.sh). Needs clang, ld.lld, ar, nm, zstd and python3.
@@ -28,6 +30,34 @@ done
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-test-requires.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
+# ---- The real ports ---------------------------------------------------------------
+
+# A build is taken in hand where its script sources the library, which
+# knows the port by the script (myos_script_port): every port's script is
+# found to be its own, and sources the library, but the ones whose key
+# names no port under them (the std library's own: toolchain/std/lib.sh).
+(
+  unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_PORT_HOOKED || true
+  ROOT="$REAL" MYOS_ROOT="$REAL"
+  # shellcheck source=scripts/myos-c-userspace-lib.sh
+  . "$REAL/scripts/myos-c-userspace-lib.sh"
+  "$REAL/scripts/ports.sh" --build-list all >"$tmp/scripts"
+  while read -r name script; do
+    got="$(myos_script_port "$REAL/$script" || true)"
+    if [ "$got" != "$name" ]; then
+      echo "FAIL: $script is the build script of $name, and is taken for that of ${got:-none}" >&2
+      exit 1
+    fi
+    grep -q -F 'scripts/myos-c-userspace-lib.sh"' "$REAL/$script" \
+      || grep -q "^myos_$(printf '%s' "$name" | tr - _)_version_hash() " "$REAL/toolchain/std/lib.sh" \
+      || { echo "FAIL: $script does not source scripts/myos-c-userspace-lib.sh: nothing watches the build of $name" >&2; exit 1; }
+  done <"$tmp/scripts"
+  for other in scripts/ci-registry.sh scripts/test-requires.sh packages/lua/fetch.sh; do
+    ! myos_script_port "$REAL/$other" >/dev/null || { echo "FAIL: $other is taken for a build script" >&2; exit 1; }
+  done
+  echo "ok: every port's build script is known for its port's"
+)
+
 # ---- The checkout -------------------------------------------------------------
 
 ROOT="$tmp/root"
@@ -39,10 +69,11 @@ for f in "$REAL"/scripts/*; do
   esac
 done
 # (The keys of the ports here come with the library, for the real
-# ci-registry.sh too: `the-registry.sh` below.)
+# ci-registry.sh too, `the-registry.sh` below; before it, whose last line
+# is the hook of a build script.)
 cat >"$ROOT/scripts/myos-c-userspace-lib.sh" <<EOF
-. "$REAL/scripts/myos-c-userspace-lib.sh"
 . "$ROOT/keys.sh"
+. "$REAL/scripts/myos-c-userspace-lib.sh"
 EOF
 ln -s "$REAL/scripts/ci-registry.sh" "$ROOT/scripts/the-registry.sh"
 cp "$REAL/Dockerfile" "$ROOT/Dockerfile"
@@ -155,6 +186,18 @@ myos_driver_is_current() (
 myos_lazy_version_hash() (
   sources lazy | myos_hash
 )
+myos_plain_version_hash() (
+  { sources plain; myos_dep_hash base compile; } | myos_hash
+)
+myos_plain_is_current() (
+  stamped plain "$(myos_plain_version_hash)" && [ -f "$T/plain/lib/libplain.a" ]
+)
+myos_alt_version_hash() (
+  { sources plain; sources alt; myos_dep_hash base compile; } | myos_hash
+)
+myos_alt_is_current() (
+  stamped alt "$(myos_alt_version_hash)" && [ -f "$T/alt/lib/libalt.a" ]
+)
 myos_lazy_is_current() (
   stamped lazy "$(myos_lazy_version_hash)" && [ -d "$T/lazy" ]
 )
@@ -172,8 +215,7 @@ port() (
 set -euo pipefail
 ROOT="\$(cd "\$(dirname "\$0")/../.." && pwd)"
 . "\$ROOT/scripts/myos-c-userspace-lib.sh"
-. "\$ROOT/keys.sh"
-if myos_${name}_is_current || myos_port_reuse $name; then
+if myos_${name}_is_current; then
   exit 0
 fi
 src="\$ROOT/packages/$name/src" work="\$T/$name-build"
@@ -378,10 +420,41 @@ echo lazy >>"$ROOT/built"
 ' 'PORT_OUTPUTS="lazy"'
 echo 'nothing' >"$ROOT/packages/lazy/src/lazy.txt"
 
+# One script for two ports, as scripts/build-c-smokes.sh is: `plain`, and
+# with the argument `alt` the port whose own script ends in this one
+# (user/c-mlibc/build.sh).
+port plain '
+mkdir -p "$work" "$T/$what/lib"
+$CC -I"$T/base/include" -c "$src/plain.c" -o "$work/$what.o"
+ar rcsD "$T/$what/lib/lib$what.a" "$work/$what.o"
+"myos_${what}_version_hash" >"$T/.myos-$what-version"
+echo "$what" >>"$ROOT/built"
+' 'PORT_LIBRARY=1' 'PORT_DEPS="base"' 'PORT_OUTPUTS="plain"' 'PORT_READY="plain/lib/libplain.a"'
+sed 's|^if myos_plain_is_current; then|what="${1:-plain}"\nif "myos_${what}_is_current"; then|' \
+  "$ROOT/packages/plain/build.sh" >"$ROOT/packages/plain/build.sh.new"
+grep -q -x 'what="${1:-plain}"' "$ROOT/packages/plain/build.sh.new"
+mv "$ROOT/packages/plain/build.sh.new" "$ROOT/packages/plain/build.sh"
+chmod +x "$ROOT/packages/plain/build.sh"
+cat >"$ROOT/packages/plain/src/plain.c" <<'EOF'
+#include <base/box.h>
+long plain_w(struct base_box *b) { return b->w; }
+EOF
+mkdir -p "$ROOT/packages/alt"
+printf '%s\n' 'PORT_BUILD=build.sh' 'PORT_LIBRARY=1' 'PORT_DEPS="base"' 'PORT_OUTPUTS="alt"' \
+  'PORT_READY="alt/lib/libalt.a"' >"$ROOT/packages/alt/port.env"
+cat >"$ROOT/packages/alt/build.sh" <<'EOF'
+#!/bin/sh
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$ROOT/scripts/myos-c-userspace-lib.sh"
+exec "$ROOT/packages/plain/build.sh" alt
+EOF
+chmod +x "$ROOT/packages/alt/build.sh"
+
 # ---- The cases ------------------------------------------------------------------
 
 export MYOS_ROOT="$ROOT"
-unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES \
+unset MYOS_SELF_HOST MYOS_PORT_BUILDING MYOS_PORT_HOOKED MYOS_LINK_LOG GITHUB_STEP_SUMMARY CC_PRINT_HEADERS CC_PRINT_HEADERS_FILE MYOS_TWO_ARCHES \
   MYOS_CI_STORE MYOS_CI_STORE_OUT MYOS_CI_REGISTRY_PULL MYOS_CI_REGISTRY_PUSH COMPILER_PATH || true
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
@@ -765,13 +838,14 @@ must_build base kept
 expect "and still requires what its other objects read" "base" \
   "==> kept: recompile: base: target/base/include/base/box.h"
 
-# Current by its stamp, and its script's own test says no: built, as
-# before there were records.
+# Current by its stamp, and its script's own test says no: built by the
+# script as before there were records, from the sources and the ports
+# its record is of.
 : >"$T/kept/lib/libkept.a"
 must_build kept
-expect "a port its own script finds wanting is built" "" \
-  "==> kept: recompile: its build script finds its outputs wanting"
+expect "a port its own script finds wanting is built" ""
 [ -s "$T/kept/lib/libkept.a" ] || fail "the port its script found wanting was not built"
+[ -f "$T/.myos-kept-requires" ] || fail "the port its script found wanting lost its record"
 
 # A stamp taken away asks for a build, whatever the record says.
 rm "$T/.myos-kept-version"
@@ -793,6 +867,30 @@ must_build lazy
 expect "a build that leaves its port not current still ends well" "lazy" \
   "==> lazy: no record: its build ended well and left it not current"
 [ ! -e "$T/.myos-lazy-requires" ] || fail "a port that is not current has a record"
+
+# A script that a port's own script ends in is that port's build, taken
+# in hand once: not the build of the port the script is of when it is
+# run by itself.
+must_build alt
+expect "a script two ports share builds the one that was asked" "alt" \
+  "==> alt: recorded what its build required: "
+! grep -q -e '==> plain' "$tmp/log" || fail "the script alt ends in was taken for a build of plain"
+! (myos_plain_is_current) || fail "plain was built by the build of alt"
+must_build plain
+expect "and the other by itself" "plain" "==> plain: recorded what its build required: "
+
+# A build nothing watched (here: as on myos) leaves the record of the
+# build before beside what it made: the record is not asked. The ports
+# under it are then as that record has them, and what is here was
+# compiled against another struct.
+edit base/src/box.h 's/long w; long h;/long h; long w;/'
+must_build base
+MYOS_SELF_HOST=1 "$ROOT/packages/plain/build.sh" >"$tmp/log" 2>&1 || { cat "$tmp/log"; fail "the build nothing watches failed"; }
+(myos_plain_is_current) || fail "the build nothing watches left plain not current"
+edit base/src/box.h 's/long h; long w;/long w; long h;/'
+must_build base plain
+expect "a record is not asked about a build it is not of" "base plain" \
+  "==> plain: recompile: what is here was built again with nothing watching: its record is of the build before"
 
 if [ "$failed" = 0 ]; then
   echo "requirement records: all passed"

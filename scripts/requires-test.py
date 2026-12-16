@@ -353,9 +353,13 @@ class Tree(unittest.TestCase):
             args["--before"] = os.path.join(self.root, before)
         return self.run_tool(requires.record, args, spec or self.spec())
 
-    def check(self, dep="2", own="OWN", piece="own", spec=None, **more):
+    def check(self, dep="2", own="OWN", piece="own", spec=None, stamp=None, key=None, **more):
         args = {"--record": os.path.join(self.root, "record"), "--piece": piece, "--own": own,
                 "--store": os.path.join(self.root, "store")}
+        if stamp is not None:
+            args["--stamp"] = stamp
+        if key is not None:
+            args["--key"] = key
         return self.run_tool(requires.check, args, spec or self.spec(dep, **more))
 
     def body(self):
@@ -474,6 +478,18 @@ class Records(Tree):
         self.archive("target/dep/lib/libdep.a", "int dep_f(void *s) { return 5; }\nint dep_g(void) { return 1; }\n")
         self.assertEqual(self.check(dep="3"), (
             1, "recompile: dep: target/dep/lib/libdep.a changed, and target/own/lib/libwhole.a holds its objects"))
+
+    def test_a_build_nothing_watched(self):
+        """The record is of the build its key names: what the stamp holds."""
+        self.assertIn("key KEY", self.body().split("\n"))
+        self.assertEqual(self.check(dep="1", stamp="ANOTHER", key="NOW"), (
+            1, "recompile: what is here was built again with nothing watching: its record is of the build before"))
+        self.assertIn("key KEY", self.body().split("\n"))
+        # What serves is stamped with the key of now, and the record is of it.
+        self.assertEqual(self.check(dep="1", stamp="KEY", key="NOW"), (0, "reuse: nothing it was built from changed"))
+        self.assertIn("key NOW", self.body().split("\n"))
+        self.assertEqual(self.check(dep="1", stamp="KEY", key="LATER")[0], 1)
+        self.assertEqual(self.check(dep="1", stamp="NOW", key="LATER"), (0, "reuse: nothing it was built from changed"))
 
     def test_its_own_sources(self):
         self.assertEqual(self.check(dep="1", own="OTHER"), (1, "recompile: its own sources changed"))

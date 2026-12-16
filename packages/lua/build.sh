@@ -8,7 +8,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/lua/versions.env
 . "$HERE/versions.env"
 
-if myos_lua_is_current || myos_port_reuse lua; then
+if myos_lua_is_current; then
   echo "lua ELFs up to date"
   exit 0
 fi

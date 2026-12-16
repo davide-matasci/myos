@@ -13,7 +13,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/tinyx/versions.env
 . "$HERE/versions.env"
 
-if myos_tinyx_is_current || myos_port_reuse tinyx; then
+if myos_tinyx_is_current; then
   echo "tinyx up to date"
   exit 0
 fi

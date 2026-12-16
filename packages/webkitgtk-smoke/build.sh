@@ -15,7 +15,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/libressl/versions.env
 . "$ROOT/ports/libressl/versions.env"
 
-if myos_webkitgtk_smoke_is_current || myos_port_reuse webkitgtk-smoke; then
+if myos_webkitgtk_smoke_is_current; then
   echo "webkitgtk-smoke up to date"
   exit 0
 fi

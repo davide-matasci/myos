@@ -402,11 +402,11 @@ myos_dep_hash() {
 # read in the store, target/.myos-<name>[-<arch>]-relink), and which of
 # its outputs are a dependency's file as it is.
 #
-# The one line every build script has for it is its first test:
-#
-#     if myos_<name>_is_current || myos_port_reuse <name>; then
-#
-# myos_port_reuse, for a port that is not current, asks the record of the
+# No build script says a word of it: a port's build script sources this
+# file, and that is where its build is taken in hand (myos_port_hook, the
+# last line of this file), so a script reads as it did before there were
+# records, and its key is the one it had. For a port that is not current,
+# the hook asks the record of the
 # build that is under target/ (the one before, or the registry's last
 # from the same sources: scripts/ci-registry.sh) whether the ports under
 # it as they are now still supply what that build required, each on its
@@ -414,11 +414,11 @@ myos_dep_hash() {
 # `reuse` (nothing to do), `relink` (the programs that read a changed
 # archive are linked again from the store), `repackage` (the copies of a
 # changed file are copied again), and after any of the three the stamp is
-# the key of now; or `recompile`, and the script runs as it always did,
-# as a child of this one, watched: its compiles log the headers they
-# read, its links are kept, and the record of what it made is written
-# when it ends. A port without a record is built. docs/ports.md,
-# "Requirement records".
+# the key of now, which the script's own test then finds; or `recompile`,
+# and the script runs as it always did, as a child of this one, watched:
+# its compiles log the headers they read, its links are kept, and the
+# record of what it made is written when it ends. A port without a record
+# is built. docs/ports.md, "Requirement records".
 
 # The requirement record of a piece (a port, or `<name>:<arch>`), and the
 # store of the objects its links read.
@@ -513,7 +513,7 @@ myos_requires_say() (
   fi
 )
 
-# After the build of PIECE, watched in DIR (myos_port_reuse): its record,
+# After the build of PIECE, watched in DIR (myos_port_hook): its record,
 # and the store of what its links read.
 myos_requires_record() (
   piece="$1" dir="$2" name="${1%%:*}"
@@ -622,7 +622,7 @@ myos_requires_revalidate() (
     return 1
   fi
   spec="$(myos_requires_spec "$piece")"
-  set -- --record "$rec" --piece "$piece" --own "$own" --store "$store"
+  set -- --record "$rec" --piece "$piece" --own "$own" --store "$store" --stamp "$(cat "$stamp")" --key "$key"
   status=0
   told="$(printf '%s\n' "$spec" | python3 "$MYOS_ROOT/scripts/requires.py" check "$@")" || status=$?
   if [ "$status" = 3 ]; then
@@ -693,20 +693,58 @@ EOS
   printf '%s\n' "$bin/${1##*/}"
 )
 
-# myos_port_reuse NAME [ARG...]: the second half of a build script's
-# first test, for port NAME, not current (ARGs: the script's own
-# arguments). 0 when the script has nothing left to do: every piece of
-# this run was reused, linked again or repackaged (myos_requires_revalidate),
-# or the script was run to build them, as a child of this one with its
-# compiles and links watched, and their records were written. A build
-# that fails ends the script with its status. 1 in that child (the build
-# itself goes on from the test), and on myos, which keeps no records.
-myos_port_reuse() {
-  _pr_name="$1"
-  shift
-  if myos_self_host; then
-    return 1
+# The port that script PATH is the build script of (its descriptor's
+# PORT_BUILD, scripts/ports.sh); nothing, and 1, for any other file. (The
+# descriptors are read only for a script one of them may name: this runs
+# in everything that sources this file.)
+myos_script_port() (
+  case "$1" in
+    */*) dir="${1%/*}" ;;
+    *) dir=. ;;
+  esac
+  dir="$(cd -- "${dir:-/}" 2>/dev/null && pwd)" || return 1
+  base="${1##*/}"
+  case "$dir/" in
+    "$MYOS_ROOT"/*) ;;
+    *) return 1 ;;
+  esac
+  rel="${dir#"$MYOS_ROOT"}/$base"
+  rel="${rel#/}"
+  { [ -f "$dir/port.env" ] && grep -F "PORT_BUILD=" "$dir/port.env" | grep -F -e "$base" >/dev/null; } \
+    || cat "$MYOS_ROOT"/*/*/port.env 2>/dev/null | grep -F "PORT_BUILD=" | grep -F -e "$rel" >/dev/null \
+    || return 1
+  myos_ports_lib
+  for name in $(myos_port_names all); do
+    myos_port_load "$name"
+    if [ "$(myos_port_build_script)" = "$rel" ]; then
+      echo "$name"
+      return 0
+    fi
+  done
+  return 1
+)
+
+# myos_port_hook [ARG...]: what the last line of this file runs, with the
+# arguments of the script that sources it. Nothing for a script that is
+# no port's build script, nor on myos, which keeps no records. For a
+# port's, when the port is not current: every piece of this run is
+# reused, linked again or repackaged (myos_requires_revalidate), and the
+# script goes on to its own test, which finds them current; or the script
+# is run to build them, as a child of this one with its compiles and
+# links watched, their records are written, and the script ends there
+# with the child's status. In that child the hook does nothing: the build
+# goes on from the script's test.
+#
+# A script that a build script ends in (`exec`: user/c-mlibc/build.sh,
+# into the script that is another port's too) is the same run, taken in
+# hand once: MYOS_PORT_HOOKED is the process the hook ran in.
+myos_port_hook() {
+  if myos_self_host || [ "${MYOS_PORT_HOOKED:-}" = "$$" ]; then
+    return 0
   fi
+  _pr_name="$(myos_script_port "$0")" || return 0
+  MYOS_PORT_HOOKED=$$
+  export MYOS_PORT_HOOKED
   if [ "${MYOS_PORT_BUILDING:-}" = "$_pr_name" ]; then
     # The build itself. A record that is still here is of what the build
     # is about to replace (the script was run so by hand, nothing
@@ -718,8 +756,14 @@ myos_port_reuse() {
         echo 'H *' >>"$(myos_requires_stamp "$_pr_piece").before"
       fi
     done
-    return 1
+    return 0
   fi
+  _pr_stale=""
+  for _pr_piece in $(myos_port_pieces "$_pr_name"); do
+    myos_piece_is_current "$_pr_piece" || _pr_stale=1
+  done
+  # (Current by its stamps: the script's own test says the rest.)
+  [ -n "$_pr_stale" ] || return 0
   # The ports under it first: a record is asked of them as they are now.
   # (One of them built an arch at a time, for the arches of this run.)
   (
@@ -735,22 +779,12 @@ myos_port_reuse() {
       fi
     done
   ) || exit 1
-  _pr_todo="" _pr_stale=""
+  _pr_todo=""
   for _pr_piece in $(myos_port_pieces "$_pr_name"); do
     if ! myos_piece_is_current "$_pr_piece"; then
-      _pr_stale=1
       myos_requires_revalidate "$_pr_piece" || _pr_todo="$_pr_todo $_pr_piece"
     fi
   done
-  if [ -z "$_pr_stale" ]; then
-    # Every piece is current by its stamp, and the script's own test
-    # said no (tcc's and curl's look into their programs): built, as it
-    # always was.
-    for _pr_piece in $(myos_port_pieces "$_pr_name"); do
-      myos_requires_say "$_pr_piece" recompile "its build script finds its outputs wanting"
-      _pr_todo="$_pr_todo $_pr_piece"
-    done
-  fi
   if [ -z "$_pr_todo" ]; then
     return 0
   fi
@@ -817,7 +851,8 @@ myos_port_reuse() {
     fi
   done
   [ -z "$_pr_whole" ] || rm -rf "$_pr_dir"
-  return 0
+  # The child's run was this script's.
+  exit 0
 }
 
 # riscv64 userspace is rv64gc with the lp64d ABI (hard float), as Linux's:
@@ -3161,3 +3196,9 @@ myos_os_test_is_current() (
     [ -f "$marker" ] || return 1
   done
 )
+
+# A port's build script that sources this file is taken in hand here
+# ("Requirement records" above). (`${1+"$@"}`: no argument is no word,
+# for the shells that take a bare "$@" for an unset parameter under
+# `set -u`.)
+myos_port_hook ${1+"$@"}

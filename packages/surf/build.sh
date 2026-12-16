@@ -19,7 +19,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/libressl/versions.env
 . "$ROOT/ports/libressl/versions.env"
 
-if myos_surf_is_current || myos_port_reuse surf; then
+if myos_surf_is_current; then
   echo "surf up to date"
   exit 0
 fi

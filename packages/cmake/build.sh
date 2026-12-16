@@ -28,7 +28,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/cmake/port.env
 . "$HERE/port.env" # PORT_LIBC: the libc myos_write_cross_cc links
 
-if myos_cmake_is_current || myos_port_reuse cmake; then
+if myos_cmake_is_current; then
   echo "cmake up to date"
   exit 0
 fi

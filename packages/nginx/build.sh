@@ -9,7 +9,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/nginx/versions.env
 . "$HERE/versions.env"
 
-if myos_nginx_is_current || myos_port_reuse nginx; then
+if myos_nginx_is_current; then
   echo "nginx ELFs up to date"
   exit 0
 fi

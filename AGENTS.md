@@ -250,8 +250,7 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
 - Changing a port's pin or build script changes its cache key; CI rebuilds
   it. The ports matrix of `ci-ports.yml` and the pack/assert lists of the
   build and boot jobs come from the descriptors. Adding a port touches
-  `ports/<name>/` (with its `port.env` and `test.sh`; its `build.sh`
-  starts with the `myos_<name>_is_current || myos_port_reuse <name>` test),
+  `ports/<name>/` (with its `port.env` and `test.sh`),
   `scripts/myos-c-userspace-lib.sh` (hash + freshness functions) and
   `THIRD_PARTY_NOTICES.md`; see "Adding a port" in `docs/ports.md` and
   follow an existing port such as `ports/lua`.

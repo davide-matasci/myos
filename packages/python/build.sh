@@ -16,7 +16,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/python/versions.env
 . "$HERE/versions.env"
 
-if myos_python_is_current || myos_port_reuse python; then
+if myos_python_is_current; then
   echo "python up to date"
   exit 0
 fi

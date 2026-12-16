@@ -75,7 +75,7 @@ all_libtcc1_ok() (
   done
 )
 
-if { myos_tcc_is_current && all_elfs_ok && all_libtcc1_ok; } || myos_port_reuse tcc; then
+if myos_tcc_is_current && all_elfs_ok && all_libtcc1_ok; then
   echo "tcc ELFs + libtcc1.a up to date"
   pack_aliases
   exit 0

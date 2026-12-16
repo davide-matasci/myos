@@ -6,7 +6,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 
-if myos_make_is_current || myos_port_reuse make; then
+if myos_make_is_current; then
   echo "make ELFs up to date"
   exit 0
 fi

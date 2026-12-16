@@ -57,7 +57,7 @@ import time
 
 # The first line of a record. Another number when what a record holds, or
 # how it is compared, changes: the records there are then none (a build).
-VERSION = "myos-requires 3"
+VERSION = "myos-requires 4"
 ROOT = os.environ.get("MYOS_ROOT", os.getcwd())
 
 # ---- A header as its declarations -------------------------------------------
@@ -816,7 +816,7 @@ def uqw(field):
 # ---- The links of a build --------------------------------------------------------
 #
 # A build finds its linker by name, and while it is recorded the name
-# leads here first (myos_port_reuse puts target/.myos-build/bin before
+# leads here first (myos_port_hook puts target/.myos-build/bin before
 # the rest of PATH, and cargo's linker of the myos targets there): link()
 # runs the linker that is next in PATH with one more argument, lld's
 # --dependency-file, which lists every file the link read, and then
@@ -1120,9 +1120,12 @@ def which_strip(raw, installed, machine, tmp):
 
 # ---- A record ------------------------------------------------------------------
 #
-#   myos-requires 3
+#   myos-requires 4
 #   piece PIECE
 #   own HASH                    what the port is built from beside the ports under it
+#   key KEY                     the key its outputs are stamped with: the build's, then the one of
+#                               each time they were found to serve (a stamp with another key is of
+#                               a build nothing watched, and the record is not of what is here)
 #   store KEY                   the key its store of objects was made at (the registry's name for it)
 #   image HASH                  its outputs hold programs of the build machine, built in this CI image
 #   line KEYLINE                a dependency as the key had it: `outputs[-FLAVOUR]:PIECE:HASH`
@@ -1162,12 +1165,14 @@ class Recipe:
 
 class Record:
     def __init__(self):
-        self.piece = self.own = self.store = self.image = ""
+        self.piece = self.own = self.key = self.store = self.image = ""
         self.lines, self.compile, self.recipes = [], [], {}
         self.copies, self.same, self.trees, self.opaque, self.links = [], [], [], [], {}
 
     def body(self):
         body = [VERSION, "piece " + self.piece, "own " + self.own]
+        if self.key:
+            body.append("key " + self.key)
         if self.store:
             body.append("store " + self.store)
         if self.image:
@@ -1206,6 +1211,8 @@ class Record:
                     rec.piece = rest
                 elif word == "own":
                     rec.own = rest
+                elif word == "key":
+                    rec.key = rest
                 elif word == "store":
                     rec.store = rest
                 elif word == "image":
@@ -1675,6 +1682,7 @@ def record(args):
                 x.ref = x.ref.id
             elif x.kind == "dep":
                 linked.add(x.ref)
+    rec.key = args["--key"]
     if links.stored or any(x.kind == "own" for r in links.kept for x in r.inputs):
         rec.store = args["--key"]
     if hosts:
@@ -1864,6 +1872,11 @@ def check(args):
         return say("recompile", "the record is of %s" % (rec.piece or "nothing"))
     if rec.own != args["--own"]:
         return say("recompile", "its own sources changed")
+    # (--stamp: the key its stamp holds; --key: the key of now, the
+    # record's when the answer is that what is here serves.)
+    if "--stamp" in args and rec.key != args["--stamp"]:
+        return say("recompile", "what is here was built again with nothing watching: its record is of the build before")
+    key = args.get("--key", rec.key)
     if any(line.startswith("dep-hash-unknown:") for line in spec.lines):
         return say("recompile", "the outputs of a port it builds against are not known")
     was = {piece_of(line): line for line in rec.lines}
@@ -1944,9 +1957,10 @@ def check(args):
                 more = True
     dirty.sort()
     if not dirty and not recopy and not remove and not add:
-        if changed:
-            rec.lines = list(spec.lines)
+        if changed or rec.key != key:
+            rec.lines, rec.key = list(spec.lines), key
             write(args["--record"], rec.body())
+        if changed:
             return say("reuse", "%s changed, and still %s what its build required" % (
                 some(changed, 6), "supplies" if len(changed) == 1 else "supply"))
         return say("reuse", "nothing it was built from changed")
@@ -2035,7 +2049,7 @@ def check(args):
     gone = {to for _, _, to, _ in remove}
     rec.copies = sorted((dep, frm, to, now_hash(frm)) for dep, frm, to, _ in rec.copies + add if to not in gone)
     rec.same = [x for x in rec.same if x[2] not in gone]
-    rec.lines = list(spec.lines)
+    rec.lines, rec.key = list(spec.lines), key
     write(args["--record"], rec.body())
     told = []
     if dirty:

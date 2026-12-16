@@ -9,7 +9,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 
-if myos_ncurses_is_current || myos_port_reuse ncurses; then
+if myos_ncurses_is_current; then
   echo "ncurses libs up to date"
   exit 0
 fi

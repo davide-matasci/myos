@@ -14,7 +14,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/dmenu/versions.env
 . "$HERE/versions.env"
 
-if myos_dmenu_is_current || myos_port_reuse dmenu; then
+if myos_dmenu_is_current; then
   echo "dmenu up to date"
   exit 0
 fi

@@ -21,7 +21,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/x11-libs/versions.env
 . "$HERE/versions.env"
 
-if myos_x11_libs_is_current || myos_port_reuse x11-libs; then
+if myos_x11_libs_is_current; then
   echo "x11 libraries up to date"
   exit 0
 fi

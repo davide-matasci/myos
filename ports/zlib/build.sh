@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 
 echo "zlib: version=$ZLIB_VERSION"
 
-if myos_zlib_is_current || myos_port_reuse zlib; then
+if myos_zlib_is_current; then
   echo "zlib libs up to date"
   exit 0
 fi

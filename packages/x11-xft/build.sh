@@ -16,7 +16,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/x11-xft/versions.env
 . "$HERE/versions.env"
 
-if myos_x11_xft_is_current || myos_port_reuse x11-xft; then
+if myos_x11_xft_is_current; then
   echo "x11-xft up to date"
   exit 0
 fi

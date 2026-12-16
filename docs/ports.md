@@ -27,11 +27,12 @@ port the registry lacks (`scripts/ci-ports-plan.sh`).
    (pin + sha256), `fetch.sh`, a `build.sh` that writes
    `target/.myos-<name>-version` with the hash when done, patches as
    `*.myos.patch`, a `README.md`, and `port.env`. `ports/lua` is a good
-   model. The script's first test is `if myos_<name>_is_current ||
-   myos_port_reuse <name>; then` ("Requirement records" below), before
-   it changes directory or builds anything; it runs its linker by name
-   (`ld.lld`, cargo's of a myos target, or clang's own with
-   `-fuse-ld=lld`), or through `myos_watched_linker` when by a path.
+   model. The script sources `scripts/myos-c-userspace-lib.sh` before
+   it changes directory or builds anything: that is where its build
+   is taken in hand ("Requirement records" below). It
+   runs its linker by name (`ld.lld`, cargo's of a myos target, or
+   clang's own with `-fuse-ld=lld`), or through `myos_watched_linker`
+   when by a path.
 2. Add `myos_<name>_version_hash` / `myos_<name>_is_current` to
    `scripts/myos-c-userspace-lib.sh` (copy an existing pair; dashes become
    underscores). The first hashes the port's inputs: its own files and,
@@ -336,13 +337,21 @@ port its key names, one dependency at a time. `scripts/requires.py`
 writes and checks it; nothing in it is of one port, and no descriptor
 field turns it on.
 
-The first test of every build script is
+No build script says a word of it. A port's build script sources
+`scripts/myos-c-userspace-lib.sh`, whose last line (`myos_port_hook`)
+finds the port the running script is the build script of (the
+descriptors' `PORT_BUILD`) and takes its build in hand there, before the
+script's own `if myos_<name>_is_current` test. So the scripts are what
+they were before there were records, and so are the keys: a build that
+the registry had before records is the build of the same key now, and
+nothing was built again for them to come. (A script that a port's own
+script ends in with `exec`, `user/c-mlibc/build.sh` into the script that
+is the `c-smokes` port's too, is that port's build, taken in hand once.
+The ports whose key names no port under them, the Rust sysroot and
+`std-hello`, source `toolchain/std/lib.sh` alone and are built when
+their key changes, as they were.)
 
-```sh
-if myos_<name>_is_current || myos_port_reuse <name>; then
-```
-
-For a port that is not current, `myos_port_reuse` asks the record of the
+For a port that is not current, the hook asks the record of the
 build that is under `target/` whether the ports under it, as they are
 now, still supply what that build required. The answer is printed with
 the requirement that decided it (and written to the job's summary in
@@ -361,9 +370,14 @@ neither does its output hash, and nothing over it has another key. A
 port is never reused without its record, with an output missing, or
 with a requirement that fails: the answer is then `recompile`. So it is
 for a port whose stamp was taken away (`rm target/.myos-<name>-version`
-asks for a build, as it always did), and for one that is current by its
-stamp while its script's own test says no (tcc's and curl's look into
-their programs).
+asks for a build, as it always did). One that is current by its stamp
+while its script's own test says no (tcc's looks into its programs) is
+built by its script, from the sources and the ports its record is of.
+And a record is of the build its stamp names (the record's `key`, the
+build's, then the key of each time the build was found to serve): where
+the stamp holds another key, the script built again with nothing
+watching (on myos, or a script that does not source the library), and
+the answer is `recompile`.
 
 A key has two halves for this (`myos_hash`): the lines of the ports it
 is built against (`myos_dep_hash`'s `outputs[-<flavour>]:<piece>:<hash>`)

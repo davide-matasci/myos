@@ -12,7 +12,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/acme/versions.env
 . "$HERE/versions.env"
 
-if myos_acme_is_current || myos_port_reuse acme; then
+if myos_acme_is_current; then
   echo "acme up to date"
   exit 0
 fi

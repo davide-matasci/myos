@@ -7,7 +7,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 
-if myos_limine_is_current || myos_port_reuse limine; then
+if myos_limine_is_current; then
   echo "limine ELFs up to date"
   exit 0
 fi

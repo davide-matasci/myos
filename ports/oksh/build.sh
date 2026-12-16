@@ -6,7 +6,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=scripts/myos-c-userspace-lib.sh
 . "$ROOT/scripts/myos-c-userspace-lib.sh"
 
-if myos_oksh_is_current || myos_port_reuse oksh; then
+if myos_oksh_is_current; then
   echo "oksh ELFs up to date"
   exit 0
 fi

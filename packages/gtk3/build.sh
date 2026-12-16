@@ -17,7 +17,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/gtk3/versions.env
 . "$HERE/versions.env"
 
-if myos_gtk3_is_current || myos_port_reuse gtk3; then
+if myos_gtk3_is_current; then
   echo "gtk3 up to date"
   exit 0
 fi

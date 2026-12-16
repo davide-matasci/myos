@@ -10,7 +10,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/os-test/versions.env
 . "$HERE/versions.env"
 
-if myos_os_test_is_current || myos_port_reuse os-test; then
+if myos_os_test_is_current; then
   echo "os-test embed + prebuilts up to date"
   exit 0
 fi

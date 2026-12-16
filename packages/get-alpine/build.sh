@@ -13,7 +13,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 export PATH="$ROOT/target/newlib-bin:$PATH"
 myos_ensure_llvm_bin
 
-if myos_get_alpine_is_current || myos_port_reuse get-alpine; then
+if myos_get_alpine_is_current; then
   echo "get-alpine up to date"
   exit 0
 fi

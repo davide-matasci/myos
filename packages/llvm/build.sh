@@ -41,7 +41,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=packages/llvm/port.env
 . "$HERE/port.env" # PORT_LIBC: the libc myos_write_cross_cc links
 
-if myos_llvm_is_current || myos_port_reuse llvm; then
+if myos_llvm_is_current; then
   echo "llvm up to date"
   exit 0
 fi

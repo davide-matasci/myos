@@ -13,7 +13,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=ports/libressl/versions.env
 . "$ROOT/ports/libressl/versions.env"
 
-if myos_openssl_is_current || myos_port_reuse openssl; then
+if myos_openssl_is_current; then
   echo "openssl up to date"
   exit 0
 fi
