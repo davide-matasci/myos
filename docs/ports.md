@@ -284,7 +284,12 @@ the registry when their pulls have not landed yet. tcc installs `libtcc1.a` into
 tree (its own output, in the kernels hash): newlib's output hash leaves it
 out. Every key names the scheme (`keys=outputs-2` in `myos_hash`): a
 change to how keys are computed rebuilds everything once (`outputs-2`:
-the compile flavours of the library ports).
+the compile flavours of the library ports). A change to
+how some ports' keys are computed, their builds the same, need not:
+`scripts/registry-keys-before` lists `<port> <key> <key before>`, and
+`ci-registry.sh` asks the registry for a port's pieces under both keys
+(a pull from the key before writes the new one in the port's stamps).
+A line is dead once its port's key moves on.
 
 **A pull request's run reads the registry and writes nothing to it**: its
 jobs run the pull request's own scripts, and a token that pushes could

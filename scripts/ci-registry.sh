@@ -7,7 +7,8 @@
 # records a port's output hash in its outputs stamp (packed with it) and as
 # an annotation of the artifact's manifest; a pull and the plan read the
 # annotation into target/.myos-dep-hash/, where the dependents' hashes find
-# it without a download.
+# it without a download. A port whose key was computed another way before
+# is also asked for under the key it had then (scripts/registry-keys-before).
 # Cache ELFs, newlib prefixes, stamps — never *-src or *-myos-build trees.
 # skip-if-fresh (myos_*_is_current) stays the local truth after a pull.
 #
@@ -153,12 +154,11 @@ cache_outputs() (
 # neither has it.
 myos_dep_hash_hook() (
   has_outputs_key "$1" || return 1
-  ref="$(registry_ref "$1" "$2")"
   ensure_oras >&2
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
     oras_login >/dev/null 2>&1 || true
   fi
-  if json="$(oras manifest fetch "$ref" 2>/dev/null)"; then
+  if json="$(registry_manifest "$1" "$2")"; then
     printf '%s\n' "$json" | annotation_outputs
     return
   fi
@@ -214,6 +214,73 @@ registry_ref() {
   # A piece's `:` is a `-` (ci-webkitgtk-x86_64).
   printf 'ghcr.io/%s/ci-%s:%s' "$(repo_lower)" "$(lower "$1" | tr : -)" "$2"
 }
+
+# The key PORT's pieces were pushed under before a change to how its key
+# is computed gave it KEY (scripts/registry-keys-before, `<port> <key>
+# <key before>`); 1 when it had none. What was built under the key before
+# is what KEY names, so the registry is asked for both and the change
+# rebuilds nothing.
+key_before() (
+  awk -v port="${1%%:*}" -v key="$2" \
+    '$1 == port && $2 == key { print $3; found = 1; exit } END { exit !found }' \
+    "$ROOT/scripts/registry-keys-before"
+)
+
+# The references the registry may have PIECE under at input hash HASH: its
+# own, then that of the key before.
+registry_refs() (
+  registry_ref "$1" "$2"
+  echo
+  if before="$(key_before "$1" "$2")"; then
+    registry_ref "$1" "$before"
+    echo
+  fi
+)
+
+# The first of those references with a manifest; 1 when the registry has
+# PIECE under neither.
+registry_find() (
+  for ref in $(registry_refs "$1" "$2"); do
+    if oras manifest fetch "$ref" >/dev/null 2>&1; then
+      printf '%s' "$ref"
+      return 0
+    fi
+  done
+  return 1
+)
+
+# Its manifest (JSON); 1 when there is none.
+registry_manifest() (
+  for ref in $(registry_refs "$1" "$2"); do
+    if oras manifest fetch "$ref" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+)
+
+# After a pull of PIECE from the key before: its stamps say that key, and
+# are HASH's from here on (what its is_current compares, and the first
+# word of its outputs stamp).
+rekey() (
+  piece="$1" hash="$2"
+  myos_port_load "${piece%%:*}"
+  case "$piece" in
+    *:*) stamps="$(myos_port_stamp "${piece#*:}")" ;;
+    *) stamps="$(myos_port_stamp)" ;;
+  esac
+  for stamp in $stamps; do
+    [ -f "$ROOT/$stamp" ] || continue
+    printf '%s' "$hash" >"$ROOT/$stamp.tmp.$$"
+    mv -f "$ROOT/$stamp.tmp.$$" "$ROOT/$stamp"
+  done
+  rec="$(myos_outputs_stamp "$piece")"
+  if [ -f "$rec" ]; then
+    read -r _ rest <"$rec" || true
+    printf '%s %s\n' "$hash" "$rest" >"$rec.tmp.$$"
+    mv -f "$rec.tmp.$$" "$rec"
+  fi
+)
 
 package_name() (
   repo="$(repo_lower)"
@@ -475,12 +542,11 @@ cmd_exists() (
     echo "registry lacks ${port}: its key is undefined (a dependency's outputs are not in the registry)"
     return 1
   fi
-  ref="$(registry_ref "$port" "$hash")"
   ensure_oras
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
     oras_login || true
   fi
-  if oras manifest fetch "$ref" >/dev/null 2>&1; then
+  if registry_find "$port" "$hash" >/dev/null; then
     echo "registry has ${port} ${hash}"
     return 0
   fi
@@ -503,7 +569,7 @@ cmd_pull() (
     echo "registry miss ${port}: its key is undefined (a dependency's outputs are not built here nor in the registry)"
     return 0
   fi
-  ref="$(registry_ref "$port" "$hash")"
+  ref=""
   clear_force_replace "$port"
   ensure_oras
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/myos-ci-reg.XXXXXX")"
@@ -513,7 +579,7 @@ cmd_pull() (
   # Anonymous fetch only when no token (public packages / empty GHCR).
   if [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] && ! oras_login; then
     miss="login failed"
-  elif ! oras manifest fetch "$ref" >/dev/null 2>&1; then
+  elif ! ref="$(registry_find "$port" "$hash")"; then
     miss="no manifest"
   elif ! oras pull "$ref" -o "$tmp" >/dev/null 2>&1; then
     miss="pull failed"
@@ -546,6 +612,10 @@ cmd_pull() (
   fi
   rewrite_manifest_paths "$port"
   rm -rf "$tmp"
+  # Pushed under the key before this one (key_before): its stamps say so.
+  if [ -z "$stored" ] && [ "$ref" != "$(registry_ref "$port" "$hash")" ]; then
+    rekey "$port" "$hash"
+  fi
   if port_is_current "$port"; then
     clear_force_replace "$port"
     # The output hash, as the registry has it (the artifact's own stamp
@@ -704,8 +774,7 @@ cmd_plan() (
         undefined="$undefined$port "
         continue
       fi
-      ref="$(registry_ref "$piece" "$hash")"
-      if json="$(oras manifest fetch "$ref" 2>/dev/null)"; then
+      if json="$(registry_manifest "$piece" "$hash")"; then
         echo "registry has ${piece} ${hash}" >&2
         if has_outputs_key "$piece" && outputs="$(printf '%s\n' "$json" | annotation_outputs)" && [ -n "$outputs" ]; then
           cache_outputs "$piece" "$hash" "$outputs"

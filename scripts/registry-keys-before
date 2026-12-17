@@ -1,0 +1,7 @@
+# The keys some ports had before a change to how keys are computed gave
+# them another for the same build: `<port> <key> <key before>`, read by
+# scripts/ci-registry.sh (key_before), which asks the registry for a
+# port's pieces under both, so that such a change rebuilds nothing.
+# A line holds for the key it names and no other: once the port's key
+# moves on (its sources, a version it is built against) the line is dead
+# and can go.
