@@ -395,11 +395,13 @@ myos_dep_interface() (
 )
 
 # Why PORT, built against library ports, is not what is at hand: its key
-# for an earlier interface version of one of them is a key HAVE (a
+# for earlier interface versions of some of them is a key HAVE (a
 # command, given a key) answers for. Prints `<library> <that version>
-# <its version now>` then, a line per library (several when no single one
-# explains it and all the bumped ones at their version before do); fails
-# when no earlier version explains it: PORT's own sources, or the bytes
+# <its version now>` then, a line per library whose version differs.
+# Every combination of the versions 1 to now of the libraries PORT is
+# built against is tried, the nearest to now first (they are few: a
+# library past version 3 is rare, and the search gives up past 200
+# keys); fails when none explains it: PORT's own sources, or the bytes
 # of what it links, changed.
 myos_requirement_search() (
   port="$1"
@@ -416,33 +418,50 @@ myos_requirement_search() (
   [ -n "$past" ] || return 1
   now="$("$fn" 2>/dev/null)" || return 1
   case "$now" in ""|unknown-*) return 1 ;; esac
-  together="" lines=""
+  # Of those, the ones PORT's key takes: `<library>:<version now>`.
+  taken="" keys=1
   for library in $past; do
     myos_port_load "$library"
-    version=$((PORT_INTERFACE - 1))
-    while [ "$version" -ge 1 ]; do
-      key="$(MYOS_INTERFACE_AS="$library=$version"; "$fn" 2>/dev/null)" || break
-      # Not built against this library.
-      [ "$key" != "$now" ] || break
-      if "$@" "$key"; then
-        echo "$library $version $PORT_INTERFACE"
-        return 0
-      fi
-      if [ "$version" = $((PORT_INTERFACE - 1)) ]; then
-        together="$together $library=$version"
-        lines="$lines$library $version $PORT_INTERFACE
-"
-      fi
-      version=$((version - 1))
-    done
+    key="$(MYOS_INTERFACE_AS="$library=$((PORT_INTERFACE - 1))"; "$fn" 2>/dev/null)" || return 1
+    [ "$key" != "$now" ] || continue
+    taken="$taken $library:$PORT_INTERFACE"
+    keys=$((keys * PORT_INTERFACE))
   done
-  case "${together# }" in
-    *" "*)
-      key="$(MYOS_INTERFACE_AS="$together"; "$fn" 2>/dev/null)" || return 1
-      "$@" "$key" || return 1
-      printf '%s' "$lines" ;;
-    *) return 1 ;;
-  esac
+  [ -n "$taken" ] && [ "$keys" -le 200 ] || return 1
+  # shellcheck disable=SC2086
+  myos_interface_combinations $taken | sed 1d | while read -r versions; do
+    key="$(MYOS_INTERFACE_AS="$versions"; "$fn" 2>/dev/null)" || continue
+    "$@" "$key" || continue
+    for library in $taken; do
+      case " $versions " in
+        *" ${library%%:*}=${library#*:} "*) ;;
+        *)
+          was=" $versions"
+          was="${was#*" ${library%%:*}="}"
+          echo "${library%%:*} ${was%% *} ${library#*:}" ;;
+      esac
+    done
+    # Found: the loop's subshell ends, and the search with it.
+    exit 3
+  done && return 1
+  return 0
+)
+
+# Every assignment of a version from now down to 1 to the libraries given
+# (`<library>:<version now>` each), a line `<library>=<version> ...` per
+# assignment: all at their version now first.
+myos_interface_combinations() (
+  if [ $# = 0 ]; then
+    echo
+    return 0
+  fi
+  library="${1%%:*}" version="${1#*:}"
+  shift
+  rest="$(myos_interface_combinations "$@")"
+  while [ "$version" -ge 1 ]; do
+    printf '%s\n' "$rest" | sed "s/^/$library=$version /"
+    version=$((version - 1))
+  done
 )
 
 # STAMP holds KEY, PORT's: what is built here is current. When it holds

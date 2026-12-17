@@ -72,7 +72,7 @@ EOF
 myos_port_load() {
   PORT_KIND=port PORT_CORE=0 PORT_DEPS="" PORT_RDEPS="" PORT_BUILD="" PORT_STAMP="" PORT_OUTPUTS="" PORT_FILES="" PORT_TEST_FILES=""
   PORT_READY="" PORT_BIN="" PORT_WATCH="" PORT_PREPARE="" PORT_TEST="" PORT_HOST=""
-  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LIBRARY=0 PORT_PINNED=0 PORT_INTERFACE=1 PORT_INTERFACE_FILES="" PORT_EXPORTS="" PORT_LINK_PINS=""
+  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LIBRARY=0 PORT_PINNED=0 PORT_INTERFACE=1 PORT_INTERFACE_FILES="" PORT_INTERFACE_LINES="" PORT_EXPORTS="" PORT_LINK_PINS=""
   while read -r _pl_role _pl_name _pl_dir; do
     if [ "$_pl_name" = "$1" ]; then
       PORT_NAME="$_pl_name" PORT_DIR="$_pl_dir" PORT_ROLE="$_pl_role"
@@ -367,8 +367,10 @@ myos_pins() (
 # What the interface of library port NAME comes from, as one hash: its
 # pins (myos_pins), every file of its directory but its notes, its tests
 # and its descriptor (the version is stated there), the headers it
-# installs from elsewhere in the tree (PORT_INTERFACE_FILES), then the
-# same of the ports whose files its interface carries (PORT_EXPORTS).
+# installs from elsewhere in the tree (PORT_INTERFACE_FILES) and the
+# lines there that give it a public name (PORT_INTERFACE_LINES: a
+# pattern, then the files), then the same of the ports whose files its
+# interface carries (PORT_EXPORTS).
 # Wider than its headers on purpose: a patch, a build option or a file
 # its build generates a header from changes them too.
 # (The second argument is the function's own: the ports it is in.)
@@ -382,6 +384,12 @@ myos_interface_sources() (
     for file in $PORT_INTERFACE_FILES; do
       (cd "$MYOS_PORTS_ROOT" && sha256sum "$file")
     done
+    if [ -n "$PORT_INTERFACE_LINES" ]; then
+      # The files' names are expanded here, from the checkout.
+      # shellcheck disable=SC2086
+      (cd "$MYOS_PORTS_ROOT" && set -- $PORT_INTERFACE_LINES && pattern="$1" && shift \
+        && { grep -E -e "$pattern" -- "$@" /dev/null || true; } | LC_ALL=C sort)
+    fi
     for export in $PORT_EXPORTS; do
       myos_interface_sources "$export" "${2:-} $1"
     done

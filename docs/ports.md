@@ -76,7 +76,8 @@ minimal port needs only `PORT_FILES`.
 | `PORT_READY` | every output but the globs | the `target/` files whose presence means the port was built |
 | `PORT_LIBRARY` | `0` | `1` for a library port: what is built against it takes its interface version, not its bytes, as its own key does of the library ports under it, so it ships no program ("Cache keys" below) |
 | `PORT_INTERFACE` | `1` | a library port's version as what is built against it sees it: a number, bumped by hand in the change that breaks what was built against the version before ("Cache keys" below) |
-| `PORT_INTERFACE_FILES` | | the headers a library port installs from outside its directory, repo-relative (mlibc's three of `toolchain/libmyos`): part of what its version is stated for |
+| `PORT_INTERFACE_FILES` | | the headers a library port installs from outside its directory, repo-relative (mlibc's of `toolchain/libmyos`): part of what its version is stated for |
+| `PORT_INTERFACE_LINES` | | a pattern (an ERE with no `*`, `?` or `[`), then files outside its directory: their lines that match give the library a public name (mlibc's: the `MYOS_PUBLIC` aliases of the shared C), and are part of what its version is stated for |
 | `PORT_EXPORTS` | | the ports whose files a library port's stage holds for what compiles against it (GLib's holds zlib's header and archive): their interface versions follow its own in a key, and their sources are part of what its version is stated for |
 | `PORT_LINK_PINS` | | the pins (prefixes of `versions.env` settings) of what the ports over a library port only link, never compile against (libsoup's TLS backend, glib-networking): no part of what its version is stated for |
 | `PORT_PINNED` | `0` | `1` for a program too long to build for it to follow the libc's bytes (`llvm`, `rustc`): it takes the library ports it links by their interface versions, and its programs keep the libc of their last build until one is bumped ("Cache keys" below) |
@@ -207,7 +208,9 @@ down: `scripts/port-interfaces` has, per library port, its version and a
 hash of the **sources of its interface** (`myos_interface_sources`: the
 settings of its `versions.env`, every file of its directory but its
 notes, tests and descriptor, the headers it installs from elsewhere in
-the tree, `PORT_INTERFACE_FILES`, and the same of the ports it exports;
+the tree and the lines there that give it a public name,
+`PORT_INTERFACE_FILES` and `PORT_INTERFACE_LINES`, and the same of the
+ports it exports;
 without the pins `PORT_LINK_PINS` names, of what the ports over it only
 link: GIO's TLS backend, glib-networking, in libsoup's stage, which
 WebKit links and never compiles against, issue #664). When those sources
@@ -226,9 +229,11 @@ scripts/ports.sh --record-interfaces
 
 A line whose hash changes and whose version does not is the claim that
 the change is compatible, in the diff for a reviewer to see beside the
-change it is about. A fix in the C of `toolchain/libmyos`, which both
-libcs share, asks nothing: it is in no header of mlibc (the three
-headers of that directory mlibc installs are in its record).
+change it is about. A fix in the body of a function of
+`toolchain/libmyos`, the C both libcs share, asks nothing; the headers
+of that directory mlibc installs and the lines that export a name from
+it (`MYOS_PUBLIC(name)`) are in mlibc's record, so a name that goes
+asks.
 
 A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
 GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
@@ -271,7 +276,9 @@ at interface 2: llvm is built again`) or one the registry has
 (`scripts/ci-registry.sh`, in the plan and at a pull: `registry has
 llvm:x86_64 as built for mlibc interface 1, ...`). Without such a line
 the port's own sources, or the bytes of what it links, changed
-(`myos_requirement_search`).
+(`myos_requirement_search`, which tries every combination of earlier
+versions of the libraries the port is built against: a build two bumps
+behind, of two libraries at once, is named with the versions it has).
 
 **When to bump** a port's `PORT_INTERFACE` (in its `port.env`, in the
 commit that makes the change, which says why):

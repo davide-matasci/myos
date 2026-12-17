@@ -204,18 +204,29 @@ expect "a fix in the libc's C, the record" "" "$(check mlibc)"
 restore toolchain/libmyos/fdio.c
 
 # A header of that directory which mlibc installs (include/myos/) is a
-# source of its interface as its own are (PORT_INTERFACE_FILES).
+# source of its interface as its own are (PORT_INTERFACE_FILES), and so
+# is a public name the shared C gives the libc (PORT_INTERFACE_LINES):
+# with the line that exports one gone, an archive that calls it no
+# longer links.
 echo '/* a change */' >>"$copy/toolchain/libmyos/myos_stat.h"
 [ -n "$(check mlibc)" ] || fail "a header mlibc installs from toolchain/libmyos changed and mlibc's record holds"
 restore toolchain/libmyos/myos_stat.h
+grep -v '^MYOS_MLIBC_PUBLIC(arc4random_buf)$' "$ROOT/toolchain/libmyos/random.c" >"$copy/toolchain/libmyos/random.c"
+! cmp -s "$ROOT/toolchain/libmyos/random.c" "$copy/toolchain/libmyos/random.c" \
+  || fail "toolchain/libmyos/random.c exports no arc4random_buf to mlibc"
+[ -n "$(check mlibc)" ] || fail "a public name of mlibc went and mlibc's record holds"
+expect "a public name of mlibc went: the keys over mlibc" "libcxx sqlite libedit glib webkitgtk llvm rustc" "$(undefined "$(keys)")"
+restore toolchain/libmyos/random.c
 
 # A layout its headers give changes and the version stays (termios grows:
 # an archive built against the old one, linked with the new libc, is
 # written past its buffer). The record no longer holds: nothing built
 # against mlibc has a key, so nothing is reused, and the check says why.
 termios=toolchain/mlibc/sysdeps/myos/include/abi-bits/termios.h
-grep "^#define NCCS  *32\$" "$copy/$termios" >/dev/null || fail "$termios defines no NCCS 32"
-sed "s/^#define NCCS  *32\$/#define NCCS 64/" "$ROOT/$termios" >"$copy/$termios"
+nccs="$(sed -n 's/^#define NCCS  *\([0-9][0-9]*\)$/\1/p' "$ROOT/$termios")"
+[ -n "$nccs" ] || fail "$termios defines no NCCS"
+sed "s/^#define NCCS  *[0-9][0-9]*\$/#define NCCS $((${nccs:-1} * 2))/" "$ROOT/$termios" >"$copy/$termios"
+! cmp -s "$ROOT/$termios" "$copy/$termios" || fail "$termios: NCCS was not changed"
 expect "a layout changed, the version not: the keys over mlibc" "libcxx sqlite libedit glib webkitgtk llvm rustc" "$(undefined "$(keys)")"
 case "$(check mlibc)" in
   *"port mlibc: its sources changed"*"bump PORT_INTERFACE in toolchain/mlibc/port.env"*) ;;
@@ -255,6 +266,24 @@ said="$(
 expect "what LLVM's stale build says, and the search" \
   "llvm: what is built here was built for mlibc interface $was, and mlibc is at interface $((was + 1)): llvm is built again
 mlibc $was $((was + 1))" "$said"
+# And when it is further behind, of two libraries at once: mlibc bumped
+# again and libc++ once, the versions of both are named.
+bump toolchain/mlibc
+bump toolchain/libcxx
+record
+cxx="$(ROOT="$ROOT" && . "$ROOT/scripts/ports.sh" && myos_port_load libcxx && echo "$PORT_INTERFACE")"
+said="$(
+  ROOT="$copy"
+  # shellcheck source=scripts/myos-c-userspace-lib.sh
+  . "$copy/scripts/myos-c-userspace-lib.sh"
+  myos_dep_hash() { printf 'outputs:%s:%s:%s\n' "$1" "${2:-}" "$BYTES"; }
+  have() { [ "$1" = "$(cat "$copy/target/.myos-llvm-x86_64-version")" ]; }
+  myos_requirement_search llvm have | sort
+)" || true
+expect "a build two versions of mlibc and one of libc++ behind" \
+  "libcxx $cxx $((cxx + 1))
+mlibc $was $((was + 2))" "$said"
+restore toolchain/libcxx/port.env
 restore scripts/port-interfaces
 restore toolchain/mlibc/port.env
 # The other way out, for a change that breaks nothing (here it would be a
