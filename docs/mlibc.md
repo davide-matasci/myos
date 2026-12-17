@@ -196,7 +196,11 @@ The app holds what a program is built against: clang's own headers
 (`/lib/clang/22`) and the development tree of the target, `/lib/mlibc`:
 `include/` (mlibc's headers, libc++'s in `c++/v1`) and `lib/` (`crt0.o`,
 `libc.a` and its companions, the compiler builtins as `libbuiltins.a`,
-`libc++.a` with libc++abi in it, `libunwind.a`), the host arch's.
+`libc++.a` with libc++abi in it, `libunwind.a`), the host arch's. The
+package takes that tree from the mlibc and libc++ ports as they are when
+it is packed, not from the compiler's own build (hours, and kept until
+an interface version is bumped, `docs/ports.md` "Cache keys"): what is
+compiled on myos is built against the libc the system has.
 
 clang knows myos by `llvm-myos.myos.patch`:
 
