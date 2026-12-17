@@ -80,9 +80,10 @@ pub struct Port {
     /// (`PORT_HOST`, docs/testing.md): what the launcher runs on a
     /// `HOST <name> <args>` line from the guest.
     pub host: Option<String>,
-    /// A library port (`PORT_LIBRARY=1`): its cache key takes what it
-    /// compiles against, not what it links, so it ships no program
-    /// (docs/ports.md "Cache keys").
+    /// A library port (`PORT_LIBRARY=1`): its cache key takes the
+    /// interface versions of the libraries it is built against, not the
+    /// bytes a program links, so it ships no program (docs/ports.md
+    /// "Cache keys").
     pub library: bool,
     /// Cargo bin name (`User` kind).
     pub bin: String,

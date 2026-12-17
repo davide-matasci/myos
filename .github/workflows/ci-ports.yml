@@ -78,6 +78,12 @@ jobs:
       newlib: ${{ steps.plan.outputs.newlib }}
     steps:
       - uses: actions/checkout@v6
+      # Before anything is asked for by key: what an interface version
+      # moves and what it does not (docs/ports.md "Cache keys"; seconds).
+      - name: The ports' keys
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/test-port-keys.sh
       - name: What the registry lacks
         id: plan
         env:

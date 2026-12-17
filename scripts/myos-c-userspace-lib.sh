@@ -163,37 +163,19 @@ myos_piece_is_current() (
 # the mlibc flavour alone (`myos_dep_hash <dep> mlibc`): a libgloss change
 # rebuilds the dual ports, whose newlib flavour changes, and nothing in the
 # mlibc world (CI #2371 rebuilt WebKitGTK for the resolver fix of #680).
-# Every piece has a **compile flavour** too, its interface: what a port over
-# it compiles against. It takes a static library or an object by the names
-# and kinds of the symbols it defines (scripts/outputs-hash.py), not its bytes,
-# leaves out the programs among the outputs (an ELF executable, but a build
-# host's tools under a `<name>-host/` tree, which the dependents' builds
-# run) and what PORT_LINK_OUTPUTS names (libsoup's TLS backend: what its
-# dependents link and never compile against, issue #664), and takes the
-# rest (the headers, the pkg-config files, the data) by content. A library
-# port (PORT_LIBRARY=1: it ships no program) keys itself on its
-# dependencies' compile flavours (`myos_dep_hash <dep> compile`), a program
-# on their whole hashes (what it links): a change to the libc's C that
-# leaves its headers and its symbols the same rebuilds the libc and
-# relinks the programs, and no library over it (CI rebuilt WebKitGTK and
-# the GTK stack for a libmyos fix, #773; docs/ports.md "Cache keys").
-# Args: FLAVOUR, and for `compile` the piece's NAME and ARCH.
+# What is built against a library port and must not follow its bytes takes
+# its interface version instead (myos_dep_interface, below).
+# Args: FLAVOUR.
 myos_outputs_flavour_filter() {
   case "${1:-}" in
     mlibc) grep -E '^target/[^/]*-mlibc-' ;;
     newlib) grep -v -E '^target/[^/]*-mlibc-' ;;
-    compile)
-      # shellcheck disable=SC2086
-      awk -v ex="$(myos_port_link_outputs "$2" $3)" '
-        BEGIN { n = split(ex, x, "\n") }
-        { for (i = 1; i <= n; i++) if (x[i] != "" && ($0 == x[i] || index($0, x[i] "/") == 1)) next; print }' ;;
     *) cat ;;
   esac
 }
 
 # The output hash of a piece: its PORT_OUTPUTS files by path and content, the
-# stamps left out; of FLAVOUR's files alone (`newlib`, `mlibc`) when given,
-# or of its interface (`compile`, above).
+# stamps left out; of FLAVOUR's files alone (`newlib`, `mlibc`) when given.
 myos_outputs_hash_files() {
   _ohf_name="${1%%:*}" _ohf_arch="" _ohf_flavour="${2:-}"
   case "$1" in *:*) _ohf_arch="${1#*:}" ;; esac
@@ -212,9 +194,9 @@ myos_outputs_hash_files() {
           fi
         done \
       | grep -v '^target/newlib-[^/]*/[^/]*/lib/libtcc1\.a$' \
-      | myos_outputs_flavour_filter "$_ohf_flavour" "$_ohf_name" "$_ohf_arch" \
+      | myos_outputs_flavour_filter "$_ohf_flavour" \
       | LC_ALL=C sort \
-      | python3 scripts/outputs-hash.py "$_ohf_flavour"
+      | python3 scripts/outputs-hash.py
   )
 }
 
@@ -231,10 +213,9 @@ myos_outputs_dual() {
 }
 
 # Record a current piece's output hash in its outputs stamp (the registry
-# push, after a build): the hash, for a dual port each flavour's
-# (`newlib=<hash> mlibc=<hash>`), and its compile flavour's
-# (`compile=<hash>`): what the stamp holds after the input hash, and the
-# registry's annotation.
+# push, after a build): the hash and, for a dual port, each flavour's
+# (`newlib=<hash> mlibc=<hash>`): what the stamp holds after the input
+# hash, and the registry's annotation.
 myos_outputs_record() (
   piece="$1"
   fn="$(printf '%s' "myos_${piece%%:*}_version_hash" | tr - _)"
@@ -246,7 +227,6 @@ myos_outputs_record() (
   if myos_outputs_dual "$piece"; then
     h="$h newlib=$(myos_outputs_hash_files "$piece" newlib) mlibc=$(myos_outputs_hash_files "$piece" mlibc)"
   fi
-  h="$h compile=$(myos_outputs_hash_files "$piece" compile)"
   stamp="$(myos_outputs_stamp "$piece")"
   mkdir -p "$(dirname "$stamp")"
   printf '%s %s\n' "$("$fn")" "$h" >"$stamp.tmp.$$"
@@ -304,7 +284,7 @@ myos_piece_output_hash() (
   printf '%s\n' "${rec%% *}"
 )
 
-# The output hash of FLAVOUR (`newlib`, `mlibc`, `compile`) of a piece at
+# The output hash of FLAVOUR (`newlib`, `mlibc`) of a piece at
 # input hash VH; nothing when its record has none (not a port with that
 # flavour, or recorded before the flavours were).
 myos_piece_flavour_hash() (
@@ -324,10 +304,10 @@ myos_piece_flavour_hash() (
 # as `outputs:<piece>:<hash>` lines (one per arch for a port built an arch
 # at a time), or the `dep-hash-unknown:` line myos_hash turns into an
 # undefined key. With FLAVOUR (`mlibc`: an mlibc port over a port built for
-# both libraries; `compile`: a library port over what it compiles against),
-# that flavour's hash, `outputs-<flavour>:<piece>:<hash>`, so that the
-# other files are not in the key; the whole hash while the dependency's
-# record has no such flavour (one made before it was recorded).
+# both libraries), that flavour's hash, `outputs-<flavour>:<piece>:<hash>`,
+# so that the other files are not in the key; the whole hash while the
+# dependency's record has no such flavour (one made before it was
+# recorded).
 myos_dep_hash() {
   _dh_name="$1" _dh_flavour="${2:-}" _dh_lines=""
   _dh_fn="myos_$(printf '%s' "$_dh_name" | tr - _)_version_hash"
@@ -358,6 +338,49 @@ myos_dep_hash() {
   done
   printf '%s' "$_dh_lines"
 }
+
+# In a port's input hash: the version of library port NAME as what is built
+# against it sees it, and nothing of its bytes: one line,
+# `interface:<name>:<PORT_INTERFACE>:<pins>`, the number its descriptor
+# states (bumped by hand) and a hash of its pins (the settings of its
+# versions.env: another upstream version is another interface; without the
+# ones PORT_LINK_PINS names, of what is only linked), then the same of every
+# port whose files NAME's interface carries (PORT_EXPORTS: GLib's stage
+# holds zlib's header and archive). For what is built against a library
+# port and must not follow its bytes: another library port, and a pinned
+# program (PORT_PINNED=1: hours to build, it keeps the libc of its last
+# build). A change to NAME that leaves the line alone, a fix in its C or a
+# function it gains, rebuilds NAME and nothing keyed so; the change that
+# breaks what was built against it, or that such a port must carry, bumps
+# NAME's PORT_INTERFACE (docs/ports.md "Cache keys"). A NAME with no
+# descriptor, or a version that is no number, leaves the key undefined.
+# (The second argument is the function's own: the ports it is in.)
+myos_dep_interface() (
+  myos_ports_lib
+  case " ${2:-} " in *" $1 "*) return 0 ;; esac
+  if ! myos_port_load "$1"; then
+    printf 'dep-hash-unknown:%s\n' "$1"
+    return 0
+  fi
+  case "$PORT_INTERFACE" in
+    ""|0*|*[!0-9]*)
+      echo "error: port $1: PORT_INTERFACE=$PORT_INTERFACE is not a version (1, 2, ...)" >&2
+      printf 'dep-hash-unknown:%s\n' "$1"
+      return 0 ;;
+  esac
+  pins=none
+  if [ -f "$PORT_DIR/versions.env" ]; then
+    pins="$(awk -v skip="$PORT_LINK_PINS" '
+      BEGIN { n = split(skip, s, " ") }
+      /^[[:space:]]*(#|$)/ { next }
+      { for (i = 1; i <= n; i++) if (index($0, s[i]) == 1) next; print }' "$PORT_DIR/versions.env" \
+      | sha256sum | awk '{print $1}')"
+  fi
+  printf 'interface:%s:%s:%s\n' "$1" "$PORT_INTERFACE" "$pins"
+  for export in $PORT_EXPORTS; do
+    myos_dep_interface "$export" "${2:-} $1"
+  done
+)
 
 # riscv64 userspace is rv64gc with the lp64d ABI (hard float), as Linux's:
 # clang's default for a bare riscv64 triple is rv64imac with soft float
@@ -547,7 +570,7 @@ myos_mlibc_is_current() (
 myos_libcxx_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
+      myos_dep_interface mlibc
       find "$MYOS_ROOT/toolchain/libcxx" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       # The flags the build takes (below).
@@ -2048,7 +2071,7 @@ myos_meson_is_current() {
 myos_sqlite_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
+      myos_dep_interface mlibc
       find "$(myos_port_dir sqlite)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
     } | myos_hash
@@ -2070,7 +2093,7 @@ myos_sqlite_is_current() (
 myos_libedit_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
+      myos_dep_interface mlibc
       myos_dep_hash ncurses mlibc
       find "$(myos_port_dir libedit)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
@@ -2089,13 +2112,14 @@ myos_libedit_is_current() (
 )
 
 # GLib (packages/glib), against mlibc: its pins and scripts, mlibc's
-# interface (a library port: what it compiles against, not the libc it
-# never links; docs/ports.md "Cache keys"), the mlibc builds of zlib and
-# PCRE2 and the compiler flags. Its programs are glib-tools' (below).
+# interface (a library port: the version of what it compiles against, not
+# the libc it never links; docs/ports.md "Cache keys"), the mlibc builds of
+# zlib and PCRE2 (its stage holds a copy of each) and the compiler flags.
+# Its programs are glib-tools' (below).
 myos_glib_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
+      myos_dep_interface mlibc
       myos_dep_hash zlib mlibc
       myos_dep_hash pcre2 mlibc
       find "$(myos_port_dir glib)" -type f -print0 2>/dev/null \
@@ -2126,7 +2150,7 @@ myos_glib_is_current() (
 myos_image_libs_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
+      myos_dep_interface mlibc
       myos_dep_hash zlib mlibc
       myos_dep_hash x11-libs mlibc
       find "$(myos_port_dir image-libs)" -type f -print0 2>/dev/null \
@@ -2153,10 +2177,10 @@ myos_image_libs_is_current() (
 myos_cairo_pango_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
-      myos_dep_hash glib compile
-      myos_dep_hash image-libs compile
+      myos_dep_interface mlibc
+      myos_dep_interface libcxx
+      myos_dep_interface glib
+      myos_dep_interface image-libs
       myos_dep_hash x11-xft mlibc
       find "$(myos_port_dir cairo-pango)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
@@ -2183,11 +2207,11 @@ myos_cairo_pango_is_current() (
 myos_gtk3_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
-      myos_dep_hash glib compile
-      myos_dep_hash image-libs compile
-      myos_dep_hash cairo-pango compile
+      myos_dep_interface mlibc
+      myos_dep_interface libcxx
+      myos_dep_interface glib
+      myos_dep_interface image-libs
+      myos_dep_interface cairo-pango
       myos_dep_hash x11-xft mlibc
       find "$(myos_port_dir gtk3)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
@@ -2212,11 +2236,11 @@ myos_gtk3_is_current() (
 myos_libsoup_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
-      myos_dep_hash glib compile
+      myos_dep_interface mlibc
+      myos_dep_interface libcxx
+      myos_dep_interface glib
       myos_dep_hash libressl mlibc
-      myos_dep_hash sqlite compile
+      myos_dep_interface sqlite
       find "$(myos_port_dir libsoup)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
@@ -2246,15 +2270,15 @@ myos_libsoup_is_current() (
 myos_webkitgtk_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
-      myos_dep_hash glib compile
-      myos_dep_hash image-libs compile
-      myos_dep_hash cairo-pango compile
+      myos_dep_interface mlibc
+      myos_dep_interface libcxx
+      myos_dep_interface glib
+      myos_dep_interface image-libs
+      myos_dep_interface cairo-pango
       myos_dep_hash x11-xft mlibc
-      myos_dep_hash gtk3 compile
-      myos_dep_hash libsoup compile
-      myos_dep_hash sqlite compile
+      myos_dep_interface gtk3
+      myos_dep_interface libsoup
+      myos_dep_interface sqlite
       find "$(myos_port_dir webkitgtk)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
@@ -2277,14 +2301,16 @@ myos_webkitgtk_is_current() (
 
 # LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
 # patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
-# the tree), and the whole of mlibc and libc++, which the program links
-# and whose development files the package ships; the cross compilers its
-# build writes.
+# the tree), and the interface versions of mlibc and libc++ (a pinned
+# port, PORT_PINNED=1: a build is hours, so the program keeps the libc it
+# links, and the package the development files it ships, of its last
+# build, until one of those versions is bumped; docs/ports.md "Cache
+# keys"); the cross compilers its build writes.
 myos_llvm_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
+      myos_dep_interface mlibc
+      myos_dep_interface libcxx
       sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
       # Not its tests nor its notes: neither is in what is built, and
       # a rebuild is hours.
@@ -2315,14 +2341,16 @@ myos_llvm_is_current() (
 # The Rust compiler and cargo for myos (packages/rustc): the pinned
 # nightly (its source is that nightly's tarball), the port's pin, patches
 # and scripts, the std's sources (its wiring is applied to the compiler's
-# library/ and its libc patch to the vendored crate), and the whole of
-# what the programs link: mlibc, libc++, LibreSSL and the llvm port's
-# LLVM libraries; the cross compilers its build writes.
+# library/ and its libc patch to the vendored crate), the interface
+# versions of mlibc and libc++ (a pinned port, as llvm: its programs keep
+# the libc of their last build) and the whole of the rest they link:
+# LibreSSL and the llvm port's LLVM libraries; the cross compilers its
+# build writes.
 myos_rustc_version_hash() (
   h="$(
     {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
+      myos_dep_interface mlibc
+      myos_dep_interface libcxx
       myos_dep_hash libressl mlibc
       myos_dep_hash llvm
       myos_sysroot_version_hash
@@ -2357,8 +2385,9 @@ myos_rustc_is_current() (
 
 # WebKitGTK's program (packages/webkitgtk-smoke), against mlibc: its
 # sources, and the whole of what it links: mlibc and libc++, the WebKit
-# archive (keyed on everything under it) and what WebKit leaves to its
-# programs: libsoup whole (GIO's TLS backend) and LibreSSL.
+# archive, what WebKit leaves to its programs (libsoup whole, with GIO's
+# TLS backend, and LibreSSL) and every library under WebKit, whose
+# interface version is all WebKit's own key has of it.
 myos_webkitgtk_smoke_version_hash() (
   h="$(
     {
@@ -2367,6 +2396,13 @@ myos_webkitgtk_smoke_version_hash() (
       myos_dep_hash webkitgtk
       myos_dep_hash libsoup
       myos_dep_hash libressl mlibc
+      myos_dep_hash zlib mlibc
+      myos_dep_hash glib
+      myos_dep_hash image-libs
+      myos_dep_hash cairo-pango
+      myos_dep_hash x11-xft mlibc
+      myos_dep_hash gtk3
+      myos_dep_hash sqlite
       find "$(myos_port_dir webkitgtk-smoke)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
@@ -2386,9 +2422,10 @@ myos_webkitgtk_smoke_is_current() (
 )
 
 # surf (packages/surf), against mlibc: its pin, patch and scripts, and the
-# whole of what it links: mlibc and libc++, the WebKit archive (keyed on
-# everything under it) and what WebKit leaves to its programs: libsoup
-# whole (GIO's TLS backend) and LibreSSL.
+# whole of what it links: mlibc and libc++, the WebKit archive, what
+# WebKit leaves to its programs (libsoup whole, with GIO's TLS backend,
+# and LibreSSL) and every library under WebKit, whose interface version
+# is all WebKit's own key has of it.
 myos_surf_version_hash() (
   h="$(
     {
@@ -2397,6 +2434,13 @@ myos_surf_version_hash() (
       myos_dep_hash webkitgtk
       myos_dep_hash libsoup
       myos_dep_hash libressl mlibc
+      myos_dep_hash zlib mlibc
+      myos_dep_hash glib
+      myos_dep_hash image-libs
+      myos_dep_hash cairo-pango
+      myos_dep_hash x11-xft mlibc
+      myos_dep_hash gtk3
+      myos_dep_hash sqlite
       find "$(myos_port_dir surf)" -type f -print0 2>/dev/null \
         | sort -z | xargs -0 sha256sum
       myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \

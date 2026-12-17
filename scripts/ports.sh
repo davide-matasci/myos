@@ -70,7 +70,7 @@ EOF
 myos_port_load() {
   PORT_KIND=port PORT_CORE=0 PORT_DEPS="" PORT_RDEPS="" PORT_BUILD="" PORT_STAMP="" PORT_OUTPUTS="" PORT_FILES="" PORT_TEST_FILES=""
   PORT_READY="" PORT_BIN="" PORT_WATCH="" PORT_PREPARE="" PORT_TEST="" PORT_HOST=""
-  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LINK_OUTPUTS="" PORT_LIBRARY=0
+  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LIBRARY=0 PORT_PINNED=0 PORT_INTERFACE=1 PORT_EXPORTS="" PORT_LINK_PINS=""
   while read -r _pl_role _pl_name _pl_dir; do
     if [ "$_pl_name" = "$1" ]; then
       PORT_NAME="$_pl_name" PORT_DIR="$_pl_dir" PORT_ROLE="$_pl_role"
@@ -165,19 +165,6 @@ myos_port_outputs_stamp() {
   else
     echo "target/.myos-$PORT_NAME-outputs"
   fi
-}
-
-# The outputs of NAME that the ports over it only link, never compile
-# against (PORT_LINK_OUTPUTS, under target/), for every arch or for ARCH
-# alone: what its compile flavour leaves out (docs/ports.md "Cache keys").
-myos_port_link_outputs() {
-  myos_port_load "$1" || return 1
-  _lo_arches="${2:-$MYOS_ARCHES}"
-  for _lo_o in $PORT_LINK_OUTPUTS; do
-    for _lo_arch in $_lo_arches; do
-      echo "target/$(myos_port_expand "$_lo_o" "$_lo_arch")"
-    done
-  done | sort -u
 }
 
 # Everything the registry caches for NAME: the stamps and PORT_OUTPUTS for

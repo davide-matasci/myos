@@ -91,6 +91,7 @@ scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OO
 cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa   # host unit tests (ext2fs needs e2fsprogs, fatvol dosfstools and mtools)
 cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib   # netd's patched smoltcp (user/net/smoltcp/prepare.sh lays it out)
 cargo test --manifest-path user/mkinitramfs/Cargo.toml          # the packer myos runs on itself (scripts/self-host.sh)
+scripts/test-port-keys.sh                  # the ports' cache keys: what an interface version moves and what it does not (docs/ports.md)
 ```
 
 - Test on every arch you could have affected; arch-specific code needs all
@@ -176,7 +177,10 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
 - `ci.yml` calls `ci-ports.yml` (cross-builds each port, cached as OCI
   artifacts on GHCR keyed by a hash of its inputs: its own sources and the
   outputs of the ports it builds against, so a change to a dependency that
-  leaves its outputs the same rebuilds nothing above it,
+  leaves its outputs the same rebuilds nothing above it; of a library
+  port it is built against, a library port and the two compilers take
+  the declared interface version instead, `PORT_INTERFACE`, so that of
+  all that changes in the libc only a bump of that number rebuilds them,
   `scripts/ci-registry.sh`, `docs/ports.md` "Cache keys";
   its plan job, `scripts/ci-ports-plan.sh`, starts a toolchain or port job
   only for what the registry lacks, the ports over a changed one in a
@@ -270,6 +274,18 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   change the struct or the call. Never add a compatibility shim to keep
   old binaries working (an appended `_hi` field, a second call beside the
   old one). Bump `ABI_VERSION` (`modules/abi`) when the module ABI changes.
+- **Bump `PORT_INTERFACE`** (the `port.env` of a library port: mlibc,
+  libc++, GLib, GTK, ...) in the change that breaks what was built
+  against it: a struct's layout, a constant, a macro or inline code in a
+  header, a function's signature, a symbol that went, and for a libc a
+  system call whose ABI changed under it. The library ports over it,
+  LLVM and the Rust compiler are keyed on that number (and the port's
+  pins), not on its bytes: without the bump they stay as they were
+  built, against the headers of before, and nothing says so. What only
+  adds or fixes (a new function, a fix in the C) needs no bump, unless
+  the two compilers, which keep the libc of their last build, must carry
+  it. A bump of mlibc's rebuilds all of them, hours: say why in the
+  commit (`docs/ports.md`, "Cache keys").
 - **Optional stays optional**: features off by default (like `linux_compat`)
   must not change a default build; gate their code with `cfg(feature)`.
 - **No vendored upstream sources**: ports pin a version/revision (and

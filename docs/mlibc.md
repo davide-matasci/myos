@@ -230,7 +230,7 @@ CPython's build the libc shaped) and the libraries it and the GTK stack
 need: LibreSSL, ncurses, SQLite, libedit, GLib, the X libraries, zlib,
 the image and text libraries, GTK 3, libsoup. Some are built for both
 libcs (`target/<name>-mlibc-<arch>`). The libraries are library ports,
-keyed on what they compile against; their programs (`gio` and the
+keyed on the interface versions of the libraries they are built against; their programs (`gio` and the
 smokes) are packages of their own, `glib-tools`, `image-libs-smoke`,
 `cairo-pango-smoke`, `gtk3-smoke` and `libsoup-smoke`, relinked when the
 libc changes (`docs/ports.md` "Cache keys"). tcc's sysroot is newlib's. The

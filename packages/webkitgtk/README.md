@@ -72,11 +72,12 @@ the archive, `webkitgtk-smoke` (WebKit's program and boot test,
 archive gathers. What the programs link and WebKit never compiles
 against, GIO's TLS backend and LibreSSL, is so theirs to link: a change
 to glib-networking or LibreSSL relinks them and leaves WebKit's build
-alone. WebKit is a library port: its cache key takes the compile
-flavours of what it compiles against, the libc's headers and symbols
-among them, not the archives a program links, so a fix in the libc's C
-relinks the programs and leaves the build alone too (`docs/ports.md`
-"Cache keys", issues #664 and #773). ICU's data, `share/icu-data`, is
+alone. WebKit is a library port: its cache key takes the interface
+version of each library it is built against (`PORT_INTERFACE`, the
+libc's among them), not their bytes, so a fix in the libc's C or a
+function it gains relinks the programs and leaves the build alone too
+(`docs/ports.md` "Cache keys", issues #664, #773 and #893). ICU's data,
+`share/icu-data`, is
 shipped by each program's package.
 
 WebKit's WebCore, libgpg-error, libgcrypt and libtasn1 are LGPL

@@ -74,8 +74,11 @@ minimal port needs only `PORT_FILES`.
 | `PORT_TIMEOUT` | `45` | the CI ports job's limit for the port, in minutes; at most 360 |
 | `PORT_OUTPUTS` | | what the script leaves under `target/` (what the registry caches); globs are allowed |
 | `PORT_READY` | every output but the globs | the `target/` files whose presence means the port was built |
-| `PORT_LINK_OUTPUTS` | | the outputs the ports over it only link, never compile against (libsoup's TLS backend): left out of its compile flavour ("Cache keys" below) |
-| `PORT_LIBRARY` | `0` | `1` for a library port: its key takes its dependencies' compile flavours (what it compiles against, the libc's headers and symbols), so it ships no program ("Cache keys" below) |
+| `PORT_LIBRARY` | `0` | `1` for a library port: what is built against it takes its interface version, not its bytes, as its own key does of the library ports under it, so it ships no program ("Cache keys" below) |
+| `PORT_INTERFACE` | `1` | a library port's version as what is built against it sees it: a number, bumped by hand in the change that breaks what was built against the version before ("Cache keys" below) |
+| `PORT_EXPORTS` | | the ports whose files a library port's stage holds for what compiles against it (GLib's holds zlib's header and archive): their versions are part of its interface |
+| `PORT_LINK_PINS` | | the pins (prefixes of `versions.env` settings) of what the ports over a library port only link, never compile against (libsoup's TLS backend, glib-networking): no part of its interface |
+| `PORT_PINNED` | `0` | `1` for a program too long to build for it to follow the libc's bytes (`llvm`, `rustc`): it takes the library ports it links by their interface versions, and keeps the libc of its last build until one is bumped ("Cache keys" below) |
 | `PORT_FILES` | | what the image (or the package) gets, below |
 | `PORT_TEST_FILES` | | what the tests module gets instead (`docs/testing.md`), same syntax |
 | `PORT_BIN`, `PORT_WATCH`, `PORT_PREPARE` | | `user` only: the binary name, extra watched sources, a script run before the build (netd's patched smoltcp) |
@@ -186,34 +189,76 @@ must be reproducible for this: x11-libs's was not until xcb-proto's
 byte-compiled Python module (`__pycache__`, timestamps inside) was taken
 out of its stage.
 
-Every port has a **compile flavour** too, its interface: what a port over
-it compiles against, as opposed to what a program links. It takes a
-static library or an object (`.a`, `.o`) by the names and kinds of the
-symbols it defines (`nm`), not its bytes; leaves out the programs among
-the outputs (an ELF executable, but a build host's tools under a
-`<name>-host/` tree, which the dependents' builds run) and what
-`PORT_LINK_OUTPUTS` names (libsoup's TLS backend, glib-networking over
-LibreSSL, which WebKit links and never compiles against: issue #664);
-and takes the rest, the headers, the pkg-config files and the data, by
-content. Its record carries `compile=<hash>`.
+What is built against a library port and must not follow its bytes takes
+the port's **interface version** instead: `PORT_INTERFACE` in its
+descriptor (1 for a port with no such line), a number bumped by hand, and
+with it the port's pins (the settings of its `versions.env`: another
+upstream version is another interface by itself). `myos_dep_interface
+<dep>` puts the two in a key as one line, `interface:<dep>:<n>:<hash of
+the pins>`, and nothing of what the dependency's build left: the line is
+read from the tree alone, and is the same before and after the
+dependency is built again. Two descriptor keys say what else an
+interface is and is not. `PORT_EXPORTS` names the ports whose files the
+library's stage holds for what compiles against it (GLib's and the image
+libraries' hold zlib's header and archive, GLib's PCRE2's): their lines
+follow its own. `PORT_LINK_PINS` names the pins of what the ports over
+it only link (GIO's TLS backend, glib-networking, in libsoup's stage:
+WebKit links it and never compiles against it, issue #664), which are
+left out of the hash.
 
 A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
 GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
-keys itself on the compile flavour of every port it compiles against
-(`myos_dep_hash <dep> compile`; the `mlibc` flavour of a port built for
-both libraries, whose archives are bytes of its own), a **program**
-(python, the smokes, surf) on the whole hash of every port it links, the
-libc first. A static library contains none of the libc: WebKit's archive
-refers to `malloc` and `write` by name, and the libc's code is copied in
-only when a program is linked. So a change to the libc's C that leaves
-its headers and its symbols the same (a fix in `toolchain/libmyos`, a
-sysdep) rebuilds mlibc and libgloss and relinks the programs, minutes,
-and no library over them: before, it rebuilt every port over the libc,
-WebKitGTK's three jobs of hours among them, for an archive that came out
-the same (#773). A header change still rebuilds everything over it, as a
-header can carry a struct's layout or inline code; a function the libc
-gains changes its symbols, so a dependent whose configure probes for it
-by linking is rebuilt too.
+keys itself so on every library port it is built against, and on the
+bytes of the rest, as before: the mlibc flavour of a port built for both
+libraries (zlib, the X libraries, LibreSSL), whose archives are bytes of
+its own and which a stage may hold a copy of. A **program** (python, the
+smokes, surf) keys itself on the whole hash of every port it links, the
+libc first and every library under the ones it names. A static library
+contains none of the libc: WebKit's archive refers to `malloc` and
+`write` by name, and the libc's code is copied in only when a program is
+linked. So a change to the libc that leaves its interface version alone
+(a fix in `toolchain/libmyos`, a sysdep, a function or a header it
+gains) rebuilds mlibc and libgloss and relinks the programs, minutes,
+and no library over them: WebKitGTK's three jobs of hours stay in the
+registry (#773, #893). The ports built for both libraries are rebuilt
+with the libc, as before, and a library over one follows only if its
+archives came out other bytes (its configure found the function the
+libc gained).
+
+A **pinned port** (`PORT_PINNED=1`: `llvm`, `rustc`) is a program that
+takes the library ports it links, mlibc and libc++, by their interface
+versions too. Its build is hours and compiles and links in one run, so
+it does not follow the libc's bytes: the compilers keep the libc and
+libc++ of their last build, and the llvm package the development tree
+it ships (`/lib/mlibc`, the headers and `libc.a` of that build), until
+one of those versions is bumped or their own sources change (#893,
+#895). What else it links it follows by its bytes: the Rust compiler
+LibreSSL and the llvm port's libraries.
+
+**When to bump** a port's `PORT_INTERFACE` (in its `port.env`, in the
+commit that makes the change, which says why):
+
+- the change breaks what was compiled against the version before: a
+  struct's layout, a constant or a macro that changed, inline code, a
+  function's signature, a declaration or a symbol that went. For a libc
+  also a system call whose arguments or structures changed under it:
+  an archive compiled before the change must not be linked with the
+  libc of after it;
+- the pinned programs must carry the change: a fix the compilers
+  themselves need in the libc they embed, a kernel change the libc of
+  their last build does not work with;
+- what is built against the port must take something else of it that
+  changed: a tool of its build host's tree the others' builds run, a
+  pkg-config file.
+
+A bump rebuilds every library port and pinned port built against the
+port: for mlibc the library stack, WebKitGTK and both compilers, hours.
+What only adds or fixes needs none: a new function, a new header, a fix
+in the C. Nothing checks a bump that was forgotten: the keys no longer
+tell a change to a header that breaks from one that does not (they
+took a hash of the headers and of the symbols' names before, and built
+WebKitGTK again for every function the libc gained); a person says it,
+on the line that changes.
 
 For that a library port ships no program: one it built would carry the
 libc of its own build under a key that leaves the libc's bytes out. Its
@@ -229,8 +274,7 @@ there, used by nothing.
 The output hash is recorded beside the stamp, in
 `target/.myos-<name>-outputs` (one per arch, `.myos-<name>-<arch>-outputs`,
 for a port built an arch at a time), as `<input hash> <output hash>`, with
-`newlib=<hash> mlibc=<hash>` after them for a dual port and
-`compile=<hash>` for every port: the
+`newlib=<hash> mlibc=<hash>` after them for a dual port: the
 registry push writes it (`myos_outputs_record`) and packs it with the
 port, and puts the record on the artifact's manifest as the annotation
 `org.myos.ci.outputs`, which a pull and the CI plan read, without a
@@ -283,13 +327,13 @@ in parallel, each port's hash finding its dependencies' records through
 the registry when their pulls have not landed yet. tcc installs `libtcc1.a` into newlib's
 tree (its own output, in the kernels hash): newlib's output hash leaves it
 out. Every key names the scheme (`keys=outputs-2` in `myos_hash`): a
-change to how keys are computed rebuilds everything once (`outputs-2`:
-the compile flavours of the library ports). A change to
+change to how keys are computed rebuilds everything once. A change to
 how some ports' keys are computed, their builds the same, need not:
 `scripts/registry-keys-before` lists `<port> <key> <key before>`, and
 `ci-registry.sh` asks the registry for a port's pieces under both keys
 (a pull from the key before writes the new one in the port's stamps).
-A line is dead once its port's key moves on.
+The interface versions came so, with no port built again; a line is dead
+once its port's key moves on.
 
 **A pull request's run reads the registry and writes nothing to it**: its
 jobs run the pull request's own scripts, and a token that pushes could
