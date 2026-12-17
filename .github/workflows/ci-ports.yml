@@ -70,7 +70,8 @@ jobs:
     container:
       image: ghcr.io/davide-matasci/myos-ci:latest
       options: -e HOME=/root
-    timeout-minutes: 5
+    # The keys' test, a minute and a half, then the plan, as long.
+    timeout-minutes: 10
     outputs:
       ports: ${{ steps.plan.outputs.ports }}
       replan: ${{ steps.plan.outputs.replan }}
