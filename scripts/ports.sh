@@ -17,6 +17,8 @@
 #   scripts/ports.sh --tests [image|all]          the boot test scripts of the ports (PORT_TEST), repo-relative
 #   scripts/ports.sh --build-list [image|all]     `<name> <script>` of the ports to build, in order
 #   scripts/ports.sh --deps NAME                  the ports NAME builds against, transitively, in build order
+#   scripts/ports.sh --interfaces                 `<library port> <PORT_INTERFACE> <sources>`, as scripts/port-interfaces records them
+#   scripts/ports.sh --record-interfaces          write them there (after a look at what changed: docs/ports.md "Cache keys")
 #   scripts/ports.sh --matrix                     ci-ports.yml ports matrix (JSON)
 
 # A sourced file cannot tell where it is: the script that sources this one
@@ -70,7 +72,7 @@ EOF
 myos_port_load() {
   PORT_KIND=port PORT_CORE=0 PORT_DEPS="" PORT_RDEPS="" PORT_BUILD="" PORT_STAMP="" PORT_OUTPUTS="" PORT_FILES="" PORT_TEST_FILES=""
   PORT_READY="" PORT_BIN="" PORT_WATCH="" PORT_PREPARE="" PORT_TEST="" PORT_HOST=""
-  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LIBRARY=0 PORT_PINNED=0 PORT_INTERFACE=1 PORT_EXPORTS="" PORT_LINK_PINS=""
+  PORT_ARCH_JOBS=0 PORT_TIMEOUT=45 PORT_LIBRARY=0 PORT_PINNED=0 PORT_INTERFACE=1 PORT_INTERFACE_FILES="" PORT_EXPORTS="" PORT_LINK_PINS=""
   while read -r _pl_role _pl_name _pl_dir; do
     if [ "$_pl_name" = "$1" ]; then
       PORT_NAME="$_pl_name" PORT_DIR="$_pl_dir" PORT_ROLE="$_pl_role"
@@ -348,6 +350,80 @@ myos_ports_matrix() {
   printf '{"port":"linux-compat","script":"./linux-compat/build.sh","needs_sysroot":"0","deps":"","timeout":45}]\n'
 }
 
+# ---- Interface versions (docs/ports.md "Cache keys") ------------------------
+
+# The settings of a versions.env FILE as one hash: a comment or a blank
+# line is no pin, nor is a setting whose name starts with a word of SKIP
+# (PORT_LINK_PINS). `none` without the file.
+myos_pins() (
+  [ -f "$1" ] || { echo none; return 0; }
+  awk -v skip="${2:-}" '
+    BEGIN { n = split(skip, s, " ") }
+    /^[[:space:]]*(#|$)/ { next }
+    { for (i = 1; i <= n; i++) if (index($0, s[i]) == 1) next; print }' "$1" \
+    | sha256sum | awk '{print $1}'
+)
+
+# What the interface of library port NAME comes from, as one hash: its
+# pins (myos_pins), every file of its directory but its notes, its tests
+# and its descriptor (the version is stated there), the headers it
+# installs from elsewhere in the tree (PORT_INTERFACE_FILES), then the
+# same of the ports whose files its interface carries (PORT_EXPORTS).
+# Wider than its headers on purpose: a patch, a build option or a file
+# its build generates a header from changes them too.
+# (The second argument is the function's own: the ports it is in.)
+myos_interface_sources() (
+  case " ${2:-} " in *" $1 "*) return 0 ;; esac
+  myos_port_load "$1" || return 1
+  {
+    myos_pins "$PORT_DIR/versions.env" "$PORT_LINK_PINS"
+    (cd "$PORT_DIR" && find . -type f ! -name README.md ! -name test.sh ! -name host.sh \
+      ! -name port.env ! -name versions.env -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+    for file in $PORT_INTERFACE_FILES; do
+      (cd "$MYOS_PORTS_ROOT" && sha256sum "$file")
+    done
+    for export in $PORT_EXPORTS; do
+      myos_interface_sources "$export" "${2:-} $1"
+    done
+  } | sha256sum | awk '{print $1}'
+)
+
+# The record of the interface versions: `<library port> <PORT_INTERFACE>
+# <sources>` (myos_interface_sources), what each version was stated for.
+MYOS_INTERFACES="$MYOS_PORTS_ROOT/scripts/port-interfaces"
+
+# Its lines as the tree has them now.
+myos_interface_lines() (
+  for name in $(myos_port_names all); do
+    myos_port_load "$name"
+    [ "$PORT_LIBRARY" = 1 ] || continue
+    echo "$name $PORT_INTERFACE $(myos_interface_sources "$name")"
+  done
+)
+
+# Library port NAME is as the record has it: its version, and the sources
+# the version was stated for. Otherwise the sources changed and nobody
+# said whether what was built against the version still fits: says what
+# to do, and fails. Nothing built against NAME's interface is reused then
+# (myos_dep_interface leaves its key undefined) and CI stops at its plan
+# (scripts/test-port-keys.sh), before anything is pulled or built.
+myos_interface_check() (
+  myos_port_load "$1" || return 1
+  now="$PORT_INTERFACE $(myos_interface_sources "$1")"
+  recorded="$(awk -v name="$1" '$1 == name { print $2, $3 }' "$MYOS_INTERFACES" 2>/dev/null || true)"
+  [ "$now" != "$recorded" ] || return 0
+  dir="${PORT_DIR#"$MYOS_PORTS_ROOT"/}"
+  if [ -z "$recorded" ]; then
+    echo "error: port $1: a library port with no line in scripts/port-interfaces: write it, scripts/ports.sh --record-interfaces" >&2
+  elif [ "${recorded%% *}" != "$PORT_INTERFACE" ]; then
+    echo "error: port $1: PORT_INTERFACE=$PORT_INTERFACE, and scripts/port-interfaces has ${recorded%% *}: record the new version, scripts/ports.sh --record-interfaces" >&2
+  else
+    echo "error: port $1: its sources changed ($dir, or the pins or the directory of a port it exports) and its PORT_INTERFACE is still $PORT_INTERFACE. Does everything built against interface $PORT_INTERFACE still fit the new $1? Not if a struct's layout, a constant, a macro or inline code in a header, a function's signature or a symbol it had changed: bump PORT_INTERFACE in $dir/port.env then (what is built against $1 is built again). Either way record the answer: scripts/ports.sh --record-interfaces" >&2
+  fi
+  return 1
+)
+
+
 if [ "${0##*/}" = ports.sh ]; then
   case "${1:-}" in
     --list) myos_port_names "${2:-all}" ;;
@@ -401,6 +477,11 @@ if [ "${0##*/}" = ports.sh ]; then
     --tests) myos_port_tests "${2:-image}" ;;
     --dir) myos_port_load "$2" && echo "$PORT_DIR" ;;
     --deps) myos_port_deps_closure "$2" ;;
+    --interfaces) myos_interface_lines ;;
+    --record-interfaces)
+      { grep '^#' "$MYOS_INTERFACES" 2>/dev/null || true; myos_interface_lines; } >"$MYOS_INTERFACES.tmp.$$"
+      mv -f "$MYOS_INTERFACES.tmp.$$" "$MYOS_INTERFACES"
+      ;;
     --script) myos_port_load "$2" && myos_port_build_script ;;
     --build-list)
       # Every port of the role with a build script, in build order:
@@ -411,6 +492,6 @@ if [ "${0##*/}" = ports.sh ]; then
         echo "$n $(myos_port_build_script)"
       done
       ;;
-    *) sed -n '2,15p' "$0"; exit 2 ;;
+    *) sed -n '2,22p' "$0"; exit 2 ;;
   esac
 fi

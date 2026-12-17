@@ -1,9 +1,11 @@
 #!/bin/sh
 # The ports' cache keys and the interface versions (docs/ports.md "Cache
 # keys"): what is built against a library port (another library port, a
-# pinned program) follows its PORT_INTERFACE and its pins and nothing else
-# of it; a program follows the bytes of what it links. Run on the host, in
-# seconds, with no network and nothing built.
+# pinned program) follows its PORT_INTERFACE and nothing else of it; a
+# program follows the bytes of what it links; and a library port's
+# sources do not change under a version without the record saying so
+# (scripts/port-interfaces). Run on the host, in seconds, with no network
+# and nothing built; CI's plan runs it before it asks for anything by key.
 #
 # Usage: ./scripts/test-port-keys.sh
 set -euo pipefail
@@ -33,18 +35,23 @@ key() (
   . "$copy/scripts/myos-c-userspace-lib.sh"
   # shellcheck source=toolchain/std/lib.sh
   . "$copy/toolchain/std/lib.sh"
+  # The descriptors read once, not by every function that asks.
+  myos_ports_lib
   myos_dep_hash() { printf 'outputs:%s:%s:%s\n' "$1" "${2:-}" "$BYTES"; }
-  "myos_$(printf '%s' "$1" | tr - _)_version_hash" 2>/dev/null
+  for port in "$@"; do
+    [ $# = 1 ] || printf '%s=' "$port"
+    "myos_$(printf '%s' "$port" | tr - _)_version_hash" 2>/dev/null
+    [ $# = 1 ] || echo
+  done
 )
 
 # `<port>=<key>` of the ports the cases below follow: libraries low and
 # high in the stack, the two pinned programs, and a program.
-WATCHED="libcxx sqlite glib webkitgtk llvm rustc surf"
-keys() (
-  for port in $WATCHED; do
-    printf '%s=%s\n' "$port" "$(key "$port")"
-  done
-)
+WATCHED="libcxx sqlite libedit glib webkitgtk llvm rustc surf"
+keys() {
+  # shellcheck disable=SC2086
+  key $WATCHED
+}
 
 # The ports of $WATCHED whose key differs between the lists $1 and $2.
 moved() (
@@ -66,6 +73,38 @@ expect() {
 restore() {
   cp "$ROOT/$1" "$copy/$1"
 }
+
+# In the copy: what myos_interface_check says of library port PORT
+# (nothing when the record holds), the record written again, and the
+# interface version of the port in DIR raised by one, whatever it is.
+check() (
+  ROOT="$copy"
+  # shellcheck source=scripts/ports.sh
+  . "$copy/scripts/ports.sh"
+  myos_interface_check "$1" 2>&1 || true
+)
+record() {
+  "$copy/scripts/ports.sh" --record-interfaces
+}
+bump() (
+  ROOT="$copy"
+  # shellcheck source=scripts/ports.sh
+  . "$copy/scripts/ports.sh"
+  # shellcheck source=/dev/null
+  PORT_INTERFACE=1 && . "$copy/$1/port.env"
+  echo "PORT_INTERFACE=$((PORT_INTERFACE + 1))" >>"$copy/$1/port.env"
+)
+
+# The ports of $WATCHED with no key (`unknown-...`) in the list $1.
+undefined() (
+  out=""
+  for port in $WATCHED; do
+    case "$(printf '%s\n' "$1" | sed -n "s/^$port=//p")" in
+      unknown-*) out="$out $port" ;;
+    esac
+  done
+  printf '%s' "${out# }"
+)
 
 # ---- A port's key function and the descriptors agree ------------------------
 #
@@ -94,6 +133,9 @@ restore() {
     fi
     for export in $PORT_EXPORTS; do
       (myos_port_load "$export" 2>/dev/null) || echo "$port: PORT_EXPORTS names $export, which is no port"
+    done
+    for file in $PORT_INTERFACE_FILES; do
+      [ -f "$copy/$file" ] || echo "$port: PORT_INTERFACE_FILES names $file, which is no file"
     done
     fn="myos_$(printf '%s' "$port" | tr - _)_version_hash"
     body="$(awk -v fn="$fn() " 'index($0, fn) == 1 { on = 1 } on { print } on && /^[})]$/ { exit }' "$LIB")"
@@ -125,6 +167,24 @@ restore() {
 ) >"$copy/.said" 2>&1 || fail "the descriptors could not be read: $(cat "$copy/.said")"
 [ ! -s "$copy/.said" ] || fail "$(cat "$copy/.said")"
 
+# ---- The versions are the ones the record was written for -------------------
+#
+# A library port's sources changed and its line in scripts/port-interfaces
+# did not: nobody said whether what was built against its version still
+# fits. The line of a port that is no library (any more) is stale.
+(
+  ROOT="$copy"
+  # shellcheck source=scripts/ports.sh
+  . "$copy/scripts/ports.sh"
+  for port in $(myos_port_names all); do
+    myos_port_load "$port"
+    [ "$PORT_LIBRARY" != 1 ] || myos_interface_check "$port" || true
+  done
+  [ "$(grep -v '^#' "$MYOS_INTERFACES")" = "$(myos_interface_lines)" ] \
+    || echo "scripts/port-interfaces is not what scripts/ports.sh --interfaces prints"
+) >"$copy/.said" 2>&1
+[ ! -s "$copy/.said" ] || fail "$(cat "$copy/.said")"
+
 # ---- What moves a key, and what does not ------------------------------------
 
 base="$(keys)"
@@ -134,71 +194,181 @@ case "$base" in
 esac
 mlibc="$(key mlibc)"
 
-# A fix in the libc's C, a declaration its headers gain: mlibc is another
-# build, and nothing built against its interface is.
+# A fix in the libc's C (the code both libcs share): mlibc is another
+# build, nothing built against its interface is, and there is nothing to
+# record.
 echo '/* a fix */' >>"$copy/toolchain/libmyos/fdio.c"
-echo 'int a_function_it_gains(void);' >>"$copy/toolchain/mlibc/sysdeps/myos/include/abi-bits/termios.h"
 [ "$(key mlibc)" != "$mlibc" ] || fail "a change to mlibc's sources left mlibc's key the same"
-expect "a change to mlibc's sources with its interface version unchanged" "" "$(moved "$base" "$(keys)")"
+expect "a fix in the libc's C" "" "$(moved "$base" "$(keys)")"
+expect "a fix in the libc's C, the record" "" "$(check mlibc)"
 restore toolchain/libmyos/fdio.c
-restore toolchain/mlibc/sysdeps/myos/include/abi-bits/termios.h
+
+# A header of that directory which mlibc installs (include/myos/) is a
+# source of its interface as its own are (PORT_INTERFACE_FILES).
+echo '/* a change */' >>"$copy/toolchain/libmyos/myos_stat.h"
+[ -n "$(check mlibc)" ] || fail "a header mlibc installs from toolchain/libmyos changed and mlibc's record holds"
+restore toolchain/libmyos/myos_stat.h
+
+# A layout its headers give changes and the version stays (termios grows:
+# an archive built against the old one, linked with the new libc, is
+# written past its buffer). The record no longer holds: nothing built
+# against mlibc has a key, so nothing is reused, and the check says why.
+termios=toolchain/mlibc/sysdeps/myos/include/abi-bits/termios.h
+grep "^#define NCCS  *32\$" "$copy/$termios" >/dev/null || fail "$termios defines no NCCS 32"
+sed "s/^#define NCCS  *32\$/#define NCCS 64/" "$ROOT/$termios" >"$copy/$termios"
+expect "a layout changed, the version not: the keys over mlibc" "libcxx sqlite libedit glib webkitgtk llvm rustc" "$(undefined "$(keys)")"
+case "$(check mlibc)" in
+  *"port mlibc: its sources changed"*"bump PORT_INTERFACE in toolchain/mlibc/port.env"*) ;;
+  *) fail "a layout changed, the version not: the check said '$(check mlibc)'" ;;
+esac
+# The way out for a break: the version bumped, the record written. Every
+# library over mlibc and both compilers are other builds.
+bump toolchain/mlibc
+case "$(check mlibc)" in
+  *"record the new version"*) ;;
+  *) fail "a version bumped and not recorded: the check said '$(check mlibc)'" ;;
+esac
+expect "a version bumped and not recorded: the keys over mlibc" "libcxx sqlite libedit glib webkitgtk llvm rustc" "$(undefined "$(keys)")"
+record
+expect "mlibc's interface version bumped, the record" "" "$(check mlibc)"
+bumped="$(keys)"
+expect "mlibc's interface version bumped" "libcxx sqlite libedit glib webkitgtk llvm rustc" "$(moved "$base" "$bumped")"
+expect "mlibc's interface version bumped: the keys" "" "$(undefined "$bumped")"
+
+# What is built says which requirement it no longer meets: LLVM's stamp
+# holds the key for the version before.
+mkdir -p "$copy/target"
+printf '%s' "$(printf '%s\n' "$base" | sed -n 's/^llvm=//p')" >"$copy/target/.myos-llvm-x86_64-version"
+printf '%s' "$(printf '%s\n' "$base" | sed -n 's/^surf=//p')" >"$copy/target/.myos-surf-version"
+was="$(ROOT="$ROOT" && . "$ROOT/scripts/ports.sh" && myos_port_load mlibc && echo "$PORT_INTERFACE")"
+said="$(
+  ROOT="$copy"
+  # shellcheck source=scripts/myos-c-userspace-lib.sh
+  . "$copy/scripts/myos-c-userspace-lib.sh"
+  myos_dep_hash() { printf 'outputs:%s:%s:%s\n' "$1" "${2:-}" "$BYTES"; }
+  MYOS_LLVM_ARCHES=x86_64
+  myos_llvm_is_current 2>&1 && echo current
+  # As the registry script asks (requirement_note), with its own answer.
+  have() { [ "$1" = "$(cat "$copy/target/.myos-llvm-x86_64-version")" ]; }
+  myos_requirement_search llvm have
+)" || true
+expect "what LLVM's stale build says, and the search" \
+  "llvm: what is built here was built for mlibc interface $was, and mlibc is at interface $((was + 1)): llvm is built again
+mlibc $was $((was + 1))" "$said"
+restore scripts/port-interfaces
+restore toolchain/mlibc/port.env
+# The other way out, for a change that breaks nothing (here it would be a
+# false claim): the record written, the version as it was. The keys are
+# the ones before.
+record
+expect "a change recorded as compatible" "" "$(moved "$base" "$(keys)")"
+# A stamp that differs for another reason (LLVM's sources) blames no
+# requirement.
+echo '# a change' >>"$copy/packages/llvm/build.sh"
+said="$(
+  ROOT="$copy"
+  # shellcheck source=scripts/myos-c-userspace-lib.sh
+  . "$copy/scripts/myos-c-userspace-lib.sh"
+  myos_dep_hash() { printf 'outputs:%s:%s:%s\n' "$1" "${2:-}" "$BYTES"; }
+  MYOS_LLVM_ARCHES=x86_64
+  myos_llvm_is_current 2>&1 && echo current
+)" || true
+expect "LLVM's sources changed: what its stale build says" "" "$said"
+restore packages/llvm/build.sh
+restore scripts/port-interfaces
+restore "$termios"
+rm -f "$copy/target/.myos-llvm-x86_64-version" "$copy/target/.myos-surf-version"
 
 # The bytes of everything change (the libc's among them): the programs
-# follow, and the libraries that hold a copy of another port's files; the
-# libraries built against interfaces alone and LLVM's compiler stay. The
-# Rust compiler follows LibreSSL's and the llvm port's.
+# follow, and the libraries that hold a copy of another port's files or
+# take a port that is no library; the libraries built against interfaces
+# alone and LLVM's compiler stay. The Rust compiler follows LibreSSL's and
+# the llvm port's.
 BYTES=1
-expect "the bytes of every dependency changed" "glib webkitgtk rustc surf" "$(moved "$base" "$(keys)")"
+expect "the bytes of every dependency changed" "libedit glib webkitgtk rustc surf" "$(moved "$base" "$(keys)")"
 BYTES=0
 
-# mlibc's interface version bumped: every library and both compilers. (The
-# program follows mlibc's bytes, which a real bump changes.)
-sed 's/^PORT_INTERFACE=.*/PORT_INTERFACE=2/' "$ROOT/toolchain/mlibc/port.env" >"$copy/toolchain/mlibc/port.env"
-grep '^PORT_INTERFACE=2$' "$copy/toolchain/mlibc/port.env" >/dev/null || fail "toolchain/mlibc/port.env states no PORT_INTERFACE"
-expect "mlibc's interface version bumped" "libcxx sqlite glib webkitgtk llvm rustc" "$(moved "$base" "$(keys)")"
-restore toolchain/mlibc/port.env
-
-# A port with no line of its own is at version 1; stating another moves
+# A port with no line of its own is at version 1; stating the next moves
 # what is built against it, and only that (LLVM is not built against GLib).
-echo 'PORT_INTERFACE=2' >>"$copy/packages/glib/port.env"
-expect "glib's interface version stated" "glib webkitgtk" "$(moved "$base" "$(keys)")"
+bump packages/glib
+record
+expect "glib's interface version bumped" "glib webkitgtk" "$(moved "$base" "$(keys)")"
 restore packages/glib/port.env
+restore scripts/port-interfaces
 
-# Another upstream version is another interface by itself: a setting of
-# libc++'s pins (LLVM's) moves what is built against libc++.
-echo 'LLVM_VERSION=another' >>"$copy/toolchain/libcxx/versions.env"
-expect "libc++'s pin changed" "libcxx webkitgtk llvm rustc" "$(moved "$base" "$(keys)")"
+# Another release of a library's upstream, with the version unchanged:
+# the record asks. Recorded as compatible, GLib is another build and
+# WebKitGTK is not.
+sed 's/^GLIB_VERSION=.*/GLIB_VERSION=another/' "$ROOT/packages/glib/versions.env" >"$copy/packages/glib/versions.env"
+grep '^GLIB_VERSION=another$' "$copy/packages/glib/versions.env" >/dev/null || fail "packages/glib/versions.env pins no GLIB_VERSION"
+case "$(check glib)" in
+  *"port glib: its sources changed"*) ;;
+  *) fail "glib's pin changed: the check said '$(check glib)'" ;;
+esac
+expect "glib's pin changed, nothing recorded: the keys over glib" "webkitgtk" "$(undefined "$(keys)")"
+record
+expect "a compatible release of glib" "glib" "$(moved "$base" "$(keys)")"
+restore packages/glib/versions.env
+restore scripts/port-interfaces
+
+# libc++'s pin is LLVM's (one version in the tree): another, recorded as
+# compatible, is another libc++ and another compiler, and nothing else
+# built against libc++.
+echo 'LLVM_TAG=another' >>"$copy/toolchain/libcxx/versions.env"
+[ -n "$(check libcxx)" ] || fail "libc++'s pin changed and the record holds"
+record
+expect "libc++'s pin changed" "libcxx llvm" "$(moved "$base" "$(keys)")"
+restore toolchain/libcxx/versions.env
+restore scripts/port-interfaces
+
+# WebKitGTK's build compiles HarfBuzz again, at cairo-pango's pin: a
+# source of its own, whatever is said of cairo-pango's interface. Another
+# pin there (FriBidi's) is cairo-pango's alone.
+sed 's/^HARFBUZZ_VERSION=.*/HARFBUZZ_VERSION=another/' "$ROOT/packages/cairo-pango/versions.env" >"$copy/packages/cairo-pango/versions.env"
+record
+expect "HarfBuzz's pin, recorded as compatible for cairo-pango" "webkitgtk" "$(moved "$base" "$(keys)")"
+sed 's/^FRIBIDI_VERSION=.*/FRIBIDI_VERSION=another/' "$ROOT/packages/cairo-pango/versions.env" >"$copy/packages/cairo-pango/versions.env"
+record
+expect "FriBidi's pin, recorded as compatible for cairo-pango" "" "$(moved "$base" "$(keys)")"
+restore packages/cairo-pango/versions.env
+restore scripts/port-interfaces
+
+# A comment in the pins is no version: the port whose file it is is
+# another build (its directory is its own sources), nothing else is, LLVM
+# under libc++'s pins included, and there is nothing to record.
+echo '# a note' >>"$copy/packages/glib/versions.env"
+echo '# a note' >>"$copy/toolchain/libcxx/versions.env"
+expect "a comment in glib's and libc++'s pins" "libcxx glib" "$(moved "$base" "$(keys)")"
+expect "a comment in the pins, the record" "" "$(check glib)$(check libcxx)"
+restore packages/glib/versions.env
 restore toolchain/libcxx/versions.env
 
-# A comment in the pins is no version: GLib is another build (the file is
-# its own), nothing built against it is.
-echo '# a note' >>"$copy/packages/glib/versions.env"
-expect "a comment in glib's pins" "glib" "$(moved "$base" "$(keys)")"
-restore packages/glib/versions.env
-
 # The interface of a port carries what it exports (PORT_EXPORTS): GLib's
-# stage holds zlib's header, so another zlib moves what compiles against
-# GLib. (GLib itself follows zlib's bytes.)
+# stage holds zlib's header, so another zlib is GLib's to answer for.
+# (GLib itself follows zlib's bytes.)
 echo 'ZLIB_VERSION=another' >>"$copy/ports/zlib/versions.env"
-expect "the pin of zlib, which glib exports" "webkitgtk" "$(moved "$base" "$(keys)")"
+[ -n "$(check glib)" ] || fail "the pin of zlib, which glib exports, changed and glib's record holds"
+expect "the pin of zlib, which glib exports: the keys over glib" "webkitgtk" "$(undefined "$(keys)")"
 restore ports/zlib/versions.env
 
 # The pins of what is only linked are no part of an interface
 # (PORT_LINK_PINS): another glib-networking, GIO's TLS backend in
-# libsoup's stage, leaves WebKit's build alone (#664); another libsoup
-# does not.
+# libsoup's stage, is another libsoup and asks nothing (#664); another
+# libsoup does.
 soup="$(key libsoup)"
 echo 'GLIB_NETWORKING_VERSION=another' >>"$copy/packages/libsoup/versions.env"
 [ "$(key libsoup)" != "$soup" ] || fail "another glib-networking left libsoup's key the same"
 expect "the pin of glib-networking, which WebKit only links" "" "$(moved "$base" "$(keys)")"
+expect "the pin of glib-networking, the record" "" "$(check libsoup)"
 echo 'LIBSOUP_VERSION=another' >>"$copy/packages/libsoup/versions.env"
-expect "libsoup's pin changed" "webkitgtk" "$(moved "$base" "$(keys)")"
+[ -n "$(check libsoup)" ] || fail "libsoup's pin changed and the record holds"
 restore packages/libsoup/versions.env
 
 # Where a port's directory is says nothing of its interface: a package
 # that becomes an image port is another build, and nothing over it is.
 mv "$copy/packages/sqlite" "$copy/ports/sqlite"
 expect "sqlite moved from packages/ to ports/" "sqlite" "$(moved "$base" "$(keys)")"
+expect "sqlite moved from packages/ to ports/, the record" "" "$(check sqlite)"
 mv "$copy/ports/sqlite" "$copy/packages/sqlite"
 
 # A version that is none leaves the keys over it undefined, never a guess.

@@ -1,0 +1,26 @@
+# The interface versions of the library ports and what each was stated
+# for: `<library port> <PORT_INTERFACE> <sources>`, the last a hash of what
+# the port's interface comes from (its pins, its directory, and the same
+# of the ports it exports: myos_interface_sources, scripts/ports.sh).
+# What is built against a library port is keyed on the version alone
+# (docs/ports.md "Cache keys"), so the version must be looked at whenever
+# those sources change: a line that no longer matches the tree fails CI's
+# plan (scripts/test-port-keys.sh) and leaves the keys over the port
+# undefined, until the change has either bumped PORT_INTERFACE (it breaks
+# what was built against the port) or not (it does not), and this file
+# says so again:
+#
+#   scripts/ports.sh --record-interfaces
+#
+# A line that changes its hash and keeps its version is a claim that the
+# change is compatible: review it as one.
+cairo-pango 1 b894cf086c9c9ce38f3942afbc4290f3b1ba7a3f782be17541222744055c141c
+glib 1 1179e2de8d4b4042d39ce4f564d848d0f1d80ad9ecd5c600d74689abd5ff551e
+gtk3 1 33fd52e14dfb0507994ea2bb555aac4d35e6fae3cc60238523fe29ddddd68e77
+image-libs 1 c2f25e40be630925e9fcd988a9a273f093004ccf2afcced84abf3cd8c4c3cc45
+libcxx 1 c7dd0bce6fc0c8bc513d00e4446593a5199ac3e892d5373fa73c4367189d2c38
+libedit 1 564bba02b0393ac8922c6ace8363ef87a5676a4be3a35183a52717e5ec49a22b
+libsoup 1 4c20cdce0050c7857b41bff9f69de191996335e6f0716264b6a538a84d56cb33
+mlibc 1 a5df23b2c8519afb428fec729d4116ddf1ace1ea861eed997590b72d46302346
+sqlite 1 972696cff14d3df62af7ecffab831106d2dc352fb74cac1963c6185bf497f50c
+webkitgtk 1 b0c47592bf144043762754b7e76a86aa1e628119953de424d7b331160da5f6f0

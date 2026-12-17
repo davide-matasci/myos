@@ -91,7 +91,7 @@ scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OO
 cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa   # host unit tests (ext2fs needs e2fsprogs, fatvol dosfstools and mtools)
 cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib   # netd's patched smoltcp (user/net/smoltcp/prepare.sh lays it out)
 cargo test --manifest-path user/mkinitramfs/Cargo.toml          # the packer myos runs on itself (scripts/self-host.sh)
-scripts/test-port-keys.sh                  # the ports' cache keys: what an interface version moves and what it does not (docs/ports.md)
+scripts/test-port-keys.sh                  # the ports' cache keys: what an interface version moves and what it does not, and that each is recorded for the sources it has (docs/ports.md)
 ```
 
 - Test on every arch you could have affected; arch-specific code needs all
@@ -279,13 +279,19 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   against it: a struct's layout, a constant, a macro or inline code in a
   header, a function's signature, a symbol that went, and for a libc a
   system call whose ABI changed under it. The library ports over it,
-  LLVM and the Rust compiler are keyed on that number (and the port's
-  pins), not on its bytes: without the bump they stay as they were
-  built, against the headers of before, and nothing says so. What only
-  adds or fixes (a new function, a fix in the C) needs no bump, unless
-  the two compilers, which keep the libc of their last build, must carry
-  it. A bump of mlibc's rebuilds all of them, hours: say why in the
-  commit (`docs/ports.md`, "Cache keys").
+  LLVM and the Rust compiler are keyed on that number, not on its bytes
+  nor on its upstream version: without the bump they stay as they were
+  built, against the headers of before. What only adds or fixes (a new
+  function, a fix in the C, a compatible upstream release) needs no
+  bump, unless the two compilers, which keep the libc of their last
+  build, must carry it. A bump of mlibc's rebuilds all of them, hours:
+  say why in the commit. **Every change to a library port's directory or
+  pins answers the question**, bump or no bump, by writing
+  `scripts/port-interfaces` again (`scripts/ports.sh
+  --record-interfaces`): CI's plan fails, and the ports over the library
+  have no key, until that record matches the tree. A line that keeps its
+  version is your claim that the change is compatible (`docs/ports.md`,
+  "Cache keys").
 - **Optional stays optional**: features off by default (like `linux_compat`)
   must not change a default build; gate their code with `cfg(feature)`.
 - **No vendored upstream sources**: ports pin a version/revision (and

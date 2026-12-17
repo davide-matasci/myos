@@ -563,10 +563,22 @@ cmd_login() {
   oras_login
 }
 
+# Why the registry lacks PIECE at its key, when an interface version is
+# why: it has the piece as built for an earlier version of a library port
+# (myos_requirement_search). The requirement as the registry's build met
+# it and as the tree has it, and what follows.
+requirement_note() (
+  piece="$1"
+  registry_has() { registry_manifest "$piece" "$1" >/dev/null 2>&1; }
+  myos_requirement_search "${piece%%:*}" registry_has 2>/dev/null | while read -r library was is; do
+    echo "registry has ${piece} as built for ${library} interface ${was}, and ${library} is at interface ${is}: ${piece%%:*} is built again"
+  done || true
+)
+
 cmd_pull() (
   port="$1"
   if ! hash="$(port_hash "$port")"; then
-    echo "registry miss ${port}: its key is undefined (a dependency's outputs are not built here nor in the registry)"
+    echo "registry miss ${port}: its key is undefined (a dependency's outputs are not built here nor in the registry, or an interface version is not recorded: see above)"
     return 0
   fi
   ref=""
@@ -601,6 +613,7 @@ cmd_pull() (
     rm -rf "$tmp"
     mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: ${miss} ${hash}"
+    [ "$miss" != "no manifest" ] || requirement_note "$port"
     return 0
   fi
   mkdir -p "$ROOT/target"
@@ -769,7 +782,7 @@ cmd_plan() (
   for port in "$@"; do
     for piece in $(port_pieces "$port"); do
       if ! hash="$(port_hash "$piece")"; then
-        echo "registry lacks ${piece}: its key is undefined (a dependency's outputs are not in the registry)" >&2
+        echo "registry lacks ${piece}: its key is undefined (a dependency's outputs are not in the registry, or an interface version is not recorded: see above)" >&2
         misses="$misses $port"
         undefined="$undefined$port "
         continue
@@ -786,6 +799,7 @@ cmd_plan() (
         fi
       else
         echo "registry lacks ${piece} ${hash}" >&2
+        requirement_note "$piece" >&2
         misses="$misses $port"
       fi
     done

@@ -16,6 +16,8 @@ MYOS_NEWLIB_TAG="${NEWLIB_TAG:-newlib-4.4.0}"
 # outputs of a port this one builds against are not known) leaves the key
 # undefined: a one-off `unknown-...` value, which no stamp or registry tag
 # ever matches, so the port is never current and the registry lacks it.
+# A `key-undefined:` line does the same (myos_dep_interface, which has
+# said why).
 # `keys=` names the scheme: every key changes with it (so every artifact
 # at a new key was pushed by the code that reads it). The CI image's
 # Dockerfile is in every key too: the ports are built by the image's
@@ -31,12 +33,12 @@ $(sha256sum "$MYOS_ROOT/Dockerfile")
 $(cat)"
   # In here-documents: the input can be longer than an argument may be
   # (printf is not a builtin of every shell).
-  if grep '^dep-hash-unknown:' >/dev/null <<EOF
+  if grep -e '^dep-hash-unknown:' -e '^key-undefined:' >/dev/null <<EOF
 $input
 EOF
   then
-    grep '^dep-hash-unknown:' <<EOF | sort -u \
-      | sed 's/^dep-hash-unknown:/myos: cache key undefined: the outputs of /; s/$/ are neither built here nor in the registry/' >&2
+    sed -n 's/^dep-hash-unknown:\(.*\)/myos: cache key undefined: the outputs of \1 are neither built here nor in the registry/p' <<EOF \
+      | sort -u >&2
 $input
 EOF
     printf 'unknown-%s\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
@@ -265,10 +267,15 @@ myos_piece_output_record() (
     fi
     # (Asked twice before a "no" is kept: one failed request is not one.)
     if { h="$(myos_dep_hash_hook "$piece" "$vh")" || { [ -n "$miss" ] && h="$(myos_dep_hash_hook "$piece" "$vh")"; }; } && [ -n "$h" ]; then
-      rec="$(myos_dep_hash_cache "$piece")"
-      mkdir -p "$(dirname "$rec")"
-      printf '%s %s\n' "$vh" "$h" >"$rec.tmp.$$"
-      mv -f "$rec.tmp.$$" "$rec"
+      # Not for a key of another interface version, which is asked about
+      # and never built on (myos_requirement_search): the cache is of
+      # the keys the tree has.
+      if [ -z "${MYOS_INTERFACE_AS:-}" ]; then
+        rec="$(myos_dep_hash_cache "$piece")"
+        mkdir -p "$(dirname "$rec")"
+        printf '%s %s\n' "$vh" "$h" >"$rec.tmp.$$"
+        mv -f "$rec.tmp.$$" "$rec"
+      fi
       printf '%s\n' "$h"
       return 0
     fi
@@ -341,19 +348,24 @@ myos_dep_hash() {
 
 # In a port's input hash: the version of library port NAME as what is built
 # against it sees it, and nothing of its bytes: one line,
-# `interface:<name>:<PORT_INTERFACE>:<pins>`, the number its descriptor
-# states (bumped by hand) and a hash of its pins (the settings of its
-# versions.env: another upstream version is another interface; without the
-# ones PORT_LINK_PINS names, of what is only linked), then the same of every
-# port whose files NAME's interface carries (PORT_EXPORTS: GLib's stage
-# holds zlib's header and archive). For what is built against a library
-# port and must not follow its bytes: another library port, and a pinned
-# program (PORT_PINNED=1: hours to build, it keeps the libc of its last
-# build). A change to NAME that leaves the line alone, a fix in its C or a
-# function it gains, rebuilds NAME and nothing keyed so; the change that
-# breaks what was built against it, or that such a port must carry, bumps
-# NAME's PORT_INTERFACE (docs/ports.md "Cache keys"). A NAME with no
-# descriptor, or a version that is no number, leaves the key undefined.
+# `interface:<name>:<PORT_INTERFACE>`, the number its descriptor states
+# (bumped by hand), then the same of every port whose files NAME's
+# interface carries (PORT_EXPORTS: GLib's stage holds zlib's header and
+# archive). For what is built against a library port and must not follow
+# its bytes: another library port, and a pinned program (PORT_PINNED=1:
+# hours to build, it keeps the libc of its last build). A change to NAME
+# that leaves the number alone, a fix in its C, a function it gains or a
+# compatible release of its upstream, rebuilds NAME and nothing keyed so;
+# the change that breaks what was built against it, or that such a port
+# must carry, bumps NAME's PORT_INTERFACE (docs/ports.md "Cache keys").
+# The number stands for the sources it was stated for
+# (scripts/port-interfaces): when NAME's sources changed and the record
+# was not written again, nobody has said that the number still holds, and
+# the key is undefined (myos_interface_check says what to do), as with a
+# NAME that has no descriptor or a version that is no number.
+# MYOS_INTERFACE_AS (`<name>=<version> ...`) gives the key for another
+# version of a library: how myos_requirement_search finds what was built
+# for an earlier one.
 # (The second argument is the function's own: the ports it is in.)
 myos_dep_interface() (
   myos_ports_lib
@@ -365,22 +377,90 @@ myos_dep_interface() (
   case "$PORT_INTERFACE" in
     ""|0*|*[!0-9]*)
       echo "error: port $1: PORT_INTERFACE=$PORT_INTERFACE is not a version (1, 2, ...)" >&2
-      printf 'dep-hash-unknown:%s\n' "$1"
+      printf 'key-undefined:%s\n' "$1"
       return 0 ;;
   esac
-  pins=none
-  if [ -f "$PORT_DIR/versions.env" ]; then
-    pins="$(awk -v skip="$PORT_LINK_PINS" '
-      BEGIN { n = split(skip, s, " ") }
-      /^[[:space:]]*(#|$)/ { next }
-      { for (i = 1; i <= n; i++) if (index($0, s[i]) == 1) next; print }' "$PORT_DIR/versions.env" \
-      | sha256sum | awk '{print $1}')"
+  if [ -z "${2:-}" ] && ! myos_interface_check "$1"; then
+    printf 'key-undefined:%s\n' "$1"
+    return 0
   fi
-  printf 'interface:%s:%s:%s\n' "$1" "$PORT_INTERFACE" "$pins"
+  version="$PORT_INTERFACE"
+  for as in ${MYOS_INTERFACE_AS:-}; do
+    [ "${as%%=*}" != "$1" ] || version="${as#*=}"
+  done
+  printf 'interface:%s:%s\n' "$1" "$version"
   for export in $PORT_EXPORTS; do
     myos_dep_interface "$export" "${2:-} $1"
   done
 )
+
+# Why PORT, built against library ports, is not what is at hand: its key
+# for an earlier interface version of one of them is a key HAVE (a
+# command, given a key) answers for. Prints `<library> <that version>
+# <its version now>` then, a line per library (several when no single one
+# explains it and all the bumped ones at their version before do); fails
+# when no earlier version explains it: PORT's own sources, or the bytes
+# of what it links, changed.
+myos_requirement_search() (
+  port="$1"
+  shift
+  fn="myos_$(printf '%s' "$port" | tr - _)_version_hash"
+  myos_ports_lib
+  # The ports past their first version: none, and there is no earlier one
+  # to have been built for.
+  past=""
+  for library in $(myos_port_names all); do
+    myos_port_load "$library"
+    case "$PORT_INTERFACE" in ""|0*|*[!0-9]*|1) ;; *) past="$past $library" ;; esac
+  done
+  [ -n "$past" ] || return 1
+  now="$("$fn" 2>/dev/null)" || return 1
+  case "$now" in ""|unknown-*) return 1 ;; esac
+  together="" lines=""
+  for library in $past; do
+    myos_port_load "$library"
+    version=$((PORT_INTERFACE - 1))
+    while [ "$version" -ge 1 ]; do
+      key="$(MYOS_INTERFACE_AS="$library=$version"; "$fn" 2>/dev/null)" || break
+      # Not built against this library.
+      [ "$key" != "$now" ] || break
+      if "$@" "$key"; then
+        echo "$library $version $PORT_INTERFACE"
+        return 0
+      fi
+      if [ "$version" = $((PORT_INTERFACE - 1)) ]; then
+        together="$together $library=$version"
+        lines="$lines$library $version $PORT_INTERFACE
+"
+      fi
+      version=$((version - 1))
+    done
+  done
+  case "${together# }" in
+    *" "*)
+      key="$(MYOS_INTERFACE_AS="$together"; "$fn" 2>/dev/null)" || return 1
+      "$@" "$key" || return 1
+      printf '%s' "$lines" ;;
+    *) return 1 ;;
+  esac
+)
+
+# STAMP holds KEY, PORT's: what is built here is current. When it holds
+# another, and that one is PORT's key for an earlier interface version of
+# a library, says so: the requirement that is no longer met, as what was
+# built was built for it and as the tree has it, and what follows.
+myos_stamp_holds() {
+  [ -f "$2" ] || return 1
+  [ "$(cat "$2")" != "$3" ] || return 0
+  # The key on the stamp, for the search to ask about.
+  MYOS_STAMP_KEY="$(cat "$2")"
+  myos_requirement_search "$1" myos_stamp_key_is 2>/dev/null \
+    | while read -r _sh_library _sh_was _sh_is; do
+      echo "$1: what is built here was built for $_sh_library interface $_sh_was, and $_sh_library is at interface $_sh_is: $1 is built again" >&2
+    done || true
+  return 1
+}
+myos_stamp_key_is() { [ "$1" = "$MYOS_STAMP_KEY" ]; }
 
 # riscv64 userspace is rv64gc with the lp64d ABI (hard float), as Linux's:
 # clang's default for a bare riscv64 triple is rv64imac with soft float
@@ -588,8 +668,7 @@ fi
 MYOS_LIBCXX_ARCHES="${MYOS_LIBCXX_ARCHES:-x86_64 aarch64 riscv64}"
 myos_libcxx_is_current() (
   myos_self_host \
-    || { [ -f "$MYOS_LIBCXX_VERSION" ] \
-      && [ "$(cat "$MYOS_LIBCXX_VERSION")" = "$(myos_libcxx_version_hash)" ]; } \
+    || myos_stamp_holds libcxx "$MYOS_LIBCXX_VERSION" "$(myos_libcxx_version_hash)" \
     || return 1
   for arch in $MYOS_LIBCXX_ARCHES; do
     [ -f "$MYOS_ROOT/target/libcxx-${arch}/lib/libc++.a" ] || return 1
@@ -2080,9 +2159,7 @@ myos_sqlite_version_hash() (
 )
 
 myos_sqlite_is_current() (
-  [ -f "$MYOS_SQLITE_VERSION" ] \
-    && [ "$(cat "$MYOS_SQLITE_VERSION")" = "$(myos_sqlite_version_hash)" ] \
-    || return 1
+  myos_stamp_holds sqlite "$MYOS_SQLITE_VERSION" "$(myos_sqlite_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/sqlite-mlibc-${arch}/lib/libsqlite3.a" ] || return 1
   done
@@ -2103,9 +2180,7 @@ myos_libedit_version_hash() (
 )
 
 myos_libedit_is_current() (
-  [ -f "$MYOS_LIBEDIT_VERSION" ] \
-    && [ "$(cat "$MYOS_LIBEDIT_VERSION")" = "$(myos_libedit_version_hash)" ] \
-    || return 1
+  myos_stamp_holds libedit "$MYOS_LIBEDIT_VERSION" "$(myos_libedit_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/libedit-mlibc-${arch}/lib/libedit.a" ] || return 1
   done
@@ -2132,9 +2207,7 @@ myos_glib_version_hash() (
 )
 
 myos_glib_is_current() (
-  [ -f "$MYOS_GLIB_VERSION" ] \
-    && [ "$(cat "$MYOS_GLIB_VERSION")" = "$(myos_glib_version_hash)" ] \
-    || return 1
+  myos_stamp_holds glib "$MYOS_GLIB_VERSION" "$(myos_glib_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/glib-mlibc-${arch}/lib/libgio-2.0.a" ] || return 1
     [ -d "$MYOS_ROOT/target/glib-mlibc-${arch}/lib/gio-tool" ] || return 1
@@ -2162,9 +2235,7 @@ myos_image_libs_version_hash() (
 )
 
 myos_image_libs_is_current() (
-  [ -f "$MYOS_IMAGE_LIBS_VERSION" ] \
-    && [ "$(cat "$MYOS_IMAGE_LIBS_VERSION")" = "$(myos_image_libs_version_hash)" ] \
-    || return 1
+  myos_stamp_holds image-libs "$MYOS_IMAGE_LIBS_VERSION" "$(myos_image_libs_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/image-libs-mlibc-${arch}/lib/libpixman-1.a" ] || return 1
   done
@@ -2192,9 +2263,7 @@ myos_cairo_pango_version_hash() (
 )
 
 myos_cairo_pango_is_current() (
-  [ -f "$MYOS_CAIRO_PANGO_VERSION" ] \
-    && [ "$(cat "$MYOS_CAIRO_PANGO_VERSION")" = "$(myos_cairo_pango_version_hash)" ] \
-    || return 1
+  myos_stamp_holds cairo-pango "$MYOS_CAIRO_PANGO_VERSION" "$(myos_cairo_pango_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/cairo-pango-mlibc-${arch}/lib/libpangocairo-1.0.a" ] || return 1
   done
@@ -2221,9 +2290,7 @@ myos_gtk3_version_hash() (
 )
 
 myos_gtk3_is_current() (
-  [ -f "$MYOS_GTK3_VERSION" ] \
-    && [ "$(cat "$MYOS_GTK3_VERSION")" = "$(myos_gtk3_version_hash)" ] \
-    || return 1
+  myos_stamp_holds gtk3 "$MYOS_GTK3_VERSION" "$(myos_gtk3_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/gtk3-mlibc-${arch}/lib/libgtk-3.a" ] || return 1
   done
@@ -2251,16 +2318,15 @@ myos_libsoup_version_hash() (
 )
 
 myos_libsoup_is_current() (
-  [ -f "$MYOS_LIBSOUP_VERSION" ] \
-    && [ "$(cat "$MYOS_LIBSOUP_VERSION")" = "$(myos_libsoup_version_hash)" ] \
-    || return 1
+  myos_stamp_holds libsoup "$MYOS_LIBSOUP_VERSION" "$(myos_libsoup_version_hash)" || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/libsoup-mlibc-${arch}/lib/libsoup-3.0.a" ] || return 1
   done
 )
 
 # WebKitGTK (packages/webkitgtk), against mlibc: its pins, patches and
-# scripts, cairo-pango's pins (its HarfBuzz is built again), and the
+# scripts, HarfBuzz's pin in cairo-pango's (WebKit's build compiles that
+# HarfBuzz again, for its ICU library), and the
 # interfaces of what it compiles against (a library port, docs/ports.md
 # "Cache keys"): mlibc and libc++, GLib, the image, text and drawing
 # libraries, the X libraries and font stack, GTK 3, libsoup (libsoup,
@@ -2275,6 +2341,9 @@ myos_webkitgtk_version_hash() (
       myos_dep_interface glib
       myos_dep_interface image-libs
       myos_dep_interface cairo-pango
+      # Its build takes HarfBuzz's source at cairo-pango's pin, a source
+      # of its own beside its pins.
+      printf 'pins:harfbuzz:%s\n' "$(sed -n '/^HARFBUZZ_/p' "$MYOS_ROOT/packages/cairo-pango/versions.env" | sha256sum | awk '{print $1}')"
       myos_dep_hash x11-xft mlibc
       myos_dep_interface gtk3
       myos_dep_interface libsoup
@@ -2294,7 +2363,7 @@ myos_webkitgtk_is_current() (
   h="$(myos_webkitgtk_version_hash)"
   for arch in ${MYOS_WEBKITGTK_ARCHES:-x86_64 aarch64 riscv64}; do
     stamp="$MYOS_ROOT/target/.myos-webkitgtk-${arch}-version"
-    [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ] || return 1
+    myos_stamp_holds webkitgtk "$stamp" "$h" || return 1
     [ -f "$MYOS_ROOT/target/webkitgtk-mlibc-${arch}/lib/libwebkit2gtk-4.1.a" ] || return 1
   done
 )
@@ -2303,15 +2372,15 @@ myos_webkitgtk_is_current() (
 # patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
 # the tree), and the interface versions of mlibc and libc++ (a pinned
 # port, PORT_PINNED=1: a build is hours, so the program keeps the libc it
-# links, and the package the development files it ships, of its last
-# build, until one of those versions is bumped; docs/ports.md "Cache
-# keys"); the cross compilers its build writes.
+# links of its last build, until one of those versions is bumped;
+# docs/ports.md "Cache keys"); the cross compilers its build writes.
 myos_llvm_version_hash() (
   h="$(
     {
       myos_dep_interface mlibc
       myos_dep_interface libcxx
-      sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
+      myos_ports_lib
+      printf 'pins:libcxx:%s\n' "$(myos_pins "$MYOS_ROOT/toolchain/libcxx/versions.env")"
       # Not its tests nor its notes: neither is in what is built, and
       # a rebuild is hours.
       find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
@@ -2333,7 +2402,7 @@ myos_llvm_is_current() (
   h="$(myos_self_host || myos_llvm_version_hash)"
   for arch in $MYOS_LLVM_ARCHES; do
     stamp="$MYOS_ROOT/target/.myos-llvm-${arch}-version"
-    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
+    myos_self_host || myos_stamp_holds llvm "$stamp" "$h" || return 1
     [ -f "$MYOS_ROOT/target/llvm-${arch}/bin/llvm" ] || return 1
   done
 )
@@ -2376,7 +2445,7 @@ myos_rustc_is_current() (
   h="$(myos_self_host || myos_rustc_version_hash)"
   for arch in $MYOS_RUSTC_ARCHES; do
     stamp="$MYOS_ROOT/target/.myos-rustc-${arch}-version"
-    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
+    myos_self_host || myos_stamp_holds rustc "$stamp" "$h" || return 1
     [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] || return 1
     # No cargo from a build on myos yet (packages/rustc/build.sh).
     myos_self_host || [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1

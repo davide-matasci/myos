@@ -76,9 +76,10 @@ minimal port needs only `PORT_FILES`.
 | `PORT_READY` | every output but the globs | the `target/` files whose presence means the port was built |
 | `PORT_LIBRARY` | `0` | `1` for a library port: what is built against it takes its interface version, not its bytes, as its own key does of the library ports under it, so it ships no program ("Cache keys" below) |
 | `PORT_INTERFACE` | `1` | a library port's version as what is built against it sees it: a number, bumped by hand in the change that breaks what was built against the version before ("Cache keys" below) |
-| `PORT_EXPORTS` | | the ports whose files a library port's stage holds for what compiles against it (GLib's holds zlib's header and archive): their versions are part of its interface |
-| `PORT_LINK_PINS` | | the pins (prefixes of `versions.env` settings) of what the ports over a library port only link, never compile against (libsoup's TLS backend, glib-networking): no part of its interface |
-| `PORT_PINNED` | `0` | `1` for a program too long to build for it to follow the libc's bytes (`llvm`, `rustc`): it takes the library ports it links by their interface versions, and keeps the libc of its last build until one is bumped ("Cache keys" below) |
+| `PORT_INTERFACE_FILES` | | the headers a library port installs from outside its directory, repo-relative (mlibc's three of `toolchain/libmyos`): part of what its version is stated for |
+| `PORT_EXPORTS` | | the ports whose files a library port's stage holds for what compiles against it (GLib's holds zlib's header and archive): their interface versions follow its own in a key, and their sources are part of what its version is stated for |
+| `PORT_LINK_PINS` | | the pins (prefixes of `versions.env` settings) of what the ports over a library port only link, never compile against (libsoup's TLS backend, glib-networking): no part of what its version is stated for |
+| `PORT_PINNED` | `0` | `1` for a program too long to build for it to follow the libc's bytes (`llvm`, `rustc`): it takes the library ports it links by their interface versions, and its programs keep the libc of their last build until one is bumped ("Cache keys" below) |
 | `PORT_FILES` | | what the image (or the package) gets, below |
 | `PORT_TEST_FILES` | | what the tests module gets instead (`docs/testing.md`), same syntax |
 | `PORT_BIN`, `PORT_WATCH`, `PORT_PREPARE` | | `user` only: the binary name, extra watched sources, a script run before the build (netd's patched smoltcp) |
@@ -191,20 +192,43 @@ out of its stage.
 
 What is built against a library port and must not follow its bytes takes
 the port's **interface version** instead: `PORT_INTERFACE` in its
-descriptor (1 for a port with no such line), a number bumped by hand, and
-with it the port's pins (the settings of its `versions.env`: another
-upstream version is another interface by itself). `myos_dep_interface
-<dep>` puts the two in a key as one line, `interface:<dep>:<n>:<hash of
-the pins>`, and nothing of what the dependency's build left: the line is
-read from the tree alone, and is the same before and after the
-dependency is built again. Two descriptor keys say what else an
-interface is and is not. `PORT_EXPORTS` names the ports whose files the
+descriptor (1 for a port with no such line), a number bumped by hand.
+`myos_dep_interface <dep>` puts it in a key as one line,
+`interface:<dep>:<n>`, and nothing of what the dependency's build left
+nor of its revision: the line is read from the tree alone, and is the
+same before and after the dependency is built again, or moved to another
+release of its upstream. `PORT_EXPORTS` names the ports whose files the
 library's stage holds for what compiles against it (GLib's and the image
 libraries' hold zlib's header and archive, GLib's PCRE2's): their lines
-follow its own. `PORT_LINK_PINS` names the pins of what the ports over
-it only link (GIO's TLS backend, glib-networking, in libsoup's stage:
-WebKit links it and never compiles against it, issue #664), which are
-left out of the hash.
+follow its own.
+
+A number says nothing of what it was stated for, so that is written
+down: `scripts/port-interfaces` has, per library port, its version and a
+hash of the **sources of its interface** (`myos_interface_sources`: the
+settings of its `versions.env`, every file of its directory but its
+notes, tests and descriptor, the headers it installs from elsewhere in
+the tree, `PORT_INTERFACE_FILES`, and the same of the ports it exports;
+without the pins `PORT_LINK_PINS` names, of what the ports over it only
+link: GIO's TLS backend, glib-networking, in libsoup's stage, which
+WebKit links and never compiles against, issue #664). When those sources
+change and the line does not, nobody has said whether what was built
+against the version still fits, and nothing is reused on a guess:
+`myos_dep_interface` leaves the keys over the port undefined (the ports
+built against it are not current here and are not pulled), and
+`scripts/test-port-keys.sh` fails in CI's plan job, before anything is
+asked for by key, with what to do. The change then either bumps
+`PORT_INTERFACE` (it breaks what was built against the port: "When to
+bump" below) or does not, and in both cases writes the record again:
+
+```sh
+scripts/ports.sh --record-interfaces
+```
+
+A line whose hash changes and whose version does not is the claim that
+the change is compatible, in the diff for a reviewer to see beside the
+change it is about. A fix in the C of `toolchain/libmyos`, which both
+libcs share, asks nothing: it is in no header of mlibc (the three
+headers of that directory mlibc installs are in its record).
 
 A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
 GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
@@ -229,11 +253,25 @@ A **pinned port** (`PORT_PINNED=1`: `llvm`, `rustc`) is a program that
 takes the library ports it links, mlibc and libc++, by their interface
 versions too. Its build is hours and compiles and links in one run, so
 it does not follow the libc's bytes: the compilers keep the libc and
-libc++ of their last build, and the llvm package the development tree
-it ships (`/lib/mlibc`, the headers and `libc.a` of that build), until
-one of those versions is bumped or their own sources change (#893,
-#895). What else it links it follows by its bytes: the Rust compiler
-LibreSSL and the llvm port's libraries.
+libc++ of their last build until one of those versions is bumped or
+their own sources change (#893, #895). What else it links it follows by
+its bytes: the Rust compiler LibreSSL and the llvm port's libraries. The
+development tree the llvm package ships (`/lib/mlibc`: the headers,
+`libc.a`, libc++) is no part of that build: the package takes it from
+the outputs of mlibc and libc++ when it is packed (its `PORT_FILES`),
+so a program compiled on myos is built against the libc of the system,
+with the function it gained yesterday, by a compiler that was not built
+again for it.
+
+When a port built against interfaces is not current, or the registry
+lacks it, and an interface version is why, both say so: the port's key
+for the version before is the one on its stamp (`myos_stamp_holds`:
+`llvm: what is built here was built for mlibc interface 1, and mlibc is
+at interface 2: llvm is built again`) or one the registry has
+(`scripts/ci-registry.sh`, in the plan and at a pull: `registry has
+llvm:x86_64 as built for mlibc interface 1, ...`). Without such a line
+the port's own sources, or the bytes of what it links, changed
+(`myos_requirement_search`).
 
 **When to bump** a port's `PORT_INTERFACE` (in its `port.env`, in the
 commit that makes the change, which says why):
@@ -252,13 +290,19 @@ commit that makes the change, which says why):
   pkg-config file.
 
 A bump rebuilds every library port and pinned port built against the
-port: for mlibc the library stack, WebKitGTK and both compilers, hours.
-What only adds or fixes needs none: a new function, a new header, a fix
-in the C. Nothing checks a bump that was forgotten: the keys no longer
-tell a change to a header that breaks from one that does not (they
+port, on every arch: for mlibc the library stack, WebKitGTK and both
+compilers, hours. A version is one number for all that is built against
+the port: it does not tell the one consumer that used the struct from
+the others. What only adds or fixes needs none: a new function, a new
+header, a fix in the C, a release of the upstream that keeps its ABI.
+The keys do not tell a change that breaks from one that does not (they
 took a hash of the headers and of the symbols' names before, and built
 WebKitGTK again for every function the libc gained); a person says it,
-on the line that changes.
+and the record above makes sure the question was asked: no change to a
+library port's sources gets through CI without an answer on a line of
+`scripts/port-interfaces`. What it cannot see is a break that is in no
+source of the port: a system call whose ABI the kernel changed under
+the libc of the pinned compilers.
 
 For that a library port ships no program: one it built would carry the
 libc of its own build under a key that leaves the libc's bytes out. Its
