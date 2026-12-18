@@ -19,8 +19,7 @@ if myos_glib_tools_is_current; then
 fi
 
 "$ROOT/packages/glib/build.sh"
-# The binutils: newlib's tool wrappers, <triple>-strip among them (as
-# packages/webkitgtk-smoke).
+# The binutils: newlib's tool wrappers, <triple>-strip among them.
 "$ROOT/toolchain/newlib/tool-wrappers.sh"
 export PATH="$ROOT/target/newlib-bin:$PATH"
 

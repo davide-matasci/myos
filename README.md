@@ -6,9 +6,8 @@ myos boots through [Limine](https://github.com/limine-bootloader/limine) on
 **x86_64** (BIOS and UEFI), **AArch64** and **RISC-V** (riscv64). It runs
 in QEMU, and its disk image can be written to a USB stick for a real
 machine. It gives you a login, a shell, a
-C and Rust userspace, networking, sound and a graphical desktop with a web
-browser. The kernel is `#![no_std]` Rust; drivers and filesystems are
-loadable modules.
+C and Rust userspace, networking, sound and a graphical desktop.
+The kernel is `#![no_std]` Rust. Drivers and filesystems are loadable modules.
 
 It is meant to be read and grown: the code aims to stay plain, and the
 pages under [`docs/`](docs/) explain each part.
@@ -43,7 +42,7 @@ pages under [`docs/`](docs/) explain each part.
 - **Sound**: virtio-sound and USB speakers, mixed by a sound server
   ([sound](docs/sound.md)).
 - **Graphics**: a framebuffer device, an X server (TinyX), the dwm window
-  manager, the st terminal and the surf web browser on WebKitGTK, all
+  manager and the st terminal, all
   installable packages ([framebuffer](docs/fb.md),
   [packages](docs/packages.md)).
 - **Userspace**: Rust programs (with a `std` port), C with newlib or

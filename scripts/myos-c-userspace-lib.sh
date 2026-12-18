@@ -162,7 +162,7 @@ myos_piece_is_current() (
 # the smoke binaries, a `lib<x>-<triple>.a`). An mlibc port keys itself on
 # the mlibc flavour alone (`myos_dep_hash <dep> mlibc`): a libgloss change
 # rebuilds the dual ports, whose newlib flavour changes, and nothing in the
-# mlibc world (CI #2371 rebuilt WebKitGTK for the resolver fix of #680).
+# mlibc world.
 # Every piece has a **compile flavour** too, its interface: what a port over
 # it compiles against. It takes a static library or an object by the names
 # and kinds of the symbols it defines (scripts/outputs-hash.py), not its bytes,
@@ -175,8 +175,7 @@ myos_piece_is_current() (
 # dependencies' compile flavours (`myos_dep_hash <dep> compile`), a program
 # on their whole hashes (what it links): a change to the libc's C that
 # leaves its headers and its symbols the same rebuilds the libc and
-# relinks the programs, and no library over it (CI rebuilt WebKitGTK and
-# the GTK stack for a libmyos fix, #773; docs/ports.md "Cache keys").
+# relinks the programs, and no library over it (#773; docs/ports.md "Cache keys").
 # Args: FLAVOUR, and for `compile` the piece's NAME and ARCH.
 myos_outputs_flavour_filter() {
   case "${1:-}" in
@@ -423,8 +422,6 @@ MYOS_IMAGE_LIBS_VERSION="$MYOS_ROOT/target/.myos-image-libs-version"
 MYOS_CAIRO_PANGO_VERSION="$MYOS_ROOT/target/.myos-cairo-pango-version"
 MYOS_GTK3_VERSION="$MYOS_ROOT/target/.myos-gtk3-version"
 MYOS_LIBSOUP_VERSION="$MYOS_ROOT/target/.myos-libsoup-version"
-MYOS_SURF_VERSION="$MYOS_ROOT/target/.myos-surf-version"
-MYOS_WEBKITGTK_SMOKE_VERSION="$MYOS_ROOT/target/.myos-webkitgtk-smoke-version"
 MYOS_GLIB_TOOLS_VERSION="$MYOS_ROOT/target/.myos-glib-tools-version"
 MYOS_IMAGE_LIBS_SMOKE_VERSION="$MYOS_ROOT/target/.myos-image-libs-smoke-version"
 MYOS_CAIRO_PANGO_SMOKE_VERSION="$MYOS_ROOT/target/.myos-cairo-pango-smoke-version"
@@ -2235,46 +2232,6 @@ myos_libsoup_is_current() (
   done
 )
 
-# WebKitGTK (packages/webkitgtk), against mlibc: its pins, patches and
-# scripts, cairo-pango's pins (its HarfBuzz is built again), and the
-# interfaces of what it compiles against (a library port, docs/ports.md
-# "Cache keys"): mlibc and libc++, GLib, the image, text and drawing
-# libraries, the X libraries and font stack, GTK 3, libsoup (libsoup,
-# libxml2, libpsl and nghttp2; not GIO's TLS backend or LibreSSL, which
-# only its programs link: issue #664), SQLite; the cross compilers and
-# meson helpers. A libc fix rebuilds none of it (#773).
-myos_webkitgtk_version_hash() (
-  h="$(
-    {
-      myos_dep_hash mlibc compile
-      myos_dep_hash libcxx compile
-      myos_dep_hash glib compile
-      myos_dep_hash image-libs compile
-      myos_dep_hash cairo-pango compile
-      myos_dep_hash x11-xft mlibc
-      myos_dep_hash gtk3 compile
-      myos_dep_hash libsoup compile
-      myos_dep_hash sqlite compile
-      find "$(myos_port_dir webkitgtk)" -type f -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-        _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross myos_mlibc_meson_build
-    } | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-# Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
-# arches MYOS_WEBKITGTK_ARCHES lists (all by default).
-myos_webkitgtk_is_current() (
-  h="$(myos_webkitgtk_version_hash)"
-  for arch in ${MYOS_WEBKITGTK_ARCHES:-x86_64 aarch64 riscv64}; do
-    stamp="$MYOS_ROOT/target/.myos-webkitgtk-${arch}-version"
-    [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ] || return 1
-    [ -f "$MYOS_ROOT/target/webkitgtk-mlibc-${arch}/lib/libwebkit2gtk-4.1.a" ] || return 1
-  done
-)
-
 # LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
 # patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
 # the tree), and the whole of mlibc and libc++, which the program links
@@ -2352,67 +2309,6 @@ myos_rustc_is_current() (
     [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] || return 1
     # No cargo from a build on myos yet (packages/rustc/build.sh).
     myos_self_host || [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1
-  done
-)
-
-# WebKitGTK's program (packages/webkitgtk-smoke), against mlibc: its
-# sources, and the whole of what it links: mlibc and libc++, the WebKit
-# archive (keyed on everything under it) and what WebKit leaves to its
-# programs: libsoup whole (GIO's TLS backend) and LibreSSL.
-myos_webkitgtk_smoke_version_hash() (
-  h="$(
-    {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
-      myos_dep_hash webkitgtk
-      myos_dep_hash libsoup
-      myos_dep_hash libressl mlibc
-      find "$(myos_port_dir webkitgtk-smoke)" -type f -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-        _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross
-    } | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-myos_webkitgtk_smoke_is_current() (
-  [ -f "$MYOS_WEBKITGTK_SMOKE_VERSION" ] \
-    && [ "$(cat "$MYOS_WEBKITGTK_SMOKE_VERSION")" = "$(myos_webkitgtk_smoke_version_hash)" ] \
-    || return 1
-  for arch in x86_64 aarch64 riscv64; do
-    [ -f "$MYOS_ROOT/target/webkitgtk-smoke-mlibc-${arch}-unknown-none" ] || return 1
-  done
-)
-
-# surf (packages/surf), against mlibc: its pin, patch and scripts, and the
-# whole of what it links: mlibc and libc++, the WebKit archive (keyed on
-# everything under it) and what WebKit leaves to its programs: libsoup
-# whole (GIO's TLS backend) and LibreSSL.
-myos_surf_version_hash() (
-  h="$(
-    {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
-      myos_dep_hash webkitgtk
-      myos_dep_hash libsoup
-      myos_dep_hash libressl mlibc
-      find "$(myos_port_dir surf)" -type f -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-        _myos_write_cross_driver myos_sh_quote myos_mlibc_meson_cross
-    } | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-myos_surf_is_current() (
-  [ -f "$MYOS_SURF_VERSION" ] \
-    && [ "$(cat "$MYOS_SURF_VERSION")" = "$(myos_surf_version_hash)" ] \
-    || return 1
-  for arch in x86_64 aarch64 riscv64; do
-    [ -f "$MYOS_ROOT/target/surf-mlibc-${arch}-unknown-none" ] || return 1
-    [ -f "$MYOS_ROOT/target/surf-check-mlibc-${arch}-unknown-none" ] || return 1
   done
 )
 

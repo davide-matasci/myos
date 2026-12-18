@@ -115,12 +115,12 @@ comes from the initramfs.
 
 ### Ports built an arch at a time
 
-A port with `PORT_ARCH_JOBS=1` (`webkitgtk`, `llvm`, `rustc`) is built by CI as
+A port with `PORT_ARCH_JOBS=1` (`llvm`, `rustc`) is built by CI as
 `<name>:<arch>`, one job per arch, with `MYOS_<NAME>_ARCHES` set to that
 arch (the name in capitals, `-` as `_`). Its script builds the arches
 the variable lists (all by default) and writes a stamp per arch. The
 registry caches each arch apart; `ci-registry.sh pull <name>` pulls the
-three. A port that depends on it (`surf`) and that the registry lacks
+three. A port that depends on it and that the registry lacks
 while it lacks it too waits for those jobs in the plan's second stage
 (`ports-after` in `ci-ports.yml`, "Cache keys" below), instead of
 building it in its own job; so its arches are always in the first stage,
@@ -177,7 +177,7 @@ flavour's hash beside the whole one, and an mlibc port keys itself on the
 mlibc flavour alone (`myos_dep_hash <dep> mlibc`, an `outputs-mlibc:` line
 in its key): a libgloss change rebuilds the dual ports, whose newlib
 flavour changes, and nothing in the mlibc world, whose flavour is the same
-bytes (CI #2371 rebuilt gtk3 and WebKitGTK for a resolver fix, #680). A
+bytes (CI #2371 rebuilt gtk3 for a resolver fix, #680). A
 record made before the flavours were (the registry's artifacts of that
 time) has none; a dependent then takes the whole hash, as before, so no
 key changed when the flavours came, and the mlibc ports' keys move to the
@@ -193,25 +193,24 @@ symbols it defines (`nm`), not its bytes; leaves out the programs among
 the outputs (an ELF executable, but a build host's tools under a
 `<name>-host/` tree, which the dependents' builds run) and what
 `PORT_LINK_OUTPUTS` names (libsoup's TLS backend, glib-networking over
-LibreSSL, which WebKit links and never compiles against: issue #664);
+LibreSSL, only needed at link time);
 and takes the rest, the headers, the pkg-config files and the data, by
 content. Its record carries `compile=<hash>`.
 
 A **library port** (`PORT_LIBRARY=1`: mlibc, libc++, SQLite, libedit,
-GLib, the image, text and drawing libraries, GTK 3, libsoup, WebKitGTK)
+GLib, the image, text and drawing libraries, GTK 3, libsoup)
 keys itself on the compile flavour of every port it compiles against
 (`myos_dep_hash <dep> compile`; the `mlibc` flavour of a port built for
 both libraries, whose archives are bytes of its own), a **program**
-(python, the smokes, surf) on the whole hash of every port it links, the
-libc first. A static library contains none of the libc: WebKit's archive
+(python, the smokes) on the whole hash of every port it links, the
+libc first. A static library contains none of the libc: a GTK archive
 refers to `malloc` and `write` by name, and the libc's code is copied in
 only when a program is linked. So a change to the libc's C that leaves
 its headers and its symbols the same (a fix in `toolchain/libmyos`, a
 sysdep) rebuilds mlibc and libgloss and relinks the programs, minutes,
 and no library over them: before, it rebuilt every port over the libc,
-WebKitGTK's three jobs of hours among them, for an archive that came out
-the same (#773). A header change still rebuilds everything over it, as a
-header can carry a struct's layout or inline code; a function the libc
+even when the library archives came out the same (#773). A header change
+still rebuilds everything over it, as a header can carry a struct's layout or inline code; a function the libc
 gains changes its symbols, so a dependent whose configure probes for it
 by linking is rebuilt too.
 
@@ -220,7 +219,7 @@ libc of its own build under a key that leaves the libc's bytes out. Its
 programs are packages of their own, linked from its prefix (`glib-tools`
 for GLib's `gio` and smoke, from the objects GLib's build leaves in
 `lib/gio-tool`; `image-libs-smoke`, `cairo-pango-smoke`, `gtk3-smoke`,
-`libsoup-smoke`; `webkitgtk-smoke` and surf for WebKit), and libc++'s
+`libsoup-smoke`), and libc++'s
 smoke is the mlibc smokes' (`user/c-mlibc`). `src/ports.rs` refuses a
 `bin:`, `manifest:` or `multicall:` entry in a library port's files. The
 programs a library's own build links into its prefix (`bin/`) stay
