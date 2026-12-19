@@ -300,6 +300,17 @@ time and named threads; and `/bin/std/mlibc/dylib` (`std_dylib`, above).
 The **rust** package (`packages/rust/README.md`) runs the official Linux
 toolchain under the Linux layer to build programs for myos.
 
+### Building myos on myos
+
+The build scripts support a native build with `MYOS_SELF_HOST=1`.
+Provide the pinned nightly, a native C toolchain, prepared sources and
+build tools on a mounted disk. The C ports use the prepared trees under
+`target/`. The std build uses `target/rust-std-patch` and the installed
+host libraries. Make and awk run configure scripts, Meson configures
+mlibc and Samurai executes its Ninja rules. The `user/mkinitramfs`
+packer combines rebuilt files with the running system's initramfs.
+For building the kernel through Alpine, see [Linux compatibility](linux-compat.md).
+
 ## C userspace (newlib and libgloss)
 
 C programs link against newlib with myos's libgloss
