@@ -125,7 +125,7 @@ jobs:
         with:
           pattern: ci-store-*
           path: target/ci-store
-          merge-multiple: true
+          merge-multiple: false
 
       - name: Pull prebuilt ports and build kernels
         env:

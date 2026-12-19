@@ -292,9 +292,13 @@ the tarball it would have sent, and the output hash beside it, into
 every later job of the run (the second stage's plan and its port jobs,
 the build job) downloads them all into `MYOS_CI_STORE`, where
 `ci-registry.sh` looks when the registry has nothing: the plan, the
-pulls and the dependents' keys go on as if the port had been pushed. Two
-jobs that each built the same missing dependency leave two files, named
-by their output hashes, and every job takes the first by name. Nothing
+pulls and the dependents' keys go on as if the port had been pushed. Each
+job's download has its own directory. Two builds of the same dependency
+can have the same output hash but different tar headers, so unpacking
+both downloads into one directory can corrupt the archive. Every reader
+takes the first matching path by name and the output hash beside it.
+If extraction fails, the reader removes that piece's stamps so a partial
+tree cannot pass the freshness check. Nothing
 outlives the run: a port the pull request changes is built again at each
 push to it, and once more by master's run after the merge, which is the
 build the registry keeps.

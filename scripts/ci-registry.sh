@@ -237,11 +237,15 @@ store_dir() (
 )
 
 # The store's tarball of PIECE at input hash HASH; 1 when it has none.
+# Local pushes are flat. Keep downloads in their ci-store-* directories:
+# concurrent downloads can otherwise overwrite the same tarball.
 store_find() (
+  export LC_ALL=C
   base="ci-$(lower "$1" | tr : -)-$2"
   for dir in "${MYOS_CI_STORE_OUT:-}" "${MYOS_CI_STORE:-}"; do
     dir="$(store_dir "$dir")" || continue
-    for f in "$dir/$base.tar.zst" "$dir/$base".*.tar.zst; do
+    for f in "$dir/$base.tar.zst" "$dir/$base".*.tar.zst \
+      "$dir"/ci-store-*/"$base.tar.zst" "$dir"/ci-store-*/"$base".*.tar.zst; do
       [ -f "$f" ] || continue
       printf '%s' "$f"
       return 0
@@ -538,7 +542,14 @@ cmd_pull() (
     return 0
   fi
   mkdir -p "$ROOT/target"
-  if ! tar -C "$ROOT" --zstd --no-same-owner -xf "$tarball" 2>/dev/null; then
+  if ! tar -C "$ROOT" --zstd --no-same-owner -xf "$tarball"; then
+    # The stamps come first. A truncated archive can leave them and
+    # enough files to pass the build script's freshness check.
+    port_members "$port" | while IFS= read -r member; do
+      case "$member" in
+        */.myos-*-version|*/.myos-*-outputs) rm -f "$ROOT/$member" ;;
+      esac
+    done
     rm -rf "$tmp"
     mark_force_replace "$port" "$hash"
     echo "registry miss ${port}: extract failed ${hash}"
