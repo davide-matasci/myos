@@ -1,6 +1,6 @@
 # image-libs
 
-The image libraries of WebKitGTK's stack (issue #616), static against
+The image libraries of GTK 3's stack, static against
 mlibc, in one prefix per arch, `target/image-libs-mlibc-<arch>` (`lib/`
 with the archives and their pkg-config files, `include/`):
 

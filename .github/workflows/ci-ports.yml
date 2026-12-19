@@ -186,8 +186,7 @@ jobs:
     container:
       image: ghcr.io/davide-matasci/myos-ci:latest
       options: -e HOME=/root
-    # The port's own limit (PORT_TIMEOUT, docs/ports.md; WebKit's arches
-    # take hours each).
+    # The port's own limit (PORT_TIMEOUT, docs/ports.md).
     timeout-minutes: ${{ matrix.timeout }}
     needs: [plan, wire-myos, sysroot, newlib]
     if: |
@@ -295,15 +294,14 @@ jobs:
           ./scripts/ci-ports-plan.sh after
 
   # The ports the second stage's plan still lacks: the ones over a port the
-  # first stage built whose outputs changed, and WebKitGTK's dependents
-  # after its arch jobs, which a 45-minute job could not build itself.
+  # first stage built whose outputs changed, and dependents of multi-arch ports
+  # after their arch jobs.
   ports-after:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/davide-matasci/myos-ci:latest
       options: -e HOME=/root
-    # The port's own limit (PORT_TIMEOUT, docs/ports.md; WebKit's arches
-    # take hours each).
+    # The port's own limit (PORT_TIMEOUT, docs/ports.md).
     timeout-minutes: ${{ matrix.timeout }}
     needs: [replan]
     if: |

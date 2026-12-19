@@ -37,7 +37,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Docker Hub can return 502 while Buildx pulls the BuildKit image.
       - name: Set up Docker Buildx
+        id: buildx
+        continue-on-error: true
+        uses: docker/setup-buildx-action@v3
+
+      - name: Retry Docker Buildx setup
+        if: steps.buildx.outcome == 'failure'
         uses: docker/setup-buildx-action@v3
 
       - name: Build container image
@@ -62,7 +69,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Docker Hub can return 502 while Buildx pulls the BuildKit image.
       - name: Set up Docker Buildx
+        id: buildx
+        continue-on-error: true
+        uses: docker/setup-buildx-action@v3
+
+      - name: Retry Docker Buildx setup
+        if: steps.buildx.outcome == 'failure'
         uses: docker/setup-buildx-action@v3
 
       - name: Login to GHCR

@@ -37,8 +37,7 @@ ensure_ca_bundle() (
     cp /lib/cacert.pem "$ca"
     return 0
   fi
-  echo "fetch CA bundle"
-  curl -fsSL "$CACERT_URL" -o "$ca"
+  "$HERE/fetch.sh" --ca-only
 )
 
 if myos_curl_elfs_current; then

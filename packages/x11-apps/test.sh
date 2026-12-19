@@ -81,9 +81,8 @@ xev_pointer() {
 }
 t -t x11,mouse,tinyx xev_pointer xev_pointer
 
-# xprop sets a UTF-8 property on the root window and prints it back, as
-# surf's address bar sets its window's _SURF_GO (packages/surf). The
-# server answers once it holds the screen: the first set is retried.
+# xprop sets a UTF-8 property on the root window and prints it back.
+# The server answers once it holds the screen: the first set is retried.
 xprop_set() {
 	run-myos tinyx:Xfbdev :0 -br > /tmp/xprop-server.log 2>&1 &
 	xpid=$!
