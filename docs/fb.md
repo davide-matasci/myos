@@ -41,8 +41,8 @@ The console then redraws the text screen with what it received meanwhile.
 TinyX's `Xfbdev` runs on the framebuffer and the raw keyboard
 (`get-myos tinyx`, `packages/tinyx/README.md`). Packages on top of it: Xft
 (`packages/x11-xft`), dwm with st and dmenu (`get-myos tinyx dwm`, then
-`run-myos tinyx,dwm:startx`), `xev` and `xprop` (`x11-apps`) and the surf
-browser (`get-myos surf`). Each package's README has the details.
+`run-myos tinyx,dwm:startx`), `xev` and `xprop` (`x11-apps`). Each package's
+README has the details.
 
 ## How it works
 

@@ -92,11 +92,11 @@ for port in oksh sbase ubase dropbear; do
   "$ROOT/ports/$port/prepare.sh" >/dev/null
   port_tree "$port-myos-build"
 done
-"$ROOT/ports/curl/fetch.sh" >/dev/null
+"$ROOT/ports/curl/fetch.sh" --source-only
 port_tree curl-src COPYING include lib src .myos-curl-version
-"$ROOT/ports/zlib/fetch.sh" >/dev/null
+"$ROOT/ports/zlib/fetch.sh"
 (cd "$ROOT/target/zlib-src" && port_tree zlib-src LICENSE README ./*.c ./*.h)
-"$ROOT/ports/limine/fetch.sh" >/dev/null
+"$ROOT/ports/limine/fetch.sh"
 port_tree limine-src LICENSE limine.c limine-bios-hdd.h .version
 # ripgrep: its tree as prepare.sh leaves it (the myos profile and patches,
 # the lock file its crates are vendored by, below), the crates it takes

@@ -23,7 +23,7 @@
 # A port job pulls what it depends on and builds a dependency the registry
 # lacks itself (ci-build-port.sh), so the second stage needs no third: a
 # port over one that stage builds gets a job in it too. Not one built an
-# arch at a time, though, whose dependents (surf) could not build it in
+# arch at a time, though, whose dependents could not build it in
 # their job: its arches are all in the first stage, where each builds a
 # missing dependency itself. One built against another (rustc against
 # llvm's libraries) could not build that one in its job either: its arches

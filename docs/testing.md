@@ -117,8 +117,8 @@ net,pkg,heavy,install,alpine-disk` and `test`.
   take of it. The runner's `packages` test says on the console how much
   is left once they are installed and fails, by name, under 256 MiB
   (`HEAP_SPARE` in `run.sh`); the run's last lines say what was left at
-  the end. CI #2652's aarch64 boot had 30 MiB left when surf ran, under
-  the reserve a fork needs, and surf and every test after it failed to
+  the end. CI #2652's aarch64 boot had 30 MiB left during the package tests, under
+  the reserve a fork needs, and the remaining tests failed to
   fork: llvm's 120 MiB had taken the margin. A package that large is
   tested from the scratch disk (`disk`, above).
 - The runner checks its own shell before and after each test: that a

@@ -5,7 +5,7 @@
 # its message), and the mlibc builds of zlib (ports/zlib) and PCRE2
 # (packages/pcre2). One prefix per arch, target/glib-mlibc-<arch> (lib/
 # with the archives and their pkg-config files, include/), what a program
-# over GLib (WebKitGTK's stack, issue #616) compiles and links against.
+# over GLib compiles and links against.
 # And GLib's tools that run on the build host, built natively from the
 # same pins into target/glib-host (bin/glib-compile-resources and the
 # others): the libraries over GLib compile their resources, schemas and

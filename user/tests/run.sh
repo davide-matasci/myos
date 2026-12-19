@@ -464,8 +464,8 @@ install_packages() {
 	# riscv64), and the host's stall watchdog wants the console moving.
 	get-myos -m $MIRROR $names 2>&3 || return 1
 	# /tmp/apps is a tmpfs: the apps are in the kernel heap, with what the
-	# tests' programs then take of it (WebKit most). CI #2652: with llvm's
-	# 120 MiB among them the aarch64 boot had 30 MiB left when surf ran,
+	# tests' programs then take of it. CI #2652: with llvm's
+	# 120 MiB among them the aarch64 boot had 30 MiB left during the tests,
 	# under the reserve a fork needs, and every test after it failed to
 	# fork. What is left is said on the console, and too little fails
 	# here, by name, not in whichever test meets the end of the heap.

@@ -412,8 +412,8 @@ fn get_myos_upgrades() {
     let mut fs = Fs::mount(open(&path)).unwrap();
     fs.mkdir("apps").unwrap();
     let pkgs = [
-        "surf", "vim", "dwm", "python", "st", "git", "dmenu", "bottom", "tinyx", "tcc", "x11-apps", "lynx",
-        "x11-fonts", "x11-libs", "make", "lua", "clear", "get-alpine", "x11-xft", "webkitgtk-smoke", "coreutils",
+        "cmake", "vim", "dwm", "python", "st", "git", "dmenu", "bottom", "tinyx", "tcc", "x11-apps", "lynx",
+        "x11-fonts", "x11-libs", "make", "lua", "clear", "get-alpine", "x11-xft", "cairo-pango-smoke", "coreutils",
         "os-test", "nginx", "openssl", "rust",
     ];
     let mut current: Vec<Option<String>> = vec![None; pkgs.len()];

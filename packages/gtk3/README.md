@@ -1,8 +1,7 @@
 # gtk3
 
 [GTK 3](https://gitlab.gnome.org/GNOME/gtk) (its X11 backend) and
-[ATK](https://gitlab.gnome.org/GNOME/atk), static against mlibc, what
-WebKitGTK and surf link (issue #616). One prefix per arch,
+[ATK](https://gitlab.gnome.org/GNOME/atk), static against mlibc. One prefix per arch,
 `target/gtk3-mlibc-<arch>` (`lib/` with the archives and their pkg-config
 files, `include/`).
 

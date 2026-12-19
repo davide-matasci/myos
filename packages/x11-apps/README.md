@@ -7,8 +7,7 @@ Small X programs on the X server of the `tinyx` package:
   prints every event it gets: keys with their keycode, keysym and the text
   they type, focus, exposure, configure and RandR screen changes;
 - [xprop](https://gitlab.freedesktop.org/xorg/app/xprop), which prints a
-  window's properties and sets them (`-set`): surf's address bar (Ctrl-g)
-  and find (Ctrl-f) read and set its window's with it.
+  window's properties and sets them (`-set`).
 
 ```sh
 get-myos tinyx dwm x11-apps

@@ -90,10 +90,7 @@ build_arch() (
     -Dinstalled_tests=false -Dthumbnailer=disabled
   # GTK 3 links libepoxy; no GL library is there to load at run time.
   # Its EGL dispatch is built over the Khronos headers, installed beside
-  # it for WebKitGTK, which compiles against them and never calls EGL
-  # (packages/webkitgtk). Their native window types are the opaque ones
-  # (EGL_NO_PLATFORM_SPECIFIC_TYPES): myos is none of the platforms the
-  # headers know, and WebKit's build says the same.
+  # it with opaque native window types (EGL_NO_PLATFORM_SPECIFIC_TYPES).
   cp -r "$SRC/egl-registry-$EGL_REGISTRY_COMMIT/EGL" "$SRC/egl-registry-$EGL_REGISTRY_COMMIT/KHR" \
     "$out/include/"
   meson_build "libepoxy-$LIBEPOXY_VERSION" -Dglx=yes -Degl=yes -Dx11=true -Dtests=false -Ddocs=false \

@@ -1,8 +1,8 @@
 # glib
 
 [GLib](https://gitlab.gnome.org/GNOME/glib) (GLib, GObject, GIO, GModule,
-GThread) as static libraries against mlibc, the base of WebKitGTK's
-stack (issue #616). One prefix per arch, `target/glib-mlibc-<arch>`
+GThread) as static libraries against mlibc, the base of GTK 3's
+stack. One prefix per arch, `target/glib-mlibc-<arch>`
 (`lib/` with the archives and their pkg-config files, `include/`), holds
 GLib and what it links that mlibc lacks:
 

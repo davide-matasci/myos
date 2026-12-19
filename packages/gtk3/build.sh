@@ -2,7 +2,7 @@
 # Cross-build GTK 3 (its X11 backend) and ATK against mlibc for the three
 # arches, static, with meson, into one prefix per arch,
 # target/gtk3-mlibc-<arch> (lib/ with the archives and their pkg-config
-# files, include/), what WebKitGTK and surf (issue #616) link. Over the
+# files, include/). Over the
 # mlibc builds of GLib, the image libraries, the text and drawing
 # libraries (packages/cairo-pango) and the X libraries and font stack.
 # The smoke over all of them is the gtk3-smoke package's: a library port

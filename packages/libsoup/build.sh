@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cross-build the network libraries of WebKitGTK's stack (issue #616)
+# Cross-build the libsoup network stack
 # against mlibc for the three arches: libxml2, libpsl (its public suffix
 # list built in), nghttp2 (the library alone), libsoup 3 and
 # glib-networking (its OpenSSL backend over LibreSSL, static), into one
