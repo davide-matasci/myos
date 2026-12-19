@@ -35,8 +35,7 @@ if myos_dropbear_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the tree is the myos-src package's,
-# prepared where the package was built.
+# On myos the source is already prepared.
 if ! myos_self_host; then
   "$HERE/fetch.sh"
   "$HERE/prepare.sh"

@@ -16,8 +16,7 @@
 # CMake its platform file for myos, Modules/Platform/myos.cmake, the
 # system `uname` names: static programs, the Unix paths.
 #
-# "Linux" for the CMake that configures this build: a Unix with ELF, as
-# packages/llvm. The compiler says what the system is (__myos__).
+# "Linux" for the CMake that configures this build: a Unix with ELF. The compiler says what the system is (__myos__).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -52,7 +51,7 @@ fi
 "$ROOT/toolchain/libcxx/build.sh"
 myos_ensure_llvm_bin
 # The binutils: newlib's tool wrappers, <triple>-ar and -strip, over
-# LLVM's (as packages/llvm).
+# LLVM's.
 export PATH="$T/newlib-bin:$PATH"
 for tool in cmake ninja; do
   if ! command -v "$tool" >/dev/null 2>&1; then

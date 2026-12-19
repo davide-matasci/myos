@@ -7,7 +7,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 . "$ROOT/ports/ripgrep/versions.env"
 
 # cargo of the pinned nightly: rustup's, or on myos (MYOS_SELF_HOST) the
-# rustc app's, which is that one.
+# installed compiler's.
 nightly_cargo() {
   if [ -n "${MYOS_SELF_HOST-}" ]; then
     cargo "$@"

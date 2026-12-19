@@ -11,8 +11,7 @@ if myos_ubase_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the tree is the myos-src package's,
-# prepared where the package was built.
+# On myos the source is already prepared.
 myos_self_host || "$ROOT/ports/ubase/prepare.sh"
 "$ROOT/toolchain/newlib/build.sh"
 export PATH="$ROOT/target/newlib-bin:$PATH"

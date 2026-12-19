@@ -25,8 +25,8 @@
 # port over one that stage builds gets a job in it too. Not one built an
 # arch at a time, though, whose dependents could not build it in
 # their job: its arches are all in the first stage, where each builds a
-# missing dependency itself. One built against another (rustc against
-# llvm's libraries) could not build that one in its job either: its arches
+# missing dependency itself. One built against another per-arch port
+# could not build that one in its job either: its arches
 # wait for the second stage, when the first has pushed the other's. The
 # build job pulls every port either way.
 set -euo pipefail

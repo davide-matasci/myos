@@ -1,7 +1,6 @@
 #!/bin/sh
 set -euo pipefail
-# The pinned nightly's rustc; on myos (scripts/self-host.sh) the rustc
-# app's, which is that one.
+# Use the pinned nightly via rustup or the native compiler on myos.
 if [ -n "${MYOS_SELF_HOST-}" ]; then
   REAL="$(command -v rustc)"
 else

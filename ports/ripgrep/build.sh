@@ -9,7 +9,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 . "$ROOT/ports/ripgrep/versions.env"
 
 # rust-lld on PATH (dtolnay toolchain layout); on myos
-# (scripts/self-host.sh) the rustc app has it there.
+# the installed compiler has it there.
 if myos_self_host; then
   export PATH="$ROOT/target/newlib-bin:$PATH"
 else
@@ -39,9 +39,7 @@ fi
 "$(myos_port_dir pcre2)/build.sh"
 
 RG="$ROOT/target/ripgrep-src"
-# On myos the tree is the myos-src package's, prepared where the package
-# was built, its crates in the package's vendor/; the link's path to
-# newlib is this tree's.
+# On myos use the prepared sources and vendored crates in this tree.
 if myos_self_host; then
   sed "s|-L../../target/newlib-|-L$ROOT/target/newlib-|" \
     "$ROOT/ports/ripgrep/cargo-config.toml" >"$RG/.cargo/config.toml"

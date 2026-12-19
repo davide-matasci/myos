@@ -22,8 +22,8 @@
 # __cxa_thread_atexit_impl it calls); and LLVM's config.guess, which the
 # runtimes' CMake asks for the system it runs on, knows myos.
 #
-# On myos itself (scripts/self-host-toolchain.sh): for the arch it runs
-# on, with the llvm app's clang and the cmake and samurai apps.
+# On myos itself: for the arch it runs
+# on, with native clang and the cmake and samurai apps.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"

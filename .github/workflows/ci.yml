@@ -5,27 +5,16 @@ on:
     branches: [master, main]
   pull_request:
     branches: [master, main]
-    # `labeled`: adding `ci:full`, `ci:self-host` or `ci:prerelease` runs CI
+    # `labeled`: adding `ci:full` or `ci:prerelease` runs CI
     # again with the label in force; other labels start a run whose jobs are
     # all skipped.
     types: [opened, synchronize, reopened, labeled]
   schedule:
-    # Daily: every boot test (a pull request runs what its change needs)
-    # but what myos builds of itself: the system, a quarter of an hour, and
-    # the compilers, hours on a runner.
-    - cron: '0 0 2-31 * *'
-    # Monthly, in the daily run's place on the 1st: those too (the
-    # `self-host`, `toolchain` and `toolchain-rust` boots, docs/testing.md). The runtime
-    # job below knows the run by this line: change both together.
-    - cron: '0 0 1 * *'
+    - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       full_boot:
         description: Run every boot test
-        type: boolean
-        default: false
-      self_host:
-        description: Build myos and the compilers on myos too (hours)
         type: boolean
         default: false
 
@@ -35,7 +24,7 @@ on:
 # A label that changes nothing gets a group of its own (its run id), so it
 # does not cancel the pull request's run in progress.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease') && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:prerelease') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -57,7 +46,7 @@ jobs:
   ports:
     if: >-
       (github.event_name == 'pull_request' &&
-       (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease')) ||
+       (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:prerelease')) ||
       (github.event_name == 'workflow_dispatch' &&
        github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main')
     permissions:
@@ -89,7 +78,7 @@ jobs:
   # check takes three minutes, and the build and the boots wait for
   # nothing it says.
   posix-sh:
-    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:self-host' || github.event.label.name == 'ci:prerelease'
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:prerelease'
     runs-on: ubuntu-latest
     # In the container for its sh and the shells the check asks (yash).
     container:
@@ -118,7 +107,6 @@ jobs:
     uses: ./.github/workflows/ci-runtime.yml
     with:
       full_boot: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_boot) }}
-      self_host: ${{ github.event.schedule == '0 0 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.self_host) || contains(github.event.pull_request.labels.*.name, 'ci:self-host') }}
       registry_push: false
     secrets: inherit
 
@@ -136,6 +124,5 @@ jobs:
     uses: ./.github/workflows/ci-runtime.yml
     with:
       full_boot: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_boot) }}
-      self_host: ${{ github.event.schedule == '0 0 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.self_host) }}
       registry_push: true
     secrets: inherit

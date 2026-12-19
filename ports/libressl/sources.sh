@@ -8,7 +8,7 @@
 # `endif`) resolved for the CONDITIONs given as true and the `include`
 # directives of files next to it followed. It stands in for configure,
 # which a cross build for newlib cannot run (ports/libressl/build.sh); in
-# sh, so that the build runs on myos too (scripts/self-host.sh).
+# sh, so that the build runs on myos too.
 set -eu
 
 # The lines of FILE, an included file's in place of its `include`.

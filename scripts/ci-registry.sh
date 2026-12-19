@@ -211,7 +211,7 @@ repo_lower() {
 
 registry_ref() {
   # GHCR repository names must be lowercase; stamp hashes may contain hex.
-  # A piece's `:` is a `-` (ci-llvm-x86_64).
+  # A piece's `:` is a `-` (ci-name-x86_64).
   printf 'ghcr.io/%s/ci-%s:%s' "$(repo_lower)" "$(lower "$1" | tr : -)" "$2"
 }
 

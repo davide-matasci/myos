@@ -52,7 +52,7 @@ EOF
 # current there when its outputs exist, with no cache key, which is of
 # the build machine's tools (awk, GNU sort and find); it is built for the
 # arch myos runs on, and newlib is the system's (the tcc app's tree, which
-# scripts/self-host.sh lays at target/newlib-<arch>).
+# a native build stages at target/newlib-<arch>).
 
 # How many compilers to run at once.
 myos_nproc() {
@@ -398,9 +398,7 @@ MYOS_DMENU_VERSION="$MYOS_ROOT/target/.myos-dmenu-version"
 MYOS_X11_XFT_VERSION="$MYOS_ROOT/target/.myos-x11-xft-version"
 MYOS_X11_APPS_VERSION="$MYOS_ROOT/target/.myos-x11-apps-version"
 MYOS_X11_DEV_VERSION="$MYOS_ROOT/target/.myos-x11-dev-version"
-MYOS_LLVM_DEV_VERSION="$MYOS_ROOT/target/.myos-llvm-dev-version"
 MYOS_X11_FONTS_VERSION="$MYOS_ROOT/target/.myos-x11-fonts-version"
-MYOS_MYOS_SRC_VERSION="$MYOS_ROOT/target/.myos-myos-src-version"
 MYOS_ZLIB_VERSION="$MYOS_ROOT/target/.myos-zlib-version"
 MYOS_LIBRESSL_VERSION="$MYOS_ROOT/target/.myos-libressl-version"
 MYOS_PCRE2_VERSION="$MYOS_ROOT/target/.myos-pcre2-version"
@@ -1563,24 +1561,6 @@ myos_x11_fonts_is_current() {
     && [ -f "$MYOS_ROOT/target/x11-fonts/DejaVuSansMono.ttf" ]
 }
 
-# The source of the system as a package (packages/myos-src): every
-# checked-in file is in it, so every one is in its key. (safe.directory:
-# git refuses a checkout another user owns, CI's container.)
-myos_myos_src_version_hash() (
-  h="$(
-    cd "$MYOS_ROOT" && git -c safe.directory="$MYOS_ROOT" ls-files -z \
-      | xargs -0 sha256sum | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-myos_myos_src_is_current() {
-  [ -f "$MYOS_MYOS_SRC_VERSION" ] \
-    && [ "$(cat "$MYOS_MYOS_SRC_VERSION")" = "$(myos_myos_src_version_hash)" ] \
-    && [ -f "$MYOS_ROOT/target/myos-src/Cargo.toml" ] \
-    && [ -d "$MYOS_ROOT/target/myos-src/vendor" ]
-}
-
 myos_dwm_version_hash() (
   h="$(
     {
@@ -1714,28 +1694,6 @@ myos_x11_dev_is_current() (
     || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/x11-dev-${arch}/lib/x11/lib/libX11.a" ] || return 1
-  done
-)
-
-# The llvm port's development tree as a package: nothing but that port's
-# outputs and the staging script.
-myos_llvm_dev_version_hash() (
-  h="$(
-    {
-      myos_dep_hash llvm
-      find "$(myos_port_dir llvm-dev)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-    } | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-myos_llvm_dev_is_current() (
-  [ -f "$MYOS_LLVM_DEV_VERSION" ] \
-    && [ "$(cat "$MYOS_LLVM_DEV_VERSION")" = "$(myos_llvm_dev_version_hash)" ] \
-    || return 1
-  for arch in x86_64 aarch64 riscv64; do
-    [ -f "$MYOS_ROOT/target/llvm-dev-${arch}/llvm-config" ] || return 1
   done
 )
 
@@ -2229,86 +2187,6 @@ myos_libsoup_is_current() (
     || return 1
   for arch in x86_64 aarch64 riscv64; do
     [ -f "$MYOS_ROOT/target/libsoup-mlibc-${arch}/lib/libsoup-3.0.a" ] || return 1
-  done
-)
-
-# LLVM's compiler on myos (packages/llvm), against mlibc and libc++: its
-# patches and scripts, the LLVM pin (toolchain/libcxx's: one version in
-# the tree), and the whole of mlibc and libc++, which the program links
-# and whose development files the package ships; the cross compilers its
-# build writes.
-myos_llvm_version_hash() (
-  h="$(
-    {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
-      sha256sum "$MYOS_ROOT/toolchain/libcxx/versions.env"
-      # Not its tests nor its notes: neither is in what is built, and
-      # a rebuild is hours.
-      find "$(myos_port_dir llvm)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-        _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-# Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
-# arches MYOS_LLVM_ARCHES lists (all by default).
-if myos_self_host; then
-  MYOS_LLVM_ARCHES="$(uname -m)"
-fi
-MYOS_LLVM_ARCHES="${MYOS_LLVM_ARCHES:-x86_64 aarch64 riscv64}"
-myos_llvm_is_current() (
-  h="$(myos_self_host || myos_llvm_version_hash)"
-  for arch in $MYOS_LLVM_ARCHES; do
-    stamp="$MYOS_ROOT/target/.myos-llvm-${arch}-version"
-    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
-    [ -f "$MYOS_ROOT/target/llvm-${arch}/bin/llvm" ] || return 1
-  done
-)
-
-# The Rust compiler and cargo for myos (packages/rustc): the pinned
-# nightly (its source is that nightly's tarball), the port's pin, patches
-# and scripts, the std's sources (its wiring is applied to the compiler's
-# library/ and its libc patch to the vendored crate), and the whole of
-# what the programs link: mlibc, libc++, LibreSSL and the llvm port's
-# LLVM libraries; the cross compilers its build writes.
-myos_rustc_version_hash() (
-  h="$(
-    {
-      myos_dep_hash mlibc
-      myos_dep_hash libcxx
-      myos_dep_hash libressl mlibc
-      myos_dep_hash llvm
-      myos_sysroot_version_hash
-      sha256sum "$MYOS_ROOT/rust-toolchain.toml"
-      # Not its tests nor its notes: neither is in what is built, and
-      # a rebuild is hours.
-      find "$(myos_port_dir rustc)" -type f ! -name test.sh ! -name README.md -print0 2>/dev/null \
-        | sort -z | xargs -0 sha256sum
-      myos_fn_source myos_mlibc_cflags myos_libcxx_cxxflags myos_write_cross_cc myos_write_cross_cxx \
-        _myos_write_cross_driver myos_sh_quote
-    } | myos_hash
-  )"
-  printf '%s' "$h"
-)
-
-# Built an arch at a time (PORT_ARCH_JOBS): a stamp per arch, for the
-# arches MYOS_RUSTC_ARCHES lists (all by default).
-if myos_self_host; then
-  MYOS_RUSTC_ARCHES="$(uname -m)"
-fi
-MYOS_RUSTC_ARCHES="${MYOS_RUSTC_ARCHES:-x86_64 aarch64 riscv64}"
-myos_rustc_is_current() (
-  h="$(myos_self_host || myos_rustc_version_hash)"
-  for arch in $MYOS_RUSTC_ARCHES; do
-    stamp="$MYOS_ROOT/target/.myos-rustc-${arch}-version"
-    myos_self_host || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$h" ]; } || return 1
-    [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/rustc" ] || return 1
-    # No cargo from a build on myos yet (packages/rustc/build.sh).
-    myos_self_host || [ -f "$MYOS_ROOT/target/rustc-${arch}/bin/cargo" ] || return 1
   done
 )
 

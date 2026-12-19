@@ -107,7 +107,7 @@ path in the image:
 | `manifest:<target file>:<dir>` | every `name:/path/to/elf` line of the manifest as `<dir>/<name>` (ubase) |
 | `multicall:<elf>:<manifest>:<dir>` | the ELF once, every name of the manifest hard-linked to it (sbase, uutils coreutils) |
 | `tree:<target dir>:<dir>` | a directory tree, keeping the host exec bits (without its dot files, `.la` and `.txt` files) |
-| `source:<target dir>:<dir>` | a directory tree with every file in it: a source tree (`packages/myos-src`) |
+| `source:<target dir>:<dir>` | a directory tree with every file in it: including dot files and CMake templates |
 
 A missing source file fails the build: the packer never silently leaves a
 file out. The kernel embeds no program; every one, `init` included,
@@ -115,7 +115,7 @@ comes from the initramfs.
 
 ### Ports built an arch at a time
 
-A port with `PORT_ARCH_JOBS=1` (`llvm`, `rustc`) is built by CI as
+A port with `PORT_ARCH_JOBS=1` is built by CI as
 `<name>:<arch>`, one job per arch, with `MYOS_<NAME>_ARCHES` set to that
 arch (the name in capitals, `-` as `_`). Its script builds the arches
 the variable lists (all by default) and writes a stamp per arch. The
@@ -125,12 +125,8 @@ while it lacks it too waits for those jobs in the plan's second stage
 (`ports-after` in `ci-ports.yml`, "Cache keys" below), instead of
 building it in its own job; so its arches are always in the first stage,
 their key known or not. The exception is one built against another
-(`rustc` against `llvm`'s libraries): its arches wait for the second
+per-arch dependency: its arches wait for the second
 stage too, when the registry lacks the other's.
-
-The keys of the two compilers (`myos_llvm_version_hash`,
-`myos_rustc_version_hash`) leave their `test.sh` and `README.md` out:
-neither is in what is built, and a rebuild is one to two hours an arch.
 
 ## Cache keys
 

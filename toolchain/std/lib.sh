@@ -7,10 +7,8 @@ set -euo pipefail
 MYOS_ROOT="${ROOT:-${MYOS_ROOT:?set ROOT to the checkout before sourcing this file}}"
 export MYOS_ROOT
 
-# A build on myos itself (scripts/self-host.sh sets MYOS_SELF_HOST), with
-# the rustc app's cargo and rustc, which are the pinned nightly's: std is
-# built for the arch myos runs on, from the patched library the myos-src
-# package carries (target/rust-std-patch), with no network. What is built
+# With MYOS_SELF_HOST set, build std offline for the current architecture
+# from target/rust-std-patch using the installed nightly. An output
 # is current when it exists: the stamps' hashes are of the build
 # machine's tools (awk, GNU sort).
 myos_self_host() {
@@ -47,7 +45,7 @@ MYOS_USER_TRIPLES="x86_64-unknown-myos aarch64-unknown-myos riscv64-unknown-myos
 MYOS_MLIBC_TRIPLES="x86_64-unknown-myos-mlibc aarch64-unknown-myos-mlibc riscv64-unknown-myos-mlibc"
 # The targets std is prebuilt for.
 MYOS_SYSROOT_TRIPLES="$MYOS_USER_TRIPLES $MYOS_MLIBC_TRIPLES"
-# On myos: the one of the arch, on the kernel's calls (the rustc app has
+# On myos: the one of the arch, on the kernel's calls (the installed compiler has
 # the std of its own target, the mlibc one).
 if myos_self_host; then
   MYOS_USER_TRIPLES="$(uname -m)-unknown-myos"

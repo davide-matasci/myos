@@ -11,11 +11,10 @@ if myos_newlib_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the source is the tree's, the myos-src
-# package's: fetched and patched where the package was built.
+# On myos the source must already be patched.
 if myos_self_host; then
   [ -f "$ROOT/target/newlib-src/libgloss/myos/hooks.c" ] \
-    || { echo "error: no patched newlib at target/newlib-src (the myos-src package's tree has it)" >&2; exit 1; }
+    || { echo "error: no patched newlib at target/newlib-src" >&2; exit 1; }
 else
   "$ROOT/toolchain/newlib/fetch.sh"
   "$ROOT/toolchain/newlib/patch.sh"

@@ -11,7 +11,7 @@
 #
 # MYOS_LIBRESSL_ARCHES and MYOS_LIBRESSL_LIBCS name what to build, all of it
 # by default (scripts/myos-c-userspace-lib.sh). On myos
-# (scripts/self-host.sh) that is the arch it runs on, against newlib: what
+# that is the arch it runs on, against newlib: what
 # user/tls links.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

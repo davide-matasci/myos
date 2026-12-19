@@ -2,7 +2,7 @@
 //!
 //! The initramfs of a system that rebuilt part of itself: the archive BASE
 //! (the running system's, `/proc/boot/initramfs`) with what a build of the
-//! tree SRC on myos made (`scripts/self-host.sh`: every module, every
+//! tree SRC on myos made (every module, every
 //! `no_std` program and the `std` ones, under `SRC/target`) in place of
 //! the base's files of those names, written to OUT as the kernel takes a boot archive
 //! (`kernel/src/fs/zstd.rs`: one zstd frame with its size and a checksum).

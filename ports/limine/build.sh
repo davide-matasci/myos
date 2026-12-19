@@ -12,7 +12,7 @@ if myos_limine_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the source is the myos-src package's.
+# On myos the source is already prepared.
 myos_self_host || "$HERE/fetch.sh"
 "$ROOT/toolchain/newlib/build.sh"
 export PATH="$ROOT/target/newlib-bin:$PATH"

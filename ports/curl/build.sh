@@ -32,7 +32,7 @@ pack_curl_aliases() (
 ensure_ca_bundle() (
   ca="$ROOT/target/cacert.pem"
   [ -f "$ca" ] && return 0
-  # On myos (scripts/self-host.sh), the system's.
+  # On myos, the system's.
   if myos_self_host; then
     cp /lib/cacert.pem "$ca"
     return 0
@@ -47,7 +47,7 @@ if myos_curl_elfs_current; then
   exit 0
 fi
 
-# On myos the source is the myos-src package's.
+# On myos the source is already prepared.
 if myos_self_host; then
   ensure_ca_bundle
 else
