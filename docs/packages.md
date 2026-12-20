@@ -86,6 +86,30 @@ commit date in UTC), its commit and its syscall **ABI**
   index whose ABI is above the system's, because its programs could call
   syscalls this kernel lacks.
 
+### Per-package compatibility
+
+A mirror can combine apps with different requirements. In a prepared
+checkout, set `PORT_REQUIRES="abi=96 mlibc=1"` in a port descriptor to
+request the shared runtime as well as the syscall table. Omit `mlibc`
+for a static app. A package that builds loadable modules can also declare
+`modules=74`. Use the values for the interfaces the package depends on.
+
+When any descriptor uses this field, the packer adds `per_package=1` to
+the index header and appends space-separated requirements after each
+row's dependency field. Rows without declarations default to the build's
+syscall ABI. The installer checks the requested packages and their runtime
+dependencies before downloads. It accepts a system with at least the
+requested syscall count and requires exact matches for any named shared
+mlibc and module interfaces. A missing or unknown requirement fails
+closed. Existing mirrors without the marker retain the header check.
+Use an updated installer for mixed mirrors. Older installers only know
+the header check.
+
+The image publishes all three values in `/lib/myos-release`. Bump
+`MLIBC_ABI` in `src/release.rs` if the shared loader or libc breaks binary
+compatibility. The module version comes from `modules/abi` and the
+syscall count comes from the kernel.
+
 ### Versions
 
 The version is the index's: the build's input hash. `ROOT/<name>` is a
@@ -189,7 +213,7 @@ included, so the mechanism is tested while a port is in the image.
 | File | Content |
 |------|---------|
 | `<arch>-<name>.tar.gz` | reproducible ustar: the port's files at their image paths and the manifest `app`. A multicall program's aliases are relative symlinks, since the tmpfs has no hard links |
-| `<arch>-index.txt` | a header, `# myos release=<YYYYMMDDHHMM> commit=<short hash> abi=<syscall count>`, then `name version size sha256 file deps` per package; `deps` is comma separated (`x11-libs@88095b575f5d`) or `-` |
+| `<arch>-index.txt` | a header, `# myos release=<YYYYMMDDHHMM> commit=<short hash> mlibc=<version> modules=<version> abi=<syscall count>`, then `name version size sha256 file deps` per package; `deps` is comma separated (`x11-libs@88095b575f5d`) or `-` |
 | `<arch>-boot.txt` | the release's boot files, for `get-myos --upgrade` and `--install` (`docs/install.md`) |
 | `<arch>-kernel`, `<arch>-initramfs` | the kernel and the initramfs of a default build (no Linux layer) |
 | `<arch>-packages.txt` | the names of the ports the image does not carry: what there is to install |

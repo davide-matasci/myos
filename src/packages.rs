@@ -59,7 +59,13 @@ pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
     std::fs::create_dir_all(&out).expect("create target/packages");
     let all = ports::load_all(manifest_dir);
     check_rdeps(&all);
-    let mut index = format!("# myos {}", Release::of_build(manifest_dir).text());
+    let release = Release::of_build(manifest_dir);
+    let mixed = all.iter().any(|p| !p.requires.is_empty());
+    let mut index = format!("# myos {}", release.text());
+    if mixed {
+        index.pop();
+        index.push_str(" per_package=1\n");
+    }
     // The ports the image lacks: what `get-myos` is for, and what the full
     // boot test installs.
     let mut packages = String::new();
@@ -76,7 +82,16 @@ pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
         }
         pack(manifest_dir, &out, arch, &all, port, &mut built);
         if let Some((line, _)) = built.get(&port.name) {
-            index.push_str(line);
+            index.push_str(line.trim_end());
+            if mixed {
+                if port.requires.is_empty() {
+                    index.push_str(&format!(" abi={}", release.abi));
+                } else {
+                    index.push(' ');
+                    index.push_str(&port.requires.join(" "));
+                }
+            }
+            index.push('\n');
         }
     }
     std::fs::write(out.join(format!("{arch}-index.txt")), index).expect("write package index");

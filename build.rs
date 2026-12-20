@@ -67,6 +67,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/initramfs.rs");
     println!("cargo:rerun-if-changed=src/ports.rs");
     println!("cargo:rerun-if-changed=src/release.rs");
+    println!("cargo:rerun-if-changed=modules/abi/src/lib.rs");
+    println!("cargo:rerun-if-changed=kernel/src/user/syscall.rs");
     // lib/myos-release names the commit: a new commit or checkout re-packs.
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/logs/HEAD");

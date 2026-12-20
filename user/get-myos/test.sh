@@ -11,9 +11,42 @@
 # the mirror and, in every mode, with --local from the running system.
 release_file() {
 	cat /lib/myos-release
-	grep -q '^release=[0-9]* commit=[0-9a-f]* abi=[0-9][0-9]*$' /lib/myos-release
+	grep -q '^release=[0-9]* commit=[0-9a-f]* mlibc=[0-9][0-9]* modules=[0-9][0-9]* abi=[0-9][0-9]*$' /lib/myos-release
 }
 t -t smoke release release_file
+
+# A mixed mirror can serve one application even when another requires
+# newer syscalls. Check dependencies too, including already cached apps.
+get_myos_abi() {
+	R=/tmp/get-myos-abi
+	rm -rf "$R"
+	mkdir -p "$R/.get-myos/pkgs" "$R/good-abcdef12" || return 1
+	echo abcdef12 > "$R/.get-myos/pkgs/good"
+	abi=$(sed 's/.*abi=//' /lib/myos-release)
+	mlibc=$(sed 's/.*mlibc=\([0-9]*\).*/\1/' /lib/myos-release)
+	modules=$(sed 's/.*modules=\([0-9]*\).*/\1/' /lib/myos-release)
+	cat > "$R/.get-myos/index" <<EOF
+# myos release=1 commit=12345678 abi=999999 per_package=1
+good abcdef12 1 0 good.tar.gz - abi=$abi mlibc=$mlibc modules=$modules
+future abcdef12 1 0 future.tar.gz - abi=999999
+loader abcdef12 1 0 loader.tar.gz - abi=1 mlibc=999999
+module abcdef12 1 0 module.tar.gz - abi=1 modules=999999
+parent abcdef12 1 0 parent.tar.gz loader@abcdef12 abi=1
+invalid abcdef12 1 0 invalid.tar.gz - abi=bad
+EOF
+	get-myos -r "$R" good || return 1
+	for name in future loader module parent invalid; do
+		if get-myos -r "$R" "$name" > "$R/log" 2>&1; then return 1; fi
+		grep -q -e 'requires' -e 'invalid package requirement' "$R/log" || return 1
+	done
+	grep -v '^#' "$R/.get-myos/index" > "$R/rows"
+	echo '# myos release=1 commit=12345678 abi=999999' > "$R/.get-myos/index"
+	cat "$R/rows" >> "$R/.get-myos/index"
+	if get-myos -r "$R" good > "$R/log" 2>&1; then return 1; fi
+	grep -q 'newer myos' "$R/log" || return 1
+	rm -rf "$R"
+}
+t -t smoke get_myos_abi get_myos_abi
 
 get_myos_list() {
 	get-myos -m $MIRROR -l > /tmp/get-myos-list || return 1

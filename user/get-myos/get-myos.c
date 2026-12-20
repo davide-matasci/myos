@@ -199,6 +199,8 @@ static void field_of(const char *line, const char *key, char *out, size_t cap) {
 
 /* The index header, "# myos release=... commit=... abi=...": release and
  * abi, "" each when the index has no header (an older build's). */
+static int per_package;
+
 static void index_release(char *release, size_t rcap, char *abi, size_t acap) {
     char index[PATH_MAX_GV], line[256];
     release[0] = abi[0] = '\0';
@@ -207,6 +209,9 @@ static void index_release(char *release, size_t rcap, char *abi, size_t acap) {
         return;
     }
     if (fgets(line, sizeof line, f) != NULL && strncmp(line, "# myos ", 7) == 0) {
+        char mode[8];
+        field_of(line + 7, "per_package", mode, sizeof mode);
+        per_package = strcmp(mode, "1") == 0;
         field_of(line + 7, "release", release, rcap);
         field_of(line + 7, "abi", abi, acap);
     }
@@ -215,6 +220,8 @@ static void index_release(char *release, size_t rcap, char *abi, size_t acap) {
 
 /* The running system's release file, written by the image build:
  * "release=... commit=... abi=..."; abi is "" when the image has none. */
+static char system_abi[16], system_mlibc[16], system_modules[16];
+
 static void system_release(char *release, size_t rcap, char *abi, size_t acap) {
     char line[256];
     release[0] = abi[0] = '\0';
@@ -225,6 +232,8 @@ static void system_release(char *release, size_t rcap, char *abi, size_t acap) {
     if (fgets(line, sizeof line, f) != NULL) {
         field_of(line, "release", release, rcap);
         field_of(line, "abi", abi, acap);
+        field_of(line, "mlibc", system_mlibc, sizeof system_mlibc);
+        field_of(line, "modules", system_modules, sizeof system_modules);
     }
     fclose(f);
 }
@@ -232,15 +241,18 @@ static void system_release(char *release, size_t rcap, char *abi, size_t acap) {
 /* The index's packages were built against a syscall ABI this kernel has:
  * the numbers only grow, so a greater one means calls the kernel lacks. */
 static int check_abi(void) {
-    char rel[32], abi[16], srel[32], sabi[16];
+    char rel[32], abi[16], srel[32];
     index_release(rel, sizeof rel, abi, sizeof abi);
-    system_release(srel, sizeof srel, sabi, sizeof sabi);
-    if (abi[0] == '\0' || sabi[0] == '\0') {
+    system_release(srel, sizeof srel, system_abi, sizeof system_abi);
+    if (per_package) {
+        return 0; /* queue_fetch checks the requested packages and their dependencies */
+    }
+    if (abi[0] == '\0' || system_abi[0] == '\0') {
         return 0; /* an older index or image: nothing to compare */
     }
-    if (atoi(abi) > atoi(sabi)) {
+    if (atoi(abi) > atoi(system_abi)) {
         say("the mirror's packages need a newer myos: syscall ABI ", abi, NULL);
-        return die("this system has ABI ", sabi);
+        return die("this system has ABI ", system_abi);
     }
     return 0;
 }
@@ -249,7 +261,40 @@ static int check_abi(void) {
  * separated, "-" (or absent, in an older index) for none. */
 typedef struct {
     char name[128], version[64], size[24], csum[72], file[160], deps[256];
+    char requires[96];
 } package;
+
+/* A newer syscall table covers the older numbers. Shared libc and kernel
+ * modules instead require exactly the interface they were built for. */
+static int compatible(const package *pkg) {
+    if (!per_package) {
+        return 0;
+    }
+    char text[sizeof pkg->requires];
+    strcpy(text, pkg->requires);
+    int seen = 0;
+    for (char *word = strtok(text, " "); word != NULL; word = strtok(NULL, " ")) {
+        char *value = strchr(word, '=');
+        if (value == NULL || value[1] == '0' || value[1] == '\0' ||
+            strspn(value + 1, "0123456789") != strlen(value + 1) || strlen(value + 1) > 9) {
+            return die("invalid package requirement for ", pkg->name);
+        }
+        *value++ = '\0';
+        if (strcmp(word, "abi") == 0) {
+            seen = 1;
+            if (atoi(system_abi) >= atoi(value)) {
+                continue;
+            }
+        } else if (strcmp(word, "mlibc") == 0 && strcmp(value, system_mlibc) == 0) {
+            continue;
+        } else if (strcmp(word, "modules") == 0 && strcmp(value, system_modules) == 0) {
+            continue;
+        }
+        say(pkg->name, " requires ", word);
+        return die("incompatible system, required version ", value);
+    }
+    return seen ? 0 : die("missing syscall ABI for ", pkg->name);
+}
 
 static int find_package(const char *want, package *pkg) {
     char index[PATH_MAX_GV], line[1024];
@@ -275,6 +320,11 @@ static int find_package(const char *want, package *pkg) {
             copy_field(fields[i], caps[i], p, n);
             p += n + (p[n] == ' ');
         }
+        n = strcspn(p, "\n");
+        if (n >= sizeof pkg->requires) {
+            break;
+        }
+        copy_field(pkg->requires, sizeof pkg->requires, p, n);
         if (pkg->deps[0] == '\0') {
             strcpy(pkg->deps, "-");
         }
@@ -1715,20 +1765,25 @@ static int fetch_status(const char *name) {
 /* Queue `want` and what it needs, each once, if install() would download
  * it: the index's version is not on disk yet. A name the index lacks or a
  * chain too long is install()'s to report. */
-static void queue_fetch(const char *want, int depth) {
+static int queue_fetch(const char *want, int depth) {
     package pkg;
     if (depth > MAX_DEPTH || find_package(want, &pkg) != 0 || !is_version(pkg.version)) {
-        return;
+        return 0;
+    }
+    if (compatible(&pkg) != 0) {
+        return 1;
     }
     for (int i = 0; i < fetch_n; i++) {
         if (strcmp(fetch_queue[i].name, pkg.name) == 0) {
-            return;
+            return 0;
         }
     }
     if (strcmp(pkg.deps, "-") != 0) {
         char dep[64], v[64];
         for (const char *p = pkg.deps; (p = next_need(p, dep, v)) != NULL;) {
-            queue_fetch(dep, depth + 1);
+            if (queue_fetch(dep, depth + 1) != 0) {
+                return 1;
+            }
         }
     }
     if (!has_version(pkg.name, pkg.version) && fetch_n < MAX_APPS) {
@@ -1736,19 +1791,22 @@ static void queue_fetch(const char *want, int depth) {
         fetch_ok[fetch_n] = 0;
         fetch_n++;
     }
+    return 0;
 }
 
 /* Download what installing `names` (and what they need) will want, JOBS
  * packages at a time, before install() records them one by one. Fewer
  * than two to download: install() does it, as before. */
-static void fetch_all(const char *const *names, int n) {
+static int fetch_all(const char *const *names, int n) {
     int first = fetch_n;
     for (int i = 0; i < n; i++) {
-        queue_fetch(names[i], 0);
+        if (queue_fetch(names[i], 0) != 0) {
+            return 1;
+        }
     }
     if (fetch_n - first < 2) {
         fetch_n = first;
-        return;
+        return 0;
     }
     /* The largest first: the run lasts at least as long as its largest
      * download, which should not start last (an insertion sort: a few
@@ -1797,6 +1855,7 @@ static void fetch_all(const char *const *names, int n) {
             }
         }
     }
+    return 0;
 }
 
 /* Bring `want` to the index's version: its dependencies first (depth
@@ -2007,7 +2066,9 @@ static int upgrade_all(void) {
         }
     }
     closedir(d);
-    fetch_all(ptrs, n);
+    if (fetch_all(ptrs, n) != 0) {
+        return 1;
+    }
     int rc = 0;
     for (int i = 0; rc == 0 && i < n; i++) {
         rc = install(ptrs[i], 0, 0);
@@ -2035,7 +2096,9 @@ static int sync_list(const char *file) {
     for (int i = 0; i < list.n; i++) {
         names[i] = list.a[i].name;
     }
-    fetch_all(names, list.n);
+    if (fetch_all(names, list.n) != 0) {
+        return 1;
+    }
     for (int i = 0; i < list.n; i++) {
         if (install(list.a[i].name, 0, 0) != 0) {
             return 1;
@@ -2347,7 +2410,9 @@ int main(int argc, char **argv) {
             rc = upgrade_all();
         }
         if (rc == 0) {
-            fetch_all((const char *const *)(argv + i), argc - i);
+            if (fetch_all((const char *const *)(argv + i), argc - i) != 0) {
+                return 1;
+            }
         }
         for (; rc == 0 && i < argc; i++) {
             rc = install(argv[i], 0, 1);

@@ -3,7 +3,7 @@
 // to know whether a mirror's packages fit the running system.
 //
 // ```text
-// release=202610050258 commit=edad890b abi=61
+// release=202610050258 commit=edad890b mlibc=1 modules=74 abi=96
 // ```
 //
 // - `release`: the committer date of `HEAD` in UTC, `YYYYMMDDHHMM`, so a
@@ -18,10 +18,16 @@
 use std::path::Path;
 use std::process::Command;
 
+// Bump on incompatible changes to the shared libc or its dynamic loader.
+// Static programs do not depend on this interface.
+pub const MLIBC_ABI: u32 = 1;
+
 pub struct Release {
     pub id: String,
     pub commit: String,
     pub abi: usize,
+    pub mlibc: u32,
+    pub modules: u32,
 }
 
 impl Release {
@@ -48,7 +54,13 @@ impl Release {
         let commit = git(&["rev-parse", "--short=8", "HEAD"])
             .or_else(|| std::env::var("GITHUB_SHA").ok().map(|s| s.chars().take(8).collect()))
             .unwrap_or_else(|| "unknown".to_string());
-        Release { id, commit, abi: syscall_abi(manifest_dir) }
+        let source = std::fs::read_to_string(manifest_dir.join("modules/abi/src/lib.rs"))
+            .expect("read the kernel module ABI");
+        let modules = source.lines()
+            .find_map(|line| line.strip_prefix("pub const ABI_VERSION: u32 = "))
+            .expect("module ABI constant")
+            .trim_end_matches(';').parse().expect("module ABI number");
+        Release { id, commit, abi: syscall_abi(manifest_dir), mlibc: MLIBC_ABI, modules }
     }
 
     /// The release of the images in `target/`: `target/myos-release`,
@@ -73,12 +85,21 @@ impl Release {
                 .find_map(|w| w.strip_prefix(name).and_then(|w| w.strip_prefix('=')))
                 .map(str::to_string)
         };
-        Some(Release { id: field("release")?, commit: field("commit")?, abi: field("abi")?.parse().ok()? })
+        Some(Release {
+            id: field("release")?,
+            commit: field("commit")?,
+            abi: field("abi")?.parse().ok()?,
+            mlibc: field("mlibc")?.parse().ok()?,
+            modules: field("modules")?.parse().ok()?,
+        })
     }
 
     /// The text of `lib/myos-release` and of the index header's fields.
     pub fn text(&self) -> String {
-        format!("release={} commit={} abi={}\n", self.id, self.commit, self.abi)
+        format!(
+            "release={} commit={} mlibc={} modules={} abi={}\n",
+            self.id, self.commit, self.mlibc, self.modules, self.abi
+        )
     }
 }
 
