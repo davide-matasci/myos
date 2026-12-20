@@ -62,6 +62,8 @@ pub struct Port {
     /// Packages this one needs on the running system (`PORT_RDEPS`):
     /// `get-myos` installs them first. Only a package can be one.
     pub rdeps: Vec<String>,
+    /// Runtime interface requirements for mixed-version mirrors.
+    pub requires: Vec<String>,
     /// Build script, repo-relative (`None`: nothing to build).
     pub build: Option<String>,
     /// Version stamp the build script writes, `target/`-relative
@@ -263,6 +265,7 @@ fn load_one(dir: &Path, role: Role) -> Option<Port> {
         core: get("PORT_CORE") == "1",
         deps: list("PORT_DEPS"),
         rdeps: list("PORT_RDEPS"),
+        requires: list("PORT_REQUIRES"),
         build,
         stamp,
         outputs: list("PORT_OUTPUTS"),
