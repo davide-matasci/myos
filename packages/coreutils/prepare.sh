@@ -15,7 +15,7 @@ FETCH_DIR="$ROOT/target/crate-fetch-coreutils"
 NIGHTLY="${MYOS_NIGHTLY:-nightly-2026-07-26}"
 
 # cargo of the pinned nightly: rustup's, or on myos (MYOS_SELF_HOST) the
-# rustc app's, which is that one.
+# installed compiler's.
 nightly_cargo() {
   if [ -n "${MYOS_SELF_HOST-}" ]; then
     cargo "$@"

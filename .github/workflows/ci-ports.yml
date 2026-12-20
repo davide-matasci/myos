@@ -78,6 +78,8 @@ jobs:
       newlib: ${{ steps.plan.outputs.newlib }}
     steps:
       - uses: actions/checkout@v6
+      - name: Check cache restores offline
+        run: ./scripts/check-ci-registry.sh
       - name: What the registry lacks
         id: plan
         env:
@@ -235,7 +237,7 @@ jobs:
         with:
           pattern: ci-store-*
           path: target/ci-store
-          merge-multiple: true
+          merge-multiple: false
 
       - name: Build port (${{ matrix.port }})
         env:
@@ -284,7 +286,7 @@ jobs:
         with:
           pattern: ci-store-*
           path: target/ci-store
-          merge-multiple: true
+          merge-multiple: false
       - name: What the registry still lacks
         id: plan
         env:
@@ -347,7 +349,7 @@ jobs:
         with:
           pattern: ci-store-*
           path: target/ci-store
-          merge-multiple: true
+          merge-multiple: false
 
       - name: Build port (${{ matrix.port }})
         env:

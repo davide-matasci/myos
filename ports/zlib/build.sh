@@ -17,7 +17,7 @@ if myos_zlib_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the source is the myos-src package's, and
+# On myos the source is already prepared, and
 # the library is built against newlib alone: what get-myos links.
 libcs="newlib mlibc"
 if myos_self_host; then

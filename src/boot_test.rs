@@ -146,7 +146,7 @@ pub enum Mode {
     /// disk: it comes up from slot a (`run.sh installed`).
     Installed,
     /// A boot of the disk whose kernel `self_kernel` replaced with the one
-    /// it built on myos (`packages/myos-src/test.sh`): the system comes up
+    /// it built on myos: the system comes up
     /// on it (`run.sh selfbuilt`).
     SelfBuilt,
 }

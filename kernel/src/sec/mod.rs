@@ -233,7 +233,7 @@ pub fn may_rename(old: &str, old_ns: Option<Rights>, new: &str, new_ns: Option<R
             if crate::fs::stat(&from).is_some_and(|st| st.mode & crate::fs::S_IFMT == S_IFDIR) {
                 todo.push(sub);
             }
-            // A syscall masks interrupts. Walking myos-src on ext2 can
+            // A syscall masks interrupts. Walking a large source tree on ext2 can
             // take over ten seconds (CI 2798). Let ticks in between
             // entries, after stat has dropped the filesystem locks.
             // The caller keeps its tree guard across the whole walk.

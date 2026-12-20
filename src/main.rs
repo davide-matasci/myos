@@ -342,16 +342,11 @@ fn write_nvme_blk_image() {
 /// The scratch disk: a second NVMe controller (`/dev/nvme1n1/`), sparse
 /// (only what is written takes space) and recreated every boot with a GPT
 /// for the partition tests (`write_scratch_gpt_image`). Room for a big
-/// filesystem on the whole disk (an Alpine root with a toolchain; the
-/// compilers as apps, the system's source and a build of the kernel,
-/// `packages/myos-src`).
+/// filesystem on the whole disk, including Alpine with a toolchain.
 const SCRATCH_BYTES: u64 = 8 << 30;
 
 /// The scratch disk's size: [`SCRATCH_BYTES`], or `$MYOS_SCRATCH_GIB` for
-/// the boot that builds the Rust compiler on myos (CI's toolchain-rust
-/// boot, scripts/ci-select.py): its build tree alone is larger, every
-/// library in it two or three times, since Rust's build system copies
-/// what it cannot hard-link and myos has no hard links.
+/// workloads that need more space.
 fn scratch_bytes() -> u64 {
     std::env::var("MYOS_SCRATCH_GIB").ok().and_then(|g| g.parse::<u64>().ok()).map_or(SCRATCH_BYTES, |g| g << 30)
 }
@@ -949,9 +944,7 @@ fn qemu_test_uefi(disk: &Path) -> std::process::Child {
         .arg("-m")
         // 4608: UEFI+GOP leaves less usable RAM than BIOS at the same -m.
         // Keep ~512 MiB above BIOS 4096 for GOP / OVMF overhead.
-        // `$MYOS_X86_MEM` (MiB): more, for the boot that builds the Rust
-        // compiler on myos (four rustc at a time on its largest crates;
-        // CI's toolchain-rust boot, scripts/ci-select.py).
+        // MYOS_X86_MEM overrides the default in MiB.
         .arg(std::env::var("MYOS_X86_MEM").ok().filter(|m| !m.is_empty()).unwrap_or("4608".into()))
         .arg("-smp")
         .arg({

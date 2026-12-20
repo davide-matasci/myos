@@ -9,12 +9,10 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 
 PATCH_DIR="${PATCH_DIR:-$ROOT/target/rust-std-patch/library}"
 
-# On myos (scripts/self-host.sh) the patched library is the tree's (the
-# myos-src package's, as the lines below left it where the package was
-# built), and the sysroot is it and the rustc app's own libraries: what a
-# build script is compiled against, and the linker.
+# On myos use the prepared library tree with the installed host libraries
+# and linker.
 if myos_self_host; then
-  [ -f "$PATCH_DIR/Cargo.lock" ] || { echo "error: no patched library at $PATCH_DIR (the myos-src package's tree has it)" >&2; exit 1; }
+  [ -f "$PATCH_DIR/Cargo.lock" ] || { echo "error: no patched library at $PATCH_DIR" >&2; exit 1; }
   real="$(rustc --print sysroot)"
   host="$(rustc -vV | sed -n 's/^host: //p')"
   rm -rf "$MYOS_SYSROOT"

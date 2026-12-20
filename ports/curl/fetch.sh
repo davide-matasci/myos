@@ -21,8 +21,7 @@ download() (
 )
 
 mkdir -p "$ROOT/target"
-# myos-src ships the sources alone. A build on myos takes the CA bundle
-# from the running system, so preparing that package need not fetch it.
+# Source-only builds take the CA bundle from the running system.
 ca="$ROOT/target/cacert.pem"
 if [ "${1:-}" != --source-only ] && [ ! -f "$ca" ]; then
   echo "fetch CA bundle"

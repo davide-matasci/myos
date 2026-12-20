@@ -13,8 +13,7 @@ if myos_sbase_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the tree is the myos-src package's,
-# prepared where the package was built, as newlib's source is.
+# On myos the source is already prepared.
 myos_self_host || "$ROOT/ports/sbase/prepare.sh"
 # sbase compiles newlib's regex sources (REGEX_SRCS) directly from the
 # newlib source tree, so the source must be present even when newlib

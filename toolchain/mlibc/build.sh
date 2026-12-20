@@ -27,8 +27,7 @@ myos_ensure_llvm_bin
 AR_BIN="$(command -v llvm-ar 2>/dev/null || echo ar)"
 STRIP_BIN="$(command -v llvm-strip 2>/dev/null || echo strip)"
 
-# On myos (scripts/self-host.sh) the source is the myos-src package's,
-# fetched and patched where the package was built.
+# On myos the source is already prepared.
 if ! myos_self_host; then
   "$HERE/fetch.sh"
   "$HERE/patch.sh"

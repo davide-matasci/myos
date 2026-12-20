@@ -12,6 +12,5 @@ run-myos meson setup build
 run-myos meson:ninja -C build
 ```
 
-`scripts/self-host.sh` builds mlibc with it (`docs/userspace.md`,
-"Building myos on myos"). The release is fetched at build time
+The release is fetched at build time
 (`versions.env`); nothing is patched and nothing is compiled.

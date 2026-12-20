@@ -15,7 +15,7 @@ if myos_pcre2_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) the source is the myos-src package's, and
+# On myos the source is already prepared, and
 # the library is ripgrep's: against newlib, for the arch it runs on.
 libcs="newlib mlibc"
 if myos_self_host; then

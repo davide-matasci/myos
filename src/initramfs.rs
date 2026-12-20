@@ -514,14 +514,14 @@ pub fn build_boot_archives(
 }
 
 /// The ports of the image a build on myos makes, by their own build
-/// scripts (`scripts/self-host.sh` has the same names): C against newlib,
+/// scripts: C against newlib,
 /// ripgrep, a `std` program with C in it (PCRE2), and mlibc, whose shared
 /// objects are the image's (`/lib/ld.so`, `/lib/libc.so`).
 #[allow(dead_code)]
 const BUILT_ON_MYOS: [&str; 9] =
     ["oksh", "sbase", "ubase", "dropbear", "curl", "limine", "get-myos", "ripgrep", "mlibc"];
 
-/// What a build on myos makes of the tree (`scripts/self-host.sh`): every
+/// What a build on myos makes of the tree: every
 /// module (`lib/modules/<name>`), every `no_std` program of the image
 /// (the `user` ports' files), the `std` ones, the C ones (`user/c`:
 /// sec, play, battery) and the files of the ports in [`BUILT_ON_MYOS`],

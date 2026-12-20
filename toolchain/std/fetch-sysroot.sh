@@ -14,7 +14,7 @@ if myos_sysroot_is_current; then
   exit 0
 fi
 
-# On myos (scripts/self-host.sh) it is built, from the tree.
+# On myos it is built, from the tree.
 if myos_self_host; then
   exec "$ROOT/toolchain/std/build-sysroot.sh"
 fi

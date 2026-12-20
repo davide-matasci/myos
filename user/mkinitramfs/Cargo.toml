@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
-description = "The initramfs of a system that rebuilt part of itself (scripts/self-host.sh)."
+description = "The initramfs of a system that rebuilt part of itself."
 
 [dependencies]
 # The kernel's decoder of the boot archives (kernel/src/fs/zstd.rs), and

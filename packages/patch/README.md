@@ -1,10 +1,7 @@
 # patch
 
 OpenBSD's [patch](https://man.openbsd.org/patch.1), against mlibc: what
-the fetch and prepare scripts apply a `*.myos.patch` with. With it the
-sources of a build on myos are patched there, from a plain checkout
-(`scripts/self-host-sources.sh`; `docs/userspace.md`, "Building myos on
-myos").
+the fetch and prepare scripts apply a `*.myos.patch` with.
 
 ```sh
 get-myos patch

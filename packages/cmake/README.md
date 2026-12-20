@@ -1,13 +1,10 @@
 # CMake
 
 CMake for myos: the program and its modules, an app
-(`get-myos cmake`). What LLVM's projects are configured with, so what
-myos needs to build its C++ runtimes and its compiler on itself
-(`docs/userspace.md`, "Building myos on myos"); samurai is its ninja
-(`packages/samurai`) and the `llvm` app its compiler:
+(`get-myos cmake`). It uses samurai as its Ninja implementation.
 
-    run-myos cmake,samurai,llvm:cmake -G Ninja -S . -B build
-    run-myos cmake,samurai,llvm:cmake --build build
+    run-myos cmake,samurai:cmake -G Ninja -S . -B build
+    run-myos cmake,samurai:cmake --build build
 
 Built against mlibc and libc++, static, with CMake's own bundled
 libraries. Its downloads (`file(DOWNLOAD)`) have no TLS. Not in the
