@@ -2410,9 +2410,7 @@ int main(int argc, char **argv) {
             rc = upgrade_all();
         }
         if (rc == 0) {
-            if (fetch_all((const char *const *)(argv + i), argc - i) != 0) {
-                return 1;
-            }
+            rc = fetch_all((const char *const *)(argv + i), argc - i);
         }
         for (; rc == 0 && i < argc; i++) {
             rc = install(argv[i], 0, 1);

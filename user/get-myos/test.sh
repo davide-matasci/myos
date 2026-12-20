@@ -21,6 +21,7 @@ get_myos_abi() {
 	R=/tmp/get-myos-abi
 	rm -rf "$R"
 	mkdir -p "$R/.get-myos/pkgs" "$R/good-abcdef12" || return 1
+	ln -s good-abcdef12 "$R/good" || return 1
 	echo abcdef12 > "$R/.get-myos/pkgs/good"
 	abi=$(sed 's/.*abi=//' /lib/myos-release)
 	mlibc=$(sed 's/.*mlibc=\([0-9]*\).*/\1/' /lib/myos-release)
@@ -39,6 +40,25 @@ EOF
 		if get-myos -r "$R" "$name" > "$R/log" 2>&1; then return 1; fi
 		grep -q -e 'requires' -e 'invalid package requirement' "$R/log" || return 1
 	done
+	# -u upgrades good before parent fails. Serve a new index locally
+	# and check that the upgrade has a generation we can roll back.
+	mkdir "$R/good-abcdef34" || return 1
+	sed 's/^good abcdef12 /good abcdef34 /' "$R/.get-myos/index" > "$R/upgrade"
+	cat > "$R/curl" <<-EOF
+	#!/bin/sh
+	while [ "\$#" -gt 0 ] && [ "\$1" != -o ]; do shift; done
+	case \$3 in
+	*-index.txt) cp "$R/upgrade" "\$2" ;;
+	*-packages.txt) echo good > "\$2" ;;
+	*) exit 22 ;;
+	esac
+	EOF
+	chmod +x "$R/curl" || return 1
+	if PATH="$R:$PATH" get-myos -r "$R" -m local -u parent > "$R/log" 2>&1; then return 1; fi
+	grep -q 'loader requires mlibc' "$R/log" || return 1
+	get-myos -r "$R" --generations | grep -q '^2 \* good@abcdef34$' || return 1
+	get-myos -r "$R" --rollback || return 1
+	[ "$(cat "$R/.get-myos/pkgs/good")" = abcdef12 ] || return 1
 	grep -v '^#' "$R/.get-myos/index" > "$R/rows"
 	echo '# myos release=1 commit=12345678 abi=999999' > "$R/.get-myos/index"
 	cat "$R/rows" >> "$R/.get-myos/index"

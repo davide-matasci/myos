@@ -68,6 +68,7 @@ minimal port needs only `PORT_FILES`.
 | `PORT_CORE` | `0` | `1` for what a boot needs |
 | `PORT_DEPS` | | ports to build first (`vim` needs `ncurses`); build order only |
 | `PORT_RDEPS` | | packages this one needs on the running system, which `get-myos` installs first (`docs/packages.md`) |
+| `PORT_REQUIRES` | build's syscall ABI | mixed mirrors only, minimum `abi=N` and optional exact `mlibc=N` and `modules=N` interfaces (`docs/packages.md`) |
 | `PORT_BUILD` | | the build script: a name in the port directory, or a repo-relative path with `/`. Empty: nothing to build |
 | `PORT_STAMP` | `.myos-<name>-version` | the `target/` file the script writes its input hash to when done ("Cache keys" below) |
 | `PORT_ARCH_JOBS` | `0` | `1` for a port too long to build in one CI job (below) |
