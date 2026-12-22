@@ -58,7 +58,7 @@ never in the ISO.
 ## Alpine Linux packages: `get-alpine`
 
 The image carries nothing from Alpine. `get-alpine`
-(`packages/get-alpine/get-alpine.c`, a native program and a package,
+([get-alpine](https://github.com/my2791/myos-packages/tree/main/packages/get-alpine), a native program and a package,
 `docs/packages.md`) bootstraps a Linux root at run time, and then has
 Alpine's own package manager, `apk`, install the packages into it. The
 layer must be loaded, because apk runs under it.
@@ -208,7 +208,7 @@ module needs is plain `KernelApi` services (`modules/abi/src/lib.rs`).
 | `modules/linux/vdso/`, `modules/linux/src/vdso.rs` | the vDSO: its source and linker script (built by `build.rs`), mapping it at exec |
 | `linux-compat/launcher.c` | the `linux` command |
 | `linux-compat/tests/` | the musl smoke tests, static and dynamic |
-| `packages/get-alpine/get-alpine.c` | the Alpine package installer |
+| [get-alpine](https://github.com/my2791/myos-packages/tree/main/packages/get-alpine) | the Alpine package installer |
 
 ### Dynamic linking
 

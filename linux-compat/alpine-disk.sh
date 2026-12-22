@@ -4,7 +4,7 @@
 # An ext2 image OUT whose /alpine is an Alpine Linux root for ARCH with
 # PACKAGE... and their dependencies unpacked: what
 #     get-alpine -n -r /mnt/alpine PACKAGE...
-# leaves on a disk, made on the host by get-alpine itself, built for the
+# leaves on a disk, made on the host by alpine-root, built for the
 # host. -n, since the host has no Linux layer to run apk under: no install
 # script or trigger runs, and apk's database in the root knows nothing (a
 # root bootstrapped in the guest has both). `NAME=PACKAGE,...` makes the
@@ -62,10 +62,10 @@ done
 rm -rf "$work"
 mkdir -p "$work/root"
 cc -O2 -DALPINE_ARCH="\"$arch\"" -I"$ROOT/user/get-myos" -I"$zsrc" \
-  "$ROOT/linux-compat/get-alpine.c" "$ROOT/user/get-myos/pkgtools.c" \
+  "$ROOT/linux-compat/alpine-root.c" "$ROOT/user/get-myos/pkgtools.c" \
   "$zsrc/inflate.c" "$zsrc/inftrees.c" "$zsrc/inffast.c" "$zsrc/zutil.c" \
   "$zsrc/adler32.c" "$zsrc/crc32.c" \
-  -o "$work/get-alpine"
+  -o "$work/alpine-root"
 
 for spec in "$@"; do
   name=alpine
@@ -78,7 +78,7 @@ for spec in "$@"; do
   pkgs="$(printf '%s\n' "$spec" | tr , ' ')"
   echo "==> Alpine $arch root /$name with $pkgs (for $out)"
   # shellcheck disable=SC2086
-  "$work/get-alpine" -n -r "$work/root/$name" $pkgs
+  "$work/alpine-root" "$work/root/$name" $pkgs
 done
 # The same ext2 features as mkfs.ext2 (`-d` copies the tree in); room for
 # the content, the metadata and what the tests write (the layer's binds).

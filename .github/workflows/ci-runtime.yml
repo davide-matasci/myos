@@ -285,8 +285,8 @@ jobs:
           name: myos-packages-${{ matrix.arch }}
           path: target/packages
 
-      # The Alpine disk the `alpine-disk` tests mount (rustc, Python, an X
-      # client: linux-compat/alpine-disks.sh), made once per key (the
+      # The Alpine disk the `alpine-disk` tests mount (rustc and Python,
+      # linux-compat/alpine-disks.sh), made once per key (the
       # scripts that make it) and cached; a miss makes it here, and the
       # cache takes it after the boot.
       - name: Alpine disk cache key

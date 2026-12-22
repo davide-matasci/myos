@@ -153,9 +153,7 @@ myos_piece_is_current() (
 # file by relative path and content (a symbolic link by its target), the
 # stamps left out. The sbase and ubase manifests name their ELFs by
 # absolute path (a registry pull rewrites them): hashed with the checkout
-# path cut. tcc installs libtcc1.a into newlib's tree (its own output,
-# which the kernels hash covers): left out, so newlib's hash is the same
-# before and after.
+# path cut.
 # The outputs of a port built for both C libraries come in two flavours: the
 # mlibc one is what lies under `target/<name>-mlibc-<arch>/` (its PORT_OUTPUTS
 # name the directories so), the newlib one the rest (the newlib libraries,
@@ -210,7 +208,6 @@ myos_outputs_hash_files() {
             echo "$p"
           fi
         done \
-      | grep -v '^target/newlib-[^/]*/[^/]*/lib/libtcc1\.a$' \
       | myos_outputs_flavour_filter "$_ohf_flavour" "$_ohf_name" "$_ohf_arch" \
       | LC_ALL=C sort \
       | python3 scripts/outputs-hash.py "$_ohf_flavour"

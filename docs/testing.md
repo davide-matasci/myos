@@ -73,7 +73,7 @@ net,pkg,heavy,install,alpine-disk` and `test`.
 | `net` | need the host's network: the package mirror and the test web server the launcher serves, GitHub, the Alpine mirror |
 | `pkg` | need the packages of this build, installed as apps or from the mirror itself. Every package's own test has `pkg` and its package's name |
 | `heavy` | take minutes under TCG: the curated os-test list, the Alpine apk installs, the heavy smoke with the apps |
-| `alpine-disk` | mount the Alpine roots the host prepares: rustc, Python (with GNU coreutils, bash and diffutils), an X client (`linux-compat/alpine-disks.sh`, built once into `target/alpine-<arch>.img`, attached as `/dev/nvme2n1/data`) |
+| `alpine-disk` | mount the Alpine roots the host prepares: rustc, Python (with GNU coreutils, bash and diffutils) (`linux-compat/alpine-disks.sh`, built once into `target/alpine-<arch>.img`, attached as `/dev/nvme2n1/data`) |
 | `disk` | install their own packages on the scratch disk using `disk_apps`, leaving room in the kernel heap for the tests |
 | `install` | change the boot disk: `get-myos --upgrade` and `--install` on the scratch disk (`docs/install.md`) |
 | `smoke` | are the quick basics: the shell, exec, the basic programs, the filesystems on the scratch disk, `heap mini`; about two minutes |
@@ -413,28 +413,15 @@ status. The timer starts after runner assignment and artifact setup.
 Compare the build's finish time with the boot job's start to measure
 the wait for a runner.
 
-A machine's selection runs in parallel boots. Each long group runs whole,
-in a boot of its own: `ostest` (the curated os-test list), `alpine` (the
-apk installs), `rust` (the rust package's tests),
-`disk` (apps on the scratch disk) and `pkg` (installation, other
-package tests and system upgrades). One light boot runs everything else.
+The `pkg` boot tests the installer and system upgrades using small
+local app fixtures. The light boot runs the remaining OS tests.
+[Package CI](https://github.com/my2791/myos-packages) runs the guest
+tests of each optional package on its own.
 
-The x86 boots run under KVM, on the runner's CPU; the aarch64 and riscv64
-ones under TCG, every instruction emulated. That, not the kernel, is most
-of why a riscv64 light boot takes 12 minutes where an x86 one takes 2: with
-both under TCG on one host the same list takes 410 s on riscv64 and 336 s
-on x86. riscv64 booted with two CPUs then, where the others had four
-(`docs/scheduler.md`), so what kept a CPU busy for nothing cost it most.
-
-On aarch64 and riscv64, under TCG, the long groups take two to three
-times what the light boot does (16 minutes against 9 on riscv64). So a
-pull request boots only the light tests there, and the groups on x86
-alone, under KVM. Paths whose breakage the groups have caught on one arch
-before boot the groups on aarch64 and riscv64 too:
-
-`user/get-myos`, `linux-compat/`, `packages/os-test` and
-`kernel/src/arch/<arch>`. The runs of everything boot the groups on every
-machine.
+A pull request normally runs the installer boot on x86 with KVM.
+Changes to `user/get-myos/`, `linux-compat/` or architecture-specific
+kernel code also select the relevant emulated machines. Full runs
+include the installer on each primary machine.
 
 The Alpine disk is restored from the Actions cache, keyed by
 `linux-compat/alpine-disks.sh --hash`, or made on a miss. Bump `FIXTURE`

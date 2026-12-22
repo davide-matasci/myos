@@ -22,13 +22,13 @@ the variants when it selects everything (the kernel, the toolchain), its
 tags on them alone when it selects tags; a change under
 kernel/src/arch/<arch> boots everything on that arch's machines, variants
 too. A machine's selection runs in parallel boots: the long tests'
-groups (`ostest`, `alpine`, `pkg`: each a boot of its own, whole, as its
+groups (`pkg`, a boot of its own, whole, as its
 tests build on each other) and one light boot with the rest. On aarch64
 and riscv64, which run under TCG, the groups take two to three times what
 the light boot does: a pull request boots the light tests there alone,
 and the groups on x86 (under KVM), unless the change is one the groups
 have caught arch-specific breakage of before (GROUP_PATHS: get-myos's
-install and upgrade, the Linux layer, os-test) or is under
+install and upgrade, the Linux layer) or is under
 kernel/src/arch/<arch>; a run of everything boots them everywhere. The
 Raspberry Pi 3 boots its smoke tests whenever an aarch64 machine boots.
 Each boot gets a budget from what it runs, and says whether it needs the
@@ -77,8 +77,7 @@ MACHINE_SPECIFIC = re.compile(r"^(kernel/src/iommu/|kernel/src/limine_boot\.rs|s
 # Paths whose change boots the long groups on aarch64 and riscv64 in a
 # pull request too (`plan`): where the groups have found breakage of one
 # arch's before (get-myos's install and upgrade: riscv64's lseek, brk heap
-# and ESP; the Linux layer: musl's vfork on aarch64 and riscv64; os-test's
-# semantics, with per-arch issues open). A port, a package or the kernel
+# and ESP, and the Linux layer: musl's vfork on aarch64 and riscv64). A port, a package or the kernel
 # outside its arch directories gets them on x86 alone, and on every
 # machine once merged.
 GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/)")
@@ -91,12 +90,11 @@ GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/)")
 # boots: the tests that need the scratch disk (`partitions`, `ext2_disk`,
 # `fstab_mount`, `fileio`), the ones that need the network (`boot_rc`: the
 # rc.local's dropbear; `heap_mini`: its ping and socket stages), the other
-# pointers' (`ps2_mouse`, `virtio_mouse`,
-# `xev_pointer`: a package's) and the USB tests of a root port of their
+# pointers' (`ps2_mouse`, `virtio_mouse`) and the USB tests of a root port of their
 # own (`usb_hotplug`, `usb_hotplug_busy_reuse`, `usb_hub_replug`) stay out.
 RPI3_ARGS = (
     "rpi3 test --tags smoke,usb_disk,mouse,usb_keyboard,usbdev"
-    " --skip partitions,ext2_disk,fstab_mount,fileio,boot_rc,heap_mini,ps2_mouse,virtio_mouse,xev_pointer"
+    " --skip partitions,ext2_disk,fstab_mount,fileio,boot_rc,heap_mini,ps2_mouse,virtio_mouse"
     " --budget 20"
 )
 # System install and upgrade tests need a separate boot and scratch disk.
