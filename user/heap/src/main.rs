@@ -110,7 +110,7 @@ fn main() -> ! {
         let _ = run_prog_exit(b"/bin/coreutils/ls", &[b"ls", b"/tmp/findnest"], 0, b"[ OK ] uutils ls\n");
     }
     if uutils {
-        // Write a needle under /tmp and search with /c/rg (full ripgrep + PCRE2).
+        // Write a needle under /tmp and search with /bin/custom/rg (full ripgrep + PCRE2).
         // -j1 / --no-mmap / --no-config: rg mmap is optional; the threaded search
         // is the app test's.
         if let Some(fd) = open_flags(b"/tmp/rg-needle.txt", O_WRONLY | O_CREAT | O_TRUNC) {
@@ -120,7 +120,7 @@ fn main() -> ! {
             // and only the host needle missed the regression. Keep running rg — do not
             // skip on fault — but stop the suite if the child dies.
             if !run_prog_exit(
-                b"/bin/coreutils/rg",
+                b"/bin/custom/rg",
                 &[
                     b"rg",
                     b"-j",
