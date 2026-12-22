@@ -1836,20 +1836,25 @@ sec_signal() {
 # bob's next takes its slot, and once the senders are gone (each kill they
 # were in the middle of done with) bob's is still there. The window is a
 # few instructions wide and needs another CPU to free and fill the slot
-# meanwhile, so a pass says little of a kernel without the check; a
-# failure says it all.
+# meanwhile. Keep bob alive until the parent releases him. A fixed sleep
+# could expire during sender cleanup and look like a signal (issue #901).
 #
 # Every process here is started as itself (`$!` its own pid: `sec_as ... &`
 # would be a subshell of root's with the program as its child, which a kill
 # of `$!` leaves running), and none outlives the test.
 sec_slot_stop() {
-	for ssr_pid in "$@"; do kill -9 $ssr_pid 2> /dev/null; done
-	for ssr_pid in "$@"; do wait $ssr_pid 2> /dev/null; done
+	# Reap each child before stopping the next so the shell need not
+	# collect several simultaneous exits on one SIGCHLD.
+	for ssr_pid in "$@"; do
+		kill -9 $ssr_pid 2> /dev/null
+		wait $ssr_pid 2> /dev/null
+	done
 	return 0
 }
 sec_signal_slot_reuse() {
 	ssr_round=0
 	while [ $ssr_round -lt 8 ]; do
+		rm -f /tmp/sec/slot-done || return 1
 		# SIGUSR1 ignored before it becomes alice's (kept across the execs):
 		# the senders' signals, allowed, are dropped and it lives on.
 		/bin/custom/sh -c "trap '' USR1; exec $SEC as alice -p alice-pw /bin/sbase/sleep 30" &
@@ -1874,7 +1879,7 @@ sec_signal_slot_reuse() {
 		# target's.
 		ssr_others=
 		while :; do
-			$SEC as bob -p bob-pw /bin/sbase/sleep 30 &
+			$SEC as bob -p bob-pw /bin/custom/sh -c 'while [ ! -f /tmp/sec/slot-done ]; do :; done' &
 			ssr_bob=$!
 			[ $ssr_bob != $ssr_target ] || break
 			ssr_others="$ssr_others $ssr_bob"
@@ -1885,14 +1890,21 @@ sec_signal_slot_reuse() {
 				return 1
 			}
 		done
+		read -r _ ssr_start < /proc/cpu
 		sec_slot_stop $ssr_others
 		sec_slot_stop $ssr_senders
-		if ! kill -0 $ssr_bob 2> /dev/null; then
-			wait $ssr_bob 2> /dev/null
-			echo "alice's signal for the process that was in slot $ssr_bob ended bob's there"
+		read -r _ ssr_end < /proc/cpu
+		# Check both liveness and normal completion. A signal arriving
+		# between the probe and the release must also fail the test.
+		kill -0 $ssr_bob 2> /dev/null
+		ssr_probe=$?
+		: > /tmp/sec/slot-done || { sec_slot_stop $ssr_bob; return 1; }
+		wait $ssr_bob 2> /dev/null
+		ssr_status=$?
+		if [ $ssr_probe -ne 0 ] || [ $ssr_status -ne 0 ]; then
+			echo "round $ssr_round: bob in slot $ssr_bob: probe $ssr_probe, wait status $ssr_status, cleanup $((ssr_end - ssr_start)) ms"
 			return 1
 		fi
-		sec_slot_stop $ssr_bob
 		ssr_round=$((ssr_round + 1))
 	done
 }
