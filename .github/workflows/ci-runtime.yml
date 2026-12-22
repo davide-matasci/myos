@@ -104,8 +104,6 @@ jobs:
           prefix-key: limine-8.3-6
           cache-directories: |
             target/myos-sysroot
-            target/patched-crates
-            target/crate-fetch-coreutils
 
       # The sysroot job's tarball when it ran in this run; otherwise the
       # registry has it (ci-build-pull-and-kernels.sh pulls it).
