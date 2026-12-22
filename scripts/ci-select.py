@@ -81,7 +81,7 @@ MACHINE_SPECIFIC = re.compile(r"^(kernel/src/iommu/|kernel/src/limine_boot\.rs|s
 # semantics, with per-arch issues open). A port, a package or the kernel
 # outside its arch directories gets them on x86 alone, and on every
 # machine once merged.
-GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/|packages/os-test/)")
+GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/)")
 # The Raspberry Pi 3 (QEMU raspi3b, `myos rpi3 test`, docs/raspberry-pi.md):
 # no disk but the SD card it boots from (`sdmmc` checks it), no network or
 # PCI; its USB (the dwc2 module) carries QEMU's hub with the stick, the
@@ -99,30 +99,9 @@ RPI3_ARGS = (
     " --skip partitions,ext2_disk,fstab_mount,fileio,boot_rc,heap_mini,ps2_mouse,virtio_mouse,xev_pointer"
     " --budget 20"
 )
-# The long tests' groups, each a boot of its own: the group's name and the
-# tags of its tests. `ostest` and `alpine` (the curated os-test list, the
-# apk installs) build on each other; `rust` sets up the Rust toolchain in
-# the guest and builds with it (the rust package's test: a download and
-# minutes of rustc under emulation, too long for the pkg boot, which would
-# install every package first); `disk` is the packages too large for the
-# pkg boot's /tmp/apps, whose tests install them on the scratch disk
-# themselves. The pkg group includes the remaining package and install
-# tests. A test tagged with two
-# groups' tags is the first group's; what is tagged none of them is the
-# light boot's (a `heavy` test there, the heavy smoke, stays with the
-# rest).
-HEAVY_GROUPS = {
-    "ostest": ("ostest",), "alpine": ("alpine",), "rust": ("rust",), "disk": ("disk",),
-    "pkg": ("pkg", "install"),
-}
-# The budget of a boot in minutes, by what it runs; riscv64 (the slowest
-# under TCG) gets half as much again. A budget is a guard against a hang,
-# not a target, and a slow runner takes up to twice a good one's time:
-# the aarch64 Alpine boot takes 9 to 10 minutes, the aarch64 os-test and
-# pkg boots (every package's install first, python's library among them)
-# 8 on a good runner and 14 on a slow one; on riscv64 the light boot takes
-# 6, the os-test and pkg boots 11 and 12.
-BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20}
+# System install and upgrade tests need a separate boot and scratch disk.
+HEAVY_GROUPS = {"pkg": ("pkg", "install")}
+BUDGETS = {"light": 15, "smoke": 8, "pkg": 20}
 JOB_TIMEOUT = 60
 
 

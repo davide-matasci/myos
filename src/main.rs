@@ -705,11 +705,14 @@ fn add_virtio_net(cmd: &mut Command) {
     if !host_listening(2222) {
         netdev.push_str(",hostfwd=tcp:127.0.0.1:2222-:2222");
     }
-    // The acme package's test: its ACME server on the host validates the
-    // http-01 challenge against nginx in the guest on :5002
-    // (packages/acme/host.sh). Same free-port guard.
-    if !host_listening(5002) {
-        netdev.push_str(",hostfwd=tcp:127.0.0.1:5002-:5002");
+    // A test with a host peer can request additional loopback forwards.
+    if let Ok(ports) = std::env::var("MYOS_TEST_FORWARD") {
+        for port in ports.split_whitespace() {
+            let port = port.parse::<u16>().expect("MYOS_TEST_FORWARD port");
+            if !host_listening(port) {
+                netdev.push_str(&format!(",hostfwd=tcp:127.0.0.1:{port}-:{port}"));
+            }
+        }
     }
     cmd.arg("-netdev").arg(netdev);
     cmd.arg("-device").arg("virtio-net-pci,netdev=net0");

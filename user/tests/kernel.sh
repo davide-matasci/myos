@@ -2215,19 +2215,6 @@ lx_pagecache() {
 	LD_LIBRARY_PATH=/tmp/pc linux /bin/linux/linux-dyn && rm -r /tmp/pc
 }
 # A real Alpine package, downloaded at run time (jq + oniguruma + musl) by
-# get-alpine (a package, installed by the full list like the others): it
-# bootstraps apk in the default root, /data/alpine on the boot disk's data
-# partition (mounted at /data), and apk installs jq there. Run chrooted in
-# that root, jq counts the binds of /dev, /proc and /net into the root it
-# sees in /proc/mounts (3, doubled).
-lx_alpine() {
-	grep -q ' /data ' /proc/mounts || { echo "no /data"; return 1; }
-	run-myos get-alpine jq || return 1
-	grep -q '^P:jq$' /data/alpine/lib/apk/db/installed || { ls -a /data/alpine; cat /data/alpine/etc/apk/world; return 1; }
-	out=$(linux --root /data/alpine jq -Rrn '[inputs|select(test("/data/alpine/"))]|"ALPINE-JQ \(length*2)"' /proc/mounts)
-	echo "$out"
-	[ "$out" = "ALPINE-JQ 6" ]
-}
 # The Alpine disk the launcher prepares on the host (linux-compat/
 # alpine-disks.sh: the roots of rustc, Python and an X client, from
 # get-alpine -n, without their install scripts; /dev/nvme2n1/data, its
@@ -2358,51 +2345,6 @@ PY
 	echo "$out"
 	[ "$out" = "ASYNCIO EpollSelector ASYNCIO True True USR1 sub 0" ]
 }
-# An Alpine X client (xdpyinfo, from the disk) on the native X server (the
-# tinyx package, installed as an app): it reaches Xfbdev's
-# /tmp/.X11-unix/X0 over AF_UNIX and describes the display. The server
-# takes the screen (/dev/fb/ctl says graphics) before it answers clients;
-# xdpyinfo gives up at once while it does not answer yet, so it is run
-# again, each run killed after 30 s.
-lx_x11() {
-	alpine_disk || return 1
-	r=/tmp/alpine/x11
-	run-myos tinyx:Xfbdev :0 -br > $OUT/lx-x11-server.log 2>&1 &
-	xpid=$!
-	i=0
-	while [ $i -lt 60 ] && ! grep -q " graphics$" /dev/fb/ctl; do
-		sleep 1
-		i=$((i + 1))
-	done
-	ok=0
-	try=0
-	while [ $ok = 0 ] && [ $try -lt 5 ]; do
-		DISPLAY=:0 linux --root $r xdpyinfo > $OUT/lx-x11.out 2>&1 &
-		cpid=$!
-		j=0
-		while [ $j -lt 30 ] && kill -0 $cpid 2>/dev/null; do
-			sleep 1
-			j=$((j + 1))
-		done
-		kill $cpid 2>/dev/null
-		wait $cpid 2>/dev/null
-		grep -q "^name of display:" $OUT/lx-x11.out && ok=1
-		try=$((try + 1))
-	done
-	kill $xpid 2>/dev/null
-	i=0
-	while [ $i -lt 10 ] && kill -0 $xpid 2>/dev/null; do
-		sleep 1
-		i=$((i + 1))
-	done
-	kill -9 $xpid 2>/dev/null
-	wait $xpid 2>/dev/null
-	[ $ok = 1 ] && return 0
-	echo "after $try tries:"
-	head -20 $OUT/lx-x11.out
-	cat $OUT/lx-x11-server.log
-	return 1
-}
 # Alpine's rustc (rust, LLVM and gcc: ~600 MB) from the disk: its
 # libraries and allocator reservation need over 500 MiB of address space,
 # of which `--version` touches some 30 MiB.
@@ -2437,14 +2379,11 @@ if linux_loaded && [ -x /bin/linux/linux-smoke ]; then
 	t -t linux,fs linux_efbig lx_efbig
 	t -t linux linux_trace lx_trace
 	t -t linux linux_pagecache lx_pagecache
-	# The Alpine packages (get-alpine, an app: the packages and the network).
-	t -t linux,net,pkg,heavy,alpine,get-alpine alpine_jq lx_alpine
 	t -t linux,python,alpine-disk alpine_python lx_python
 	t -t linux,alpine-disk,timers alpine_timeout lx_timeout
 	t -t linux,alpine-disk,dev-fd alpine_dev_fd lx_dev_fd
 	t -t linux,python,alpine-disk,net,netfs alpine_python_net lx_python_net
 	t -t linux,python,alpine-disk,events alpine_python_asyncio lx_python_asyncio
-	t -t linux,x11,pkg,alpine-disk,tinyx alpine_x11 lx_x11
 	t -t linux,alpine-disk alpine_rustc lx_rustc
 else
 	t -t linux linux_insmod lx_insmod

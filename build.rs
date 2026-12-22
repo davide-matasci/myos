@@ -74,7 +74,9 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/logs/HEAD");
     // A new or moved port directory (ports/ <-> packages/) changes the image.
     println!("cargo:rerun-if-changed=ports");
-    println!("cargo:rerun-if-changed=packages");
+    if std::path::Path::new("packages").exists() {
+        println!("cargo:rerun-if-changed=packages");
+    }
     println!("cargo:rerun-if-changed=modules/console/keymaps/ch.map");
     println!("cargo:rerun-if-changed=modules/console/keymaps/us.map");
     println!("cargo:rerun-if-changed={}", kernel_path.display());

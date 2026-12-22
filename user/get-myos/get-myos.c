@@ -2301,7 +2301,7 @@ int main(int argc, char **argv) {
               "  ROOT/NAME-VERSION, ROOT/NAME the current one (ROOT: $MYOS_APPS, else\n"
               "  /data/apps with /data mounted, else /tmp/apps; --root prints it), and add\n"
               "  them to ROOT/apps.list; `run-myos NAME` runs one\n"
-              "  -m  the mirror (default $MYOS_MIRROR, else the one the index came from,\n"
+              "  -m  the mirror (default $MYOS_MIRROR, else the saved app mirror for apps,\n"
               "      else " DEFAULT_MIRROR ")\n"
               "  -u  refresh the index and upgrade the installed packages it changed\n"
               "  -l  list the mirror's packages: version, dependencies, installed or not,\n"
@@ -2329,13 +2329,14 @@ int main(int argc, char **argv) {
     if (pkg_root[0] != '/' || strlen(pkg_root) > 100) {
         return die("ROOT must be an absolute path of at most 100 bytes: ", pkg_root);
     }
-    /* The mirror: -m, else $MYOS_MIRROR, else the one the index came from,
+    /* The mirror: -m, else $MYOS_MIRROR, else the saved app mirror for apps,
      * else the project's. */
     char path[PATH_MAX_GV], line[256];
     if (m == NULL) {
         m = getenv("MYOS_MIRROR");
     }
-    if ((m == NULL || m[0] == '\0') && db_path(path, "mirror") == 0) {
+    /* Versioned application mirrors have no boot files. */
+    if (!upgrade && install_disk == NULL && (m == NULL || m[0] == '\0') && db_path(path, "mirror") == 0) {
         FILE *f = fopen(path, "r");
         if (f != NULL) {
             if (fgets(line, sizeof line, f) != NULL && line[0] != '\n') {

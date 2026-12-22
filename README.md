@@ -46,11 +46,10 @@ pages under [`docs/`](docs/) explain each part.
   installable packages ([framebuffer](docs/fb.md),
   [packages](docs/packages.md)).
 - **Userspace**: Rust programs (with a `std` port), C with newlib or
-  mlibc, C++, and ported programs such as sbase, ubase, ripgrep, TinyCC,
-  vim, git and Python ([userspace](docs/userspace.md),
+  mlibc, C++, and ported programs such as sbase, ubase and curl ([userspace](docs/userspace.md),
   [ports](docs/ports.md), [mlibc](docs/mlibc.md)).
-- **Packages**: programs the image does not carry, installed as apps with
-  `get-myos` and run with `run-myos` ([packages](docs/packages.md)).
+- **[Optional packages](https://github.com/my2791/myos-packages)** include ripgrep, Git, TinyCC and Python. Install them with
+  `get-myos` and run them with `run-myos` ([packages](docs/packages.md)).
 - **Linux binaries**: an optional syscall layer runs musl programs and
   Alpine packages ([Linux layer](docs/linux-compat.md)).
 - **Install and upgrade** on a disk with two boot slots
@@ -148,7 +147,7 @@ The boot tests boot headless, log in and run the tests inside the guest
 ```sh
 cargo run -- test-mini            # the quick tests (no network)
 cargo run -- uefi test-mini
-cargo run -- aarch64 test         # every test: packages, HTTPS, SSH, os-test (needs the network)
+cargo run -- aarch64 test         # system tests including app installation, HTTPS and SSH (needs the network)
 ```
 
 For a Raspberry Pi, an installed disk that keeps its data between boots,

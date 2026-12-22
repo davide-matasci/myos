@@ -62,7 +62,7 @@ done
 rm -rf "$work"
 mkdir -p "$work/root"
 cc -O2 -DALPINE_ARCH="\"$arch\"" -I"$ROOT/user/get-myos" -I"$zsrc" \
-  "$ROOT/packages/get-alpine/get-alpine.c" "$ROOT/user/get-myos/pkgtools.c" \
+  "$ROOT/linux-compat/get-alpine.c" "$ROOT/user/get-myos/pkgtools.c" \
   "$zsrc/inflate.c" "$zsrc/inftrees.c" "$zsrc/inffast.c" "$zsrc/zutil.c" \
   "$zsrc/adler32.c" "$zsrc/crc32.c" \
   -o "$work/get-alpine"

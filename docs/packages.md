@@ -1,22 +1,21 @@
 # Packages, apps and get-myos
 
-A **package** is a port that CI builds and publishes but the image does not
-carry. On a running system, `get-myos` fetches it from a mirror and installs
-it as an **app**. An app has a directory of its own per version,
-`ROOT/<name>-<version>/`, with `ROOT/<name>` pointing at the current one.
-Nothing outside the app sees it until `run-myos` runs it:
+[myos-packages](https://github.com/my2791/myos-packages) owns the optional
+applications, libraries, guest tests and versioned releases. The OS owns
+the image, system mirror, installer, launcher and package file format.
+Choose a [release](https://github.com/my2791/myos-packages/releases) and
+replace TAG with its full `packages-...` tag.
 
 ```sh
-get-myos coreutils            # install uutils coreutils
-run-myos coreutils:ls /tmp    # run one of its commands
+mirror=https://github.com/my2791/myos-packages/releases/download/TAG
+get-myos -m "$mirror" coreutils ripgrep
+run-myos coreutils:ls /tmp
+run-myos ripgrep:rg --version
 ```
 
-A port is a package when its directory is `packages/<name>` instead of
-`ports/<name>` (`docs/ports.md`). Nothing else changes: the descriptor
-(`port.env`) is the same. Everything a boot needs stays in `ports/`, with
-zlib and LibreSSL, which get-myos and curl link. The directories under
-`packages/` are the list. Packages that only other packages build against
-(ncurses, pcre2, sqlite, libedit) carry no files of their own.
+The app root remembers that mirror for the next install. To change the
+release, use `get-myos -m "$mirror" -u`. Each app version lives in
+`ROOT/<name>-<version>/`. The link `ROOT/<name>` selects the current version.
 
 ## On the guest
 
@@ -81,10 +80,8 @@ commit date in UTC), its commit and its syscall **ABI**
   the mirror's packages, each with its version, dependencies, state
   (`installed`, `upgrade` or `-`) and installed versions, the current one
   marked `*`: `lua 59d0a0afbd96 - installed 59d0a0afbd96*,000000000000`.
-- Packages are rebuilt with every release. An ABI change is made
-  outright, not worked around (`AGENTS.md`). So `get-myos` refuses an
-  index whose ABI is above the system's, because its programs could call
-  syscalls this kernel lacks.
+- Package builds can be reused across releases. The release records the
+  tested OS revision and compatibility requirements for each package.
 
 ### Per-package compatibility
 
@@ -241,14 +238,11 @@ after the tests pass. Ordinary pull requests keep the mirrors for one
 day, as long as the boot archive. Prereleases and other runs keep them
 for seven days.
 
-A local test run that does not skip `net` (`docs/testing.md`) packs this
-build's packages for its arch and serves `target/packages/` on the host's
-127.0.0.1:8765, the guest's `http://10.0.2.2:8765`. When a `pkg` test is
-selected, the runner's first test installs the packages the selected
-tests name in their tags into `/tmp/apps` (`install_packages` in
-`user/tests/run.sh`; the test disk's data partition is too small for
-os-test). The tests run them with `run-myos`. get-myos's own tests are in
-`user/get-myos/test.sh`.
+The OS test server adds tiny fixture apps from `user/get-myos/fixtures`
+to a private mirror under `target/test-mirror`. The installer tests cover
+dependency versions, upgrades, rollback, global binds and reboot persistence
+without fetching optional packages. A staged package checkout serves the
+real packages and runs their own guest tests instead.
 
 ## Publishing
 
@@ -258,11 +252,10 @@ ISO passed, the `publish` job of `ci-runtime.yml` uploads `target/packages/*` an
 tag to the published commit. It is get-myos's default mirror
 (`https://github.com/davide-matasci/myos/releases/download/rolling`).
 
-The copyleft ports (git, lynx, GNU make, ...) are redistributed there,
-and on a pull request's release, as binaries. The tag names the commit
-they were built from, whose `versions.env` pins and `*.myos.patch` files
-are the corresponding source (`THIRD_PARTY_NOTICES.md`, "License
-compliance" in `AGENTS.md`).
+The rolling mirror supplies system upgrades and installation media.
+Use the versioned application mirror above for apps. `--upgrade` and
+`--install` ignore the app root's saved mirror. They respect an explicit
+`-m` or `MYOS_MIRROR`.
 
 ### A pull request's release
 
@@ -279,8 +272,6 @@ documentation (no boot runs).
 ```sh
 m=https://github.com/davide-matasci/myos/releases/download/pr-735
 get-myos -m $m --upgrade && reboot    # the system (no Linux layer: the ISO has it)
-get-myos -m $m -u vim                 # a package; -u makes pr-735 the root's mirror
-get-myos -m https://github.com/davide-matasci/myos/releases/download/rolling -u   # back
 ```
 
 It is built from the pull request merged into master (GitHub's merge

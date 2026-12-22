@@ -10,19 +10,19 @@ heap_smoke() {
 	rm -rf /tmp/findnest /tmp/gittest
 	if [ "$1" = full ]; then
 		# Its uutils, git and tcc stages: the apps' programs at their paths.
-		capture $OUT/heap.log run-myos git,coreutils,tcc:/bin/custom/heap
+		capture $OUT/heap.log run-myos git,coreutils,tcc,ripgrep:/bin/custom/heap
 	else
 		capture $OUT/heap.log heap mini
 	fi
 	rc=$?
 	cat $OUT/heap.log
 	[ $rc -eq 0 ] || { echo "heap exit $rc"; return 1; }
-	for n in std "std cat" "std echo" bigalloc c sbase sls find ripgrep "sbase argv" ping socket fpu \
+	for n in std "std cat" "std echo" bigalloc c sbase sls find "sbase argv" ping socket fpu \
 		avx threads smoke; do
 		contains "[ OK ] $n" $OUT/heap.log || { echo "missing: [ OK ] $n"; return 1; }
 	done
 	if [ "$1" = full ]; then
-		for n in "uutils echo" "uutils true" "uutils false" "uutils cat" "uutils ls"; do
+		for n in ripgrep "uutils echo" "uutils true" "uutils false" "uutils cat" "uutils ls"; do
 			contains "[ OK ] $n" $OUT/heap.log || { echo "missing: [ OK ] $n"; return 1; }
 		done
 	fi
@@ -42,4 +42,3 @@ heap_smoke() {
 	! grep -q -E "(^| )FAIL" $OUT/heap.log
 }
 t -t smoke heap_mini heap_smoke mini
-t -t heavy,pkg,git,coreutils,tcc heap heap_smoke full

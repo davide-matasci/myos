@@ -109,35 +109,37 @@ fn main() -> ! {
         }
         let _ = run_prog_exit(b"/bin/coreutils/ls", &[b"ls", b"/tmp/findnest"], 0, b"[ OK ] uutils ls\n");
     }
-    // Write a needle under /tmp and search with /c/rg (full ripgrep + PCRE2).
-    // -j1 / --no-mmap / --no-config: rg mmap is optional; the threaded search
-    // is ports/ripgrep/test.sh's.
-    if let Some(fd) = open_flags(b"/tmp/rg-needle.txt", O_WRONLY | O_CREAT | O_TRUNC) {
-        let _ = write_fd(fd, b"hello ripgrep needle world\n");
-        close(fd);
-        // Hard-fail: a silent "prog bad status" after sepc=0 IPF let heap continue
-        // and only the host needle missed the regression. Keep running rg — do not
-        // skip on fault — but stop the suite if the child dies.
-        if !run_prog_exit(
-            b"/bin/coreutils/rg",
-            &[
-                b"rg",
-                b"-j",
-                b"1",
-                b"--color=never",
-                b"--no-config",
-                b"--no-mmap",
-                b"needle",
-                b"/tmp/rg-needle.txt",
-            ],
-            0,
-            b"[ OK ] ripgrep\n",
-        ) {
-            write(b"ripgrep failed (expect sepc=0 IPF if kernel exec/tp broken)\n");
-            exit_code(1);
+    if uutils {
+        // Write a needle under /tmp and search with /c/rg (full ripgrep + PCRE2).
+        // -j1 / --no-mmap / --no-config: rg mmap is optional; the threaded search
+        // is the app test's.
+        if let Some(fd) = open_flags(b"/tmp/rg-needle.txt", O_WRONLY | O_CREAT | O_TRUNC) {
+            let _ = write_fd(fd, b"hello ripgrep needle world\n");
+            close(fd);
+            // Hard-fail: a silent "prog bad status" after sepc=0 IPF let heap continue
+            // and only the host needle missed the regression. Keep running rg — do not
+            // skip on fault — but stop the suite if the child dies.
+            if !run_prog_exit(
+                b"/bin/coreutils/rg",
+                &[
+                    b"rg",
+                    b"-j",
+                    b"1",
+                    b"--color=never",
+                    b"--no-config",
+                    b"--no-mmap",
+                    b"needle",
+                    b"/tmp/rg-needle.txt",
+                ],
+                0,
+                b"[ OK ] ripgrep\n",
+            ) {
+                write(b"ripgrep failed (expect sepc=0 IPF if kernel exec/tp broken)\n");
+                exit_code(1);
+            }
+        } else {
+            write(b"ripgrep skip (tmp create fail)\n");
         }
-    } else {
-        write(b"ripgrep skip (tmp create fail)\n");
     }
     run_prog(b"/bin/std/hello", &[]);
     run_prog(b"/bin/std/cat", &[]);

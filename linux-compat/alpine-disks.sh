@@ -24,7 +24,7 @@ disks_hash() {
   {
     echo "$FIXTURE"
     sha256sum "$HERE/alpine-disks.sh" "$HERE/alpine-disk.sh" \
-      "$ROOT/packages/get-alpine/get-alpine.c" "$ROOT/user/get-myos/pkgtools.c"
+      "$ROOT/linux-compat/get-alpine.c" "$ROOT/user/get-myos/pkgtools.c"
   } | sha256sum | cut -c1-16
 }
 

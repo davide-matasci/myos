@@ -76,7 +76,7 @@ get_myos_list() {
 	grep -q "^system: release [0-9]* abi $abi\$" /tmp/get-myos-list || return 1
 	# Each package is marked as the root records it (installed or upgrade,
 	# else `-`): the packages test installed those the selected tests
-	# name, st among them with its dependencies.
+	# name, suite among them with its dependencies.
 	while read -r lname lversion ldeps lstate rest; do
 		case $lname in mirror: | system:) continue ;; esac
 		if [ -e $MYOS_APPS/.get-myos/pkgs/$lname ]; then
@@ -85,84 +85,83 @@ get_myos_list() {
 			[ "$lstate" = - ] || { echo "$lname: $lstate, not recorded"; return 1; }
 		fi
 	done < /tmp/get-myos-list
-	grep -q '^st [0-9a-f]* x11-xft@[0-9a-f]*,x11-fonts@[0-9a-f]* installed [0-9a-f]*\*$' /tmp/get-myos-list
+	grep -q '^suite [0-9a-f]* view-client@[0-9a-f]*,view-lib@[0-9a-f]* installed [0-9a-f]*\*$' /tmp/get-myos-list
 }
 
-# lua's state: where ROOT/lua points, its record, the -l line's tail.
-lua_is() {
-	lua_link=$(readlink $MYOS_APPS/lua) lua_rec=$(cat $MYOS_APPS/.get-myos/pkgs/lua)
-	lua_list=$(get-myos -m $MIRROR -l | sed -n 's/^lua [0-9a-f]* - //p')
-	echo "lua -> $lua_link, recorded $lua_rec, listed $lua_list"
-	[ "$lua_link" = lua-$1 ] && [ "$lua_rec" = $1 ] && [ "$lua_list" = "$2" ]
+# demo's state: where ROOT/demo points, its record, the -l line's tail.
+demo_is() {
+	demo_link=$(readlink $MYOS_APPS/demo) demo_rec=$(cat $MYOS_APPS/.get-myos/pkgs/demo)
+	demo_list=$(get-myos -m $MIRROR -l | sed -n 's/^demo [0-9a-f]* - //p')
+	echo "demo -> $demo_link, recorded $demo_rec, listed $demo_list"
+	[ "$demo_link" = demo-$1 ] && [ "$demo_rec" = $1 ] && [ "$demo_list" = "$2" ]
 }
-# What lua's view (run-myos $1) has in /lib/lua-marker: the old version's.
-lua_marker() {
-	run-myos $1:/bin/sh -c 'cat /lib/lua-marker 2> /dev/null || echo none'
+# What demo's view (run-myos $1) has in /lib/demo-marker: the old version's.
+demo_marker() {
+	run-myos $1:/bin/sh -c 'cat /lib/demo-marker 2> /dev/null || echo none'
 }
-# Versions (docs/packages.md): lua made to look installed at an older
+# Versions (docs/packages.md): demo made to look installed at an older
 # version (its directory renamed, a marker added, the pointer and the
 # record at it); -u unpacks the index's beside it and flips the pointer,
 # keeping the old one; run-myos runs either; --rollback points back; -u
 # then flips forward without a download; and versions stay until --gc,
-# which keeps those of the current generation only. (lua's own behaviour
-# is its test's: `lua -v` fails on riscv64.)
+# which keeps those of the current generation only.
 get_myos_versions() {
 	r=$MYOS_APPS old=000000000000
-	want=$(get-myos -m $MIRROR -l | sed -n 's/^lua \([0-9a-f]*\) .*/\1/p')
-	lua_is $want "installed $want*" || return 1
-	mv $r/lua-$want $r/lua-$old && mkdir -p $r/lua-$old/lib && echo old > $r/lua-$old/lib/lua-marker || return 1
-	rm $r/lua && ln -s lua-$old $r/lua && echo $old > $r/.get-myos/pkgs/lua || return 1
-	lua_is $old "upgrade $old*" || return 1
+	want=$(get-myos -m $MIRROR -l | sed -n 's/^demo \([0-9a-f]*\) .*/\1/p')
+	demo_is $want "installed $want*" || return 1
+	mv $r/demo-$want $r/demo-$old && mkdir -p $r/demo-$old/lib && echo old > $r/demo-$old/lib/demo-marker || return 1
+	rm $r/demo && ln -s demo-$old $r/demo && echo $old > $r/.get-myos/pkgs/demo || return 1
+	demo_is $old "upgrade $old*" || return 1
 	get-myos -m $MIRROR -u > /tmp/versions.out 2>&1 || { cat /tmp/versions.out; return 1; }
-	grep -q "^get-myos: lua $want\$" /tmp/versions.out || { cat /tmp/versions.out; return 1; }
-	lua_is $want "installed $want*,$old" && [ -x $r/lua/bin/custom/lua ] || return 1
-	[ "$(lua_marker lua)" = none ] && [ "$(lua_marker lua@000)" = old ] || return 1
-	get-myos --rollback lua || return 1
-	lua_is $old "upgrade $old*,$want" && [ "$(lua_marker lua)" = old ] || return 1
-	[ "$(lua_marker lua@${want%??????})" = none ] || return 1
+	grep -q "^get-myos: demo $want\$" /tmp/versions.out || { cat /tmp/versions.out; return 1; }
+	demo_is $want "installed $want*,$old" && [ -x $r/demo/bin/custom/demo ] || return 1
+	[ "$(demo_marker demo)" = none ] && [ "$(demo_marker demo@000)" = old ] || return 1
+	get-myos --rollback demo || return 1
+	demo_is $old "upgrade $old*,$want" && [ "$(demo_marker demo)" = old ] || return 1
+	[ "$(demo_marker demo@${want%??????})" = none ] || return 1
 	get-myos -m $MIRROR -u > /tmp/versions.out 2>&1 || { cat /tmp/versions.out; return 1; }
-	grep -q "^get-myos: lua: back to $want\$" /tmp/versions.out || { cat /tmp/versions.out; return 1; }
-	lua_is $want "installed $want*,$old" || return 1
+	grep -q "^get-myos: demo: back to $want\$" /tmp/versions.out || { cat /tmp/versions.out; return 1; }
+	demo_is $want "installed $want*,$old" || return 1
 	get-myos --gc > /tmp/versions.out 2>&1 || { cat /tmp/versions.out; return 1; }
-	lua_is $want "installed $want*" && [ ! -e $r/lua-$old ]
+	demo_is $want "installed $want*" && [ ! -e $r/demo-$old ]
 }
 # The set of apps, in a root of its own (the packages' tests use
-# $MYOS_APPS after this one): x11-apps brings x11-libs at the version its
+# $MYOS_APPS after this one): view-client brings view-lib at the version its
 # index line and manifest name; the generations follow every change;
 # -d refuses a needed app; --rollback and --switch bring a removed app
-# back, apps.list with it; --sync to a list without x11-apps takes it and
-# x11-libs out; --gc keeps the current generation only; a call without -m
+# back, apps.list with it; --sync to a list without view-client takes it and
+# view-lib out; --gc keeps the current generation only; a call without -m
 # uses the mirror the index came from.
 apps_set() {
 	R=/tmp/apps-set
 	G="get-myos -r $R"
 	rm -rf $R
-	$G -m $MIRROR lua clear > /tmp/set.out 2>&1 || { cat /tmp/set.out; return 1; }
-	[ "$(cat $R/apps.list)" = "$(printf 'lua\nclear')" ] || { cat $R/apps.list; return 1; }
+	$G -m $MIRROR demo appcheck > /tmp/set.out 2>&1 || { cat /tmp/set.out; return 1; }
+	[ "$(cat $R/apps.list)" = "$(printf 'demo\nappcheck')" ] || { cat $R/apps.list; return 1; }
 	[ "$(cat $R/.get-myos/mirror)" = $MIRROR ] || return 1
-	$G x11-apps > /tmp/set.out 2>&1 || { cat /tmp/set.out; return 1; }
-	libs=$(readlink $R/x11-libs)
-	grep "^x11-apps " $R/.get-myos/index | grep -q " x11-libs@${libs#x11-libs-}\$" || return 1
-	grep -q "^needs x11-libs@${libs#x11-libs-}\$" $R/x11-apps/app || { cat $R/x11-apps/app; return 1; }
-	! grep -q x11-libs $R/apps.list || return 1
+	$G view-client > /tmp/set.out 2>&1 || { cat /tmp/set.out; return 1; }
+	libs=$(readlink $R/view-lib)
+	grep "^view-client " $R/.get-myos/index | grep -q " view-lib@${libs#view-lib-}\$" || return 1
+	grep -q "^needs view-lib@${libs#view-lib-}\$" $R/view-client/app || { cat $R/view-client/app; return 1; }
+	! grep -q view-lib $R/apps.list || return 1
 	$G --generations > /tmp/set.out
 	cat /tmp/set.out
-	[ "$(wc -l < /tmp/set.out)" -eq 2 ] && grep -q "^2 \* clear@.* lua@.* x11-apps@.* (x11-libs@" /tmp/set.out || return 1
-	$G -d x11-libs > /tmp/set.out 2>&1 && return 1
-	grep -q "needed by x11-apps" /tmp/set.out || { cat /tmp/set.out; return 1; }
-	lua=$(readlink $R/lua)
-	$G -d lua > /dev/null 2>&1 && [ ! -e $R/lua ] && [ -d $R/$lua ] || return 1
-	! grep -q lua $R/apps.list && [ "$(cat $R/.get-myos/generations/current)" = 3 ] || return 1
-	$G --rollback > /dev/null 2>&1 && [ "$(readlink $R/lua)" = $lua ] && grep -q '^lua$' $R/apps.list || return 1
+	[ "$(wc -l < /tmp/set.out)" -eq 2 ] && grep -q "^2 \* appcheck@.* demo@.* view-client@.* (view-lib@" /tmp/set.out || return 1
+	$G -d view-lib > /tmp/set.out 2>&1 && return 1
+	grep -q "needed by view-client" /tmp/set.out || { cat /tmp/set.out; return 1; }
+	demo=$(readlink $R/demo)
+	$G -d demo > /dev/null 2>&1 && [ ! -e $R/demo ] && [ -d $R/$demo ] || return 1
+	! grep -q demo $R/apps.list && [ "$(cat $R/.get-myos/generations/current)" = 3 ] || return 1
+	$G --rollback > /dev/null 2>&1 && [ "$(readlink $R/demo)" = $demo ] && grep -q '^demo$' $R/apps.list || return 1
 	[ "$(cat $R/.get-myos/generations/current)" = 2 ] || return 1
-	$G --switch 3 > /dev/null 2>&1 && [ ! -e $R/lua ] || return 1
-	echo clear > /tmp/set.list
+	$G --switch 3 > /dev/null 2>&1 && [ ! -e $R/demo ] || return 1
+	echo appcheck > /tmp/set.list
 	$G --sync /tmp/set.list > /tmp/set.out 2>&1 || { cat /tmp/set.out; return 1; }
 	grep -q "^get-myos: fetching $MIRROR/" /tmp/set.out || { cat /tmp/set.out; return 1; }
-	[ ! -e $R/x11-apps ] && [ ! -e $R/x11-libs ] && [ "$(cat $R/apps.list)" = clear ] || return 1
+	[ ! -e $R/view-client ] && [ ! -e $R/view-lib ] && [ "$(cat $R/apps.list)" = appcheck ] || return 1
 	[ "$(cat $R/.get-myos/generations/current)" = 4 ] || return 1
 	$G --gc > /dev/null 2>&1 && [ "$(ls $R/.get-myos/generations)" = "$(printf '4\ncurrent')" ] || return 1
-	[ "$(ls $R | grep -c -- '-[0-9a-f]*$')" -eq 1 ] && [ -d $R/$(readlink $R/clear) ] || { ls $R; return 1; }
+	[ "$(ls $R | grep -c -- '-[0-9a-f]*$')" -eq 1 ] && [ -d $R/$(readlink $R/appcheck) ] || { ls $R; return 1; }
 	$G --switch 2 > /tmp/set.out 2>&1 && return 1
 	rm -rf $R
 }
@@ -317,29 +316,29 @@ boot_install_local() {
 # PATH without run-myos, bound again by /etc/rc at that boot.
 apps_data() {
 	[ "$(MYOS_APPS= get-myos --root)" = /data/apps ] || return 1
-	MYOS_APPS= get-myos -m $MIRROR clear || return 1
-	ls /data/apps/clear/bin/custom/clear /data/apps/clear/app || return 1
-	MYOS_APPS= run-myos clear -T linux > /tmp/apps-data.out || return 1
-	[ "$(cat /tmp/apps-data.out)" = "$(printf '\033[H\033[J')" ] || return 1
-	MYOS_APPS= get-myos --global clear > /tmp/apps-data.out 2>&1 || { cat /tmp/apps-data.out; return 1; }
-	[ "$(/bin/custom/clear -T linux)" = "$(printf '\033[H\033[J')" ]
+	MYOS_APPS= get-myos -m $MIRROR appcheck || return 1
+	ls /data/apps/appcheck/bin/custom/appcheck /data/apps/appcheck/app || return 1
+	MYOS_APPS= run-myos appcheck > /tmp/apps-data.out || return 1
+	[ "$(cat /tmp/apps-data.out)" = persistent ] || return 1
+	MYOS_APPS= get-myos --global appcheck > /tmp/apps-data.out 2>&1 || { cat /tmp/apps-data.out; return 1; }
+	[ "$(/bin/custom/appcheck)" = persistent ]
 }
 
 # A root without room: the install says how much space there is instead
 # of "bad archive" (a T15's 64 MiB /data and Python's 29 MiB), tries once
 # (a full disk is not worth three downloads), and leaves no version
 # directory or record behind. The root is on an ext2 of the scratch
-# disk's 64 MiB p3, filled once clear is installed there.
+# disk's 64 MiB p3, filled once appcheck is installed there.
 apps_full() {
 	d=/dev/nvme1n1/p3
 	mkdir -p /tmp/full && mkfs.ext2 $d > /dev/null && mount $d /tmp/full ext2 || return 1
 	r=1
-	if get-myos -r /tmp/full/apps -m $MIRROR clear > /tmp/apps-full.out 2>&1; then
+	if get-myos -r /tmp/full/apps -m $MIRROR appcheck > /tmp/apps-full.out 2>&1; then
 		dd if=/dev/zero of=/tmp/full/fill bs=65536 2> /dev/null
-		if ! get-myos -r /tmp/full/apps -m $MIRROR lua > /tmp/apps-full.out 2>&1 &&
+		if ! get-myos -r /tmp/full/apps -m $MIRROR demo > /tmp/apps-full.out 2>&1 &&
 			grep -q '^get-myos: not enough space in /tmp/full/apps (0 MiB free' /tmp/apps-full.out &&
 			! grep -q 'bad archive\|retrying' /tmp/apps-full.out &&
-			[ ! -e /tmp/full/apps/.get-myos/pkgs/lua ] && ! ls -d /tmp/full/apps/.lua-* > /dev/null 2>&1; then
+			[ ! -e /tmp/full/apps/.get-myos/pkgs/demo ] && ! ls -d /tmp/full/apps/.demo-* > /dev/null 2>&1; then
 			r=0
 		fi
 	fi
@@ -349,34 +348,34 @@ apps_full() {
 	return $r
 }
 
-# Global apps (`--global`), in a root of their own: lua on PATH without
-# run-myos, x11-apps with x11-libs (what it needs) bound too; an app with
-# lua's files refused, naming lua; a rollback of lua binds the version it
-# moved to, and back; -d x11-apps takes its binds and x11-libs' away, and
-# --unglobal lua its own.
+# Global apps (`--global`), in a root of their own: demo on PATH without
+# run-myos, view-client with view-lib (what it needs) bound too; an app with
+# demo's files refused, naming demo; a rollback of demo binds the version it
+# moved to, and back; -d view-client takes its binds and view-lib' away, and
+# --unglobal demo its own.
 apps_global() {
 	R=/tmp/apps-global
 	G="get-myos -r $R"
 	rm -rf $R
-	$G -m $MIRROR lua x11-apps > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	lua=$(readlink $R/lua)
-	$G --global lua > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	grep -q "^$R/$lua/bin/custom/lua /bin/custom/lua bind " /proc/mounts && [ -x /bin/custom/lua ] || return 1
-	$G --global x11-apps > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	[ -x /bin/custom/xev ] && grep -q "^$R/x11-libs-[0-9a-f]*/" /proc/mounts || { cat /proc/mounts; return 1; }
-	cp -r $R/$lua $R/lua2-000000000001 && ln -s lua2-000000000001 $R/lua2 && echo 000000000001 > $R/.get-myos/pkgs/lua2
-	$G --global lua2 > /tmp/glob.out 2>&1 && return 1
-	grep -q "is provided by lua\$" /tmp/glob.out || { cat /tmp/glob.out; return 1; }
-	rm -rf $R/lua2 $R/lua2-000000000001 $R/.get-myos/pkgs/lua2
-	cp -r $R/$lua $R/lua-111111111111 || return 1
-	$G --rollback lua > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	grep -q "^$R/lua-111111111111/bin/custom/lua /bin/custom/lua bind " /proc/mounts || { cat /proc/mounts; return 1; }
-	$G --rollback lua > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	grep -q "^$R/$lua/bin/custom/lua /bin/custom/lua bind " /proc/mounts || return 1
-	$G -d x11-apps > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	[ ! -e /bin/custom/xev ] && ! grep -q "^$R/x11-" /proc/mounts || { cat /proc/mounts; return 1; }
-	$G --unglobal lua > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
-	[ ! -e /bin/custom/lua ] && ! grep -q "^$R/" /proc/mounts && [ ! -s $R/.get-myos/binds ] || return 1
+	$G -m $MIRROR demo view-client > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	demo=$(readlink $R/demo)
+	$G --global demo > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	grep -q "^$R/$demo/bin/custom/demo /bin/custom/demo bind " /proc/mounts && [ -x /bin/custom/demo ] || return 1
+	$G --global view-client > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	[ -x /bin/custom/view-client ] && grep -q "^$R/view-lib-[0-9a-f]*/" /proc/mounts || { cat /proc/mounts; return 1; }
+	cp -r $R/$demo $R/demo2-000000000001 && ln -s demo2-000000000001 $R/demo2 && echo 000000000001 > $R/.get-myos/pkgs/demo2
+	$G --global demo2 > /tmp/glob.out 2>&1 && return 1
+	grep -q "is provided by demo\$" /tmp/glob.out || { cat /tmp/glob.out; return 1; }
+	rm -rf $R/demo2 $R/demo2-000000000001 $R/.get-myos/pkgs/demo2
+	cp -r $R/$demo $R/demo-111111111111 || return 1
+	$G --rollback demo > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	grep -q "^$R/demo-111111111111/bin/custom/demo /bin/custom/demo bind " /proc/mounts || { cat /proc/mounts; return 1; }
+	$G --rollback demo > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	grep -q "^$R/$demo/bin/custom/demo /bin/custom/demo bind " /proc/mounts || return 1
+	$G -d view-client > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	[ ! -e /bin/custom/view-client ] && ! grep -q "^$R/view-" /proc/mounts || { cat /proc/mounts; return 1; }
+	$G --unglobal demo > /tmp/glob.out 2>&1 || { cat /tmp/glob.out; return 1; }
+	[ ! -e /bin/custom/demo ] && ! grep -q "^$R/" /proc/mounts && [ ! -s $R/.get-myos/binds ] || return 1
 	rm -rf $R
 }
 
@@ -407,10 +406,10 @@ get_myos_hostile() {
 }
 
 t -t net get_myos_hostile get_myos_hostile
-t -t net,pkg,st get_myos_list get_myos_list
+t -t net,pkg,suite get_myos_list get_myos_list
 t -t net,pkg apps_data apps_data
 t -t net,pkg apps_full apps_full
-t -t net,pkg,lua get_myos_versions get_myos_versions
+t -t net,pkg,demo get_myos_versions get_myos_versions
 t -t net,pkg apps_set apps_set
 t -t net,pkg apps_global apps_global
 t -t net,pkg,install boot_upgrade boot_upgrade
