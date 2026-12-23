@@ -239,7 +239,8 @@ t -t fs,smoke fileio $SMOKES/fileio_smoke
 # copied at its first store (from userspace, the kernel or a forked child),
 # and a fault maps the cached pages after it; madvise(MADV_DONTNEED) drops
 # pages, which read as new; the main thread's stack grows to megabytes,
-# under a read() and a fork too (mmap_smoke.c; on ext2 in mkfs.ext2's test).
+# under a read() and a fork too; an address past the user window is refused
+# (mmap_smoke.c; on ext2 in mkfs.ext2's test).
 t -t mm mmap $SMOKES/mmap_smoke
 # A program too large to read whole (a 20 MiB .bss) is mapped from its
 # file and relocated in place: its relocated tables, data, .bss and heap,

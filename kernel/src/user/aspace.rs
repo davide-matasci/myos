@@ -119,6 +119,17 @@ fn share_mmap_pages(src: u64, dst: u64, regions: &[task::MmapRegion]) {
     }
 }
 
+/// Whether `va` is in the user window, the part of an address space whose
+/// page tables are the process's own: the arch's `upaging` writes none
+/// outside it. The callers keep to it by their own bounds; one that does
+/// not has a bug, which stops a debug kernel and costs a release one the
+/// mapping, not a table of the kernel's.
+pub fn in_user_window(va: u64) -> bool {
+    let inside = va < super::USER_WINDOW;
+    debug_assert!(inside, "user page table write at {va:#x}, outside the user window");
+    inside
+}
+
 /// What the smallest page table maps (2 MiB on every arch): a page walk
 /// that skips empty tables asks `unmapped_span_end` once per table.
 const TABLE_SPAN: u64 = 1 << 21;
@@ -849,7 +860,10 @@ fn fault_around(aspace: u64, page: usize, prot: usize, node: &fs::Vnode, off: us
         if prot & PROT_EXEC != 0 {
             sync_icache(mm::hhdm(frame) as usize, PAGE);
         }
-        crate::arch::upaging::map_user_page_prot(aspace, va as u64, frame, false, prot & PROT_EXEC != 0);
+        if !crate::arch::upaging::map_user_page_prot(aspace, va as u64, frame, false, prot & PROT_EXEC != 0) {
+            release_frame(frame);
+            return;
+        }
         // Not mapped before: no entry to drop, but on riscv64 (as above).
         if cfg!(target_arch = "riscv64") {
             flush_page(va);
@@ -895,21 +909,23 @@ fn align_up_u64(x: u64, a: u64) -> u64 {
     (x + a - 1) & !(a - 1)
 }
 
-pub(super) fn map_user_page_prot(aspace: u64, va: u64, pa: u64, prot: usize) {
-    crate::arch::upaging::map_user_page_prot(aspace, va, pa, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0);
+/// Map the page at `va` with `prot`. False with nothing mapped when `va` is
+/// outside the user window ([`in_user_window`]).
+pub(super) fn map_user_page_prot(aspace: u64, va: u64, pa: u64, prot: usize) -> bool {
+    crate::arch::upaging::map_user_page_prot(aspace, va, pa, prot & PROT_WRITE != 0, prot & PROT_EXEC != 0)
 }
 
 /// [`map_user_page_prot`], or a device's registers (`uncached`: never
 /// executable).
-pub(super) fn map_user_page_kind(aspace: u64, va: u64, pa: u64, prot: usize, kind: u32) {
+pub(super) fn map_user_page_kind(aspace: u64, va: u64, pa: u64, prot: usize, kind: u32) -> bool {
     if kind & task::MMAP_UNCACHED != 0 {
-        crate::arch::upaging::map_user_device_page(aspace, va, pa, prot & PROT_WRITE != 0);
+        crate::arch::upaging::map_user_device_page(aspace, va, pa, prot & PROT_WRITE != 0)
     } else if kind & task::MMAP_NOCACHE != 0 {
-        crate::arch::upaging::map_user_nocache_page(aspace, va, pa, prot & PROT_WRITE != 0);
+        crate::arch::upaging::map_user_nocache_page(aspace, va, pa, prot & PROT_WRITE != 0)
     } else if kind & task::MMAP_WRITE_COMBINE != 0 {
-        crate::arch::upaging::map_user_wc_page(aspace, va, pa, prot & PROT_WRITE != 0);
+        crate::arch::upaging::map_user_wc_page(aspace, va, pa, prot & PROT_WRITE != 0)
     } else {
-        map_user_page_prot(aspace, va, pa, prot);
+        map_user_page_prot(aspace, va, pa, prot)
     }
 }
 

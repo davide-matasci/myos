@@ -4,7 +4,7 @@
 
 use crate::mm;
 use crate::task;
-use crate::user::PAGE;
+use crate::user::{in_user_window, PAGE};
 
 
 const PAGE_DESC: u64 = 0b11;
@@ -61,9 +61,13 @@ unsafe fn l1_table(l0_phys: u64) -> Option<*mut [u64; 512]> {
     Some(mm::table(l1_phys))
 }
 
-/// Return the L3 table for `page` (allocating the L2 and L3 tables as needed).
+/// Return the L3 table for `page` (allocating the L2 and L3 tables as
+/// needed). None with nothing allocated for a page outside the user window.
 fn aarch64_l3_table_mut(l0_phys: u64, page: usize) -> Option<*mut [u64; 512]> {
     const TABLE: u64 = 0b11;
+    if !in_user_window((page * PAGE) as u64) {
+        return None;
+    }
     let (l1_idx, l2_idx, _) = table_indices(page)?;
     unsafe {
         let l1 = &mut *l1_table(l0_phys)?;
@@ -245,12 +249,14 @@ fn create_aspace_aarch64(code: &[u64], stack: &[u64], base: u64, stack_off: u64)
     l0
 }
 
-/// Map one user page with the given permissions (always readable).
-pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) {
+/// Map one user page with the given permissions (always readable). Like
+/// every `map_*` below, false with nothing mapped when `va` is outside the
+/// user window ([`in_user_window`]).
+pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) -> bool {
     let page = aarch64_user_page_idx(va);
     let l3_idx = page % USER_L3_PAGES;
     let Some(l3) = aarch64_l3_table_mut(aspace, page) else {
-        return;
+        return false;
     };
     unsafe {
         let l3_t = &mut *l3;
@@ -262,39 +268,42 @@ pub fn map_user_page_prot(aspace: u64, va: u64, pa: u64, w: bool, x: bool) {
         }
         l3_t[l3_idx] = ent;
     }
+    true
 }
 
 /// A device's registers at `pa` (a PCI BAR): MAIR Attr2, Device-nGnRE
 /// (the kernel's own device mappings'), never executable.
-pub fn map_user_device_page(aspace: u64, va: u64, pa: u64, w: bool) {
+pub fn map_user_device_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
     let page = aarch64_user_page_idx(va);
     let l3_idx = page % USER_L3_PAGES;
     let Some(l3) = aarch64_l3_table_mut(aspace, page) else {
-        return;
+        return false;
     };
     let mut ent = PAGE_DESC | (pa & PA) | ATTR_DEVICE | SH_OUTER | AF | PXN | UXN;
     ent |= if w { AP_RW } else { AP_RO };
     unsafe { (*l3)[l3_idx] = ent };
+    true
 }
 
 /// Memory at `pa` a device reads and writes without seeing the caches (a
 /// DMA buffer of such a device): MAIR Attr3, Normal non-cacheable, never
 /// executable.
-pub fn map_user_nocache_page(aspace: u64, va: u64, pa: u64, w: bool) {
+pub fn map_user_nocache_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
     let page = aarch64_user_page_idx(va);
     let l3_idx = page % USER_L3_PAGES;
     let Some(l3) = aarch64_l3_table_mut(aspace, page) else {
-        return;
+        return false;
     };
     let mut ent = PAGE_DESC | (pa & PA) | ATTR_NOCACHE | SH_OUTER | AF | PXN | UXN;
     ent |= if w { AP_RW } else { AP_RO };
     unsafe { (*l3)[l3_idx] = ent };
+    true
 }
 
 /// A framebuffer page at `pa` (`MYOS_MMAP_WRITE_COMBINE`): ordinary
 /// memory, as the framebuffers here are RAM, never executable.
-pub fn map_user_wc_page(aspace: u64, va: u64, pa: u64, w: bool) {
-    map_user_page_prot(aspace, va, pa, w, false);
+pub fn map_user_wc_page(aspace: u64, va: u64, pa: u64, w: bool) -> bool {
+    map_user_page_prot(aspace, va, pa, w, false)
 }
 
 pub fn unmap_user_page(aspace: u64, va: u64) {
@@ -363,19 +372,19 @@ pub fn leaf_executable(pte: u64) -> bool {
 }
 
 /// Map a code page: RW so the loader can fill it, and executable.
-pub fn map_user_code_page(aspace: u64, va: u64, pa: u64) {
-    map_user_page_aarch64(aspace, va, pa, false);
+pub fn map_user_code_page(aspace: u64, va: u64, pa: u64) -> bool {
+    map_user_page_aarch64(aspace, va, pa, false)
 }
 
-pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) {
-    map_user_page_aarch64(aspace, va, pa, true);
+pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) -> bool {
+    map_user_page_aarch64(aspace, va, pa, true)
 }
 
-fn map_user_page_aarch64(l0_phys: u64, va: u64, pa: u64, stack: bool) {
+fn map_user_page_aarch64(l0_phys: u64, va: u64, pa: u64, stack: bool) -> bool {
     let page = aarch64_user_page_idx(va);
     let l3_idx = page % USER_L3_PAGES;
     let Some(l3) = aarch64_l3_table_mut(l0_phys, page) else {
-        return;
+        return false;
     };
     unsafe {
         let l3_t = &mut *l3;
@@ -385,6 +394,7 @@ fn map_user_page_aarch64(l0_phys: u64, va: u64, pa: u64, stack: bool) {
         }
         l3_t[l3_idx] = ent;
     }
+    true
 }
 
 pub fn flush_user_tlb() {
@@ -403,6 +413,6 @@ pub fn flush_user_tlb() {
     // loaded (a thread of the process runs there) too, without an IPI.
 }
 
-pub fn map_heap_page(l0_phys: u64, va: u64, pa: u64) {
-    map_user_page_aarch64(l0_phys, va, pa, false);
+pub fn map_heap_page(l0_phys: u64, va: u64, pa: u64) -> bool {
+    map_user_page_aarch64(l0_phys, va, pa, false)
 }
