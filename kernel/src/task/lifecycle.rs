@@ -624,12 +624,8 @@ pub fn die() -> ! {
     // it, while it is still a process to ask.
     let from = crate::signal::sender();
     irq_off();
+    close_all();
     let mut chld_parent = usize::MAX;
-    // Closed outside TASKS below: dropping pipe/pty ends wakes their peers
-    // (and a pty hangup signals the session), which take TASKS themselves.
-    let mut fds_to_drop: Option<[FdEntry; MAX_FDS]> = None;
-    // Its record locks go with it (`fs::lock`).
-    let mut lock_owner = None;
     // A session leader's: its ptys' claims end with it (`pty::session_ended`).
     let mut session = None;
     // The CPUs to kick for the signals its children asked for when it ends.
@@ -672,19 +668,16 @@ pub fn die() -> ! {
             tasks[id].aspace = 0;
             // The parent's SIGCHLD with the exit itself, under TASKS: a
             // parent that finds the child exited has the signal pending
-            // already. Sent once the lock was dropped (after the fds had
-            // gone), a `waitpid` on another CPU could reap the child and
-            // return first, and the handler ran after the call it should
-            // have run in (child_smoke's sender, boot uefi-light).
+            // already. Sent once the lock was dropped, a `waitpid` on
+            // another CPU could reap the child and return first, and the
+            // handler ran after the call it should have run in
+            // (child_smoke's sender, boot uefi-light).
             if chld_parent != NO_PARENT {
                 pdeath_kicks |=
                     super::signals::signal_send_held(&mut tasks, chld_parent, crate::signal::SIGCHLD, from);
             }
             tasks[id].exited = true;
-            lock_owner = Some(crate::fs::lock::Owner::Process(tasks[id].tgid));
             let p = tasks.proc_mut(id);
-            fds_to_drop = Some(p.fds);
-            p.fds = [FdEntry::Empty; MAX_FDS];
             let base = p.user_base;
             let span = p.image_span;
             let off = p.stack_off;
@@ -704,14 +697,6 @@ pub fn die() -> ! {
         }
         out
     };
-    if let Some(fds) = fds_to_drop {
-        for entry in fds {
-            fd_drop(entry);
-        }
-    }
-    if let Some(owner) = lock_owner {
-        crate::fs::lock::release(owner);
-    }
     if let Some(sid) = session {
         crate::pty::session_ended(sid);
     }
@@ -757,6 +742,30 @@ pub fn die() -> ! {
         user::reclaim_user_aspace(aspace, base, span, off, brk, &mmap);
     }
     retire(None);
+}
+
+/// The ending process (its last thread, interrupts off) closes its fds and
+/// lets go of its record locks (`fs::lock`); nothing for a kernel thread.
+/// Before the exit is marked: a parent on another CPU that finds the child
+/// exited may count on what it held being free, a file only one process may
+/// have open or a lock (child_smoke's exit_closes; the usbdev test's `ctl`,
+/// inherited by the commands it waits for, boot bios-light).
+fn close_all() {
+    let (pid, fds) = {
+        let mut tasks = TASKS.lock();
+        let id = current_slot();
+        if tasks[id].user_rip == 0 {
+            return;
+        }
+        let fds = core::mem::replace(&mut tasks.proc_mut(id).fds, [FdEntry::Empty; MAX_FDS]);
+        (tasks[id].tgid, fds)
+    };
+    // Outside TASKS: dropping pipe/pty ends wakes their peers (and a pty
+    // hangup signals the session), which take TASKS themselves.
+    for entry in fds {
+        fd_drop(entry);
+    }
+    crate::fs::lock::release(crate::fs::lock::Owner::Process(pid));
 }
 
 /// Leave the CPU for good: mark the current task Dead, wake `then_wake`, and

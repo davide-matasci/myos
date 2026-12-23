@@ -207,7 +207,8 @@ t -t netfs,ipv6,dns ipv6_dns_refused $SMOKES/ipv6_smoke dnsrefused
 # spinning without syscalls; fork shares the pages copy-on-write: each
 # side's stores are its own, two forks deep; the shell exec'd from a larger
 # image gets an empty heap; a write to a pipe without a reader is SIGPIPE,
-# and EPIPE when that is ignored or caught (child_smoke.c).
+# and EPIPE when that is ignored or caught; a child that was waited for has
+# closed its files and dropped its locks (child_smoke.c).
 t -t sched,signal child $SMOKES/child_smoke
 # getrandom, vfork, daemon, the netdb service lookups and the termios
 # constants libgloss gained for the ports, the resolver (localhost without
