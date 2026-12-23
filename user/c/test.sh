@@ -320,6 +320,10 @@ t -t sched,mm aspace $SMOKES/sched_smoke aspace
 # (sched_smoke.c cow; issue #886: the page a thread had just copied was
 # the child's to write while the other CPUs still read it).
 t -t sched,mm cow $SMOKES/sched_smoke cow
+# The same page for every thread after an mprotect that copied it and then
+# failed on a page past the heap's break: the other CPUs' translations of
+# the old frame are gone when it returns (sched_smoke.c cowprot).
+t -t sched,mm cowprot $SMOKES/sched_smoke cowprot
 # /dev/console/kbd: held by one program at a time; the host types Shift+A
 # through the QEMU monitor (host.sh sendkey) once the smoke holds the file,
 # and the smoke checks the four press and release events (kbd_smoke.c).

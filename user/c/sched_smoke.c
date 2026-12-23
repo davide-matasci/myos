@@ -49,7 +49,17 @@
  * the frame then, stored there without a copy, and the reading thread
  * found the child's value in its own process's page until its CPU's
  * flush came. Prints [ OK ] cow.
+ *
+ * `sched_smoke cowprot`: a page that an mprotect copied is the same page
+ * for every thread, also when the mprotect fails further on. The page is
+ * the heap's last, shared with a forked child that waits; one thread
+ * reads it all the time. The main thread asks for it and the page past
+ * the break, which is not mapped: the call fails after it copied the
+ * first. The main thread stores there and the other must read the store,
+ * not the frame from before the copy. Prints [ OK ] cowprot. newlib
+ * alone: mlibc has no sbrk that grows the heap.
  */
+#include <errno.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -534,7 +544,91 @@ static int cow(void) {
     return 0;
 }
 
+/* ---- cowprot ---- */
+
+#define COWPROT_ROUNDS 50
+
+static int *cowprot_page;
+/* The reader's passes, the round it is asked to read the page in, the
+ * last one it did, and what it read then. */
+static int cowprot_reads, cowprot_ask, cowprot_done, cowprot_saw, cowprot_stop;
+
+static void *cowprot_reader(void *arg) {
+    while (!__atomic_load_n(&cowprot_stop, __ATOMIC_SEQ_CST)) {
+        int ask = __atomic_load_n(&cowprot_ask, __ATOMIC_SEQ_CST);
+        int v = __atomic_load_n(cowprot_page, __ATOMIC_SEQ_CST);
+        if (ask != cowprot_done) {
+            cowprot_saw = v;
+            __atomic_store_n(&cowprot_done, ask, __ATOMIC_SEQ_CST);
+        }
+        __atomic_add_fetch(&cowprot_reads, 1, __ATOMIC_SEQ_CST);
+    }
+    return arg;
+}
+
+static int cowprot(void) {
+    size_t top = (size_t)sbrk(0);
+    size_t pad = -top & 4095;
+    if (sbrk(pad + 4096) == (void *)-1) {
+        return fail("cowprot: sbrk");
+    }
+    cowprot_page = (int *)(top + pad);
+    *cowprot_page = 0;
+    pthread_t t;
+    if (pthread_create(&t, NULL, cowprot_reader, NULL) != 0) {
+        return fail("cowprot: pthread_create");
+    }
+    for (int round = 1; round <= COWPROT_ROUNDS; round++) {
+        int p[2];
+        if (pipe(p) < 0) {
+            return fail("cowprot: pipe");
+        }
+        pid_t c = fork();
+        if (c < 0) {
+            return fail("cowprot: fork");
+        }
+        if (c == 0) {
+            char b;
+            close(p[1]);
+            _exit(read(p[0], &b, 1) == 0 ? 0 : 1);
+        }
+        close(p[0]);
+        /* What is stored to below is copied before the reader's next
+         * passes: a copy flushes the other CPUs, and would hide a missing
+         * flush of the mprotect. */
+        errno = 0;
+        __atomic_store_n(&cowprot_ask, round - 1, __ATOMIC_SEQ_CST);
+        int from = __atomic_load_n(&cowprot_reads, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&cowprot_reads, __ATOMIC_SEQ_CST) - from < 3) {
+        }
+        if (mprotect(cowprot_page, 2 * 4096, PROT_READ | PROT_WRITE) == 0) {
+            return fail("cowprot: mprotect past the break went through");
+        }
+        __atomic_store_n(cowprot_page, round, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&cowprot_ask, round, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&cowprot_done, __ATOMIC_SEQ_CST) != round) {
+        }
+        if (cowprot_saw != round) {
+            printf("[ FAIL ] cowprot: a thread read %d where another had stored %d after a failed mprotect\n",
+                   cowprot_saw, round);
+            return 1;
+        }
+        close(p[1]);
+        int st = 0;
+        if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            return fail("cowprot: the child");
+        }
+    }
+    __atomic_store_n(&cowprot_stop, 1, __ATOMIC_SEQ_CST);
+    pthread_join(t, NULL);
+    printf("[ OK ] cowprot\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "cowprot") == 0) {
+        return cowprot();
+    }
     if (argc > 1 && strcmp(argv[1], "cow") == 0) {
         return cow();
     }

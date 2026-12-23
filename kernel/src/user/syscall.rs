@@ -2275,6 +2275,8 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
                 off += PAGE;
                 continue;
             }
+            // The pages before it have changed: their translations go.
+            flush_user_tlb();
             return SYSERR;
         };
         // A page a fork shares (copy-on-write) becomes this process's own
@@ -2286,6 +2288,7 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
             if prot & PROT_WRITE != 0 {
                 if !user_cow_break(aspace, va as usize, p) {
                     unlock(guard);
+                    flush_user_tlb();
                     return SYSERR;
                 }
                 phys = virt_to_phys(aspace, va).unwrap_or(phys);
