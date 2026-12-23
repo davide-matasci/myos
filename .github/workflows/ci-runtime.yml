@@ -437,7 +437,11 @@ jobs:
           for arch in x86_64 aarch64 riscv64; do
             test -s "target/packages/$arch-index.txt"
             test -s "target/packages/$arch-boot.txt"
-            test -f "target/packages/$arch-packages.txt"
+            list="target/packages/$arch-packages.txt"
+            test -f "$list"
+            # Replace the previous release's list even when there are no
+            # apps. get-myos ignores blank lines. Avoid a zero-byte upload.
+            [ -s "$list" ] || echo > "$list"
           done
 
       - name: Download ISO
