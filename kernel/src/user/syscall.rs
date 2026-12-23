@@ -2284,7 +2284,7 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
         let mut keep_cow = false;
         if let Some(p) = cow_leaf {
             if prot & PROT_WRITE != 0 {
-                if !user_cow_break(va as usize, p) {
+                if !user_cow_break(aspace, va as usize, p) {
                     unlock(guard);
                     return SYSERR;
                 }

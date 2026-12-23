@@ -145,8 +145,9 @@ pub(super) fn align_up_usize(v: usize, align: usize) -> usize {
 
 pub(super) use crate::arch::upaging::{create_aspace, free_user_page_tables, map_heap_page, map_user_code_page, map_user_stack_page, unmap_user_page, unmapped_span_end, virt_to_phys};
 pub use crate::arch::upaging::{read_aspace, switch_aspace};
-/// Frames unmapped from an address space that another CPU has loaded (a
-/// thread of the process runs there), with that address space: the next
+/// Frames unmapped from an address space, or replaced in it by a copy,
+/// while another CPU has it loaded (a thread of the process runs there),
+/// with that address space ([`release_unmapped`]): the next
 /// [`flush_user_tlb`] of it frees them, once no CPU can reach them, or
 /// [`retire_aspace`] when the address space itself goes.
 static UNMAPPED: Mutex<alloc::vec::Vec<(u64, u64)>> = Mutex::new(alloc::vec::Vec::new());
@@ -231,6 +232,22 @@ pub(super) fn release_frame(frame: u64) {
     if !fs::pagecache::release(frame) && !cow::release(frame) {
         mm::free_frame(frame);
     }
+}
+
+/// [`release_frame`] for a frame whose last entry in `aspace` was just
+/// removed or changed to another frame: at once when no other CPU can hold
+/// a translation to it, else with the next flush ([`UNMAPPED`]). True when
+/// it waits for that flush.
+fn release_unmapped(aspace: u64, frame: u64) -> bool {
+    if !task::aspace_loaded_elsewhere(aspace) {
+        release_frame(frame);
+        return false;
+    }
+    let flags = crate::arch::irq_save();
+    crate::arch::irq_off();
+    UNMAPPED.lock().push((aspace, frame));
+    crate::arch::irq_restore(flags);
+    true
 }
 
 /// Unmap and free anonymous mmap pages for `aspace` (table entries are left
@@ -532,13 +549,20 @@ fn flush_page(va: usize) {
     crate::arch::flush_tlb_page_local(va);
 }
 
-/// The page at `page`, mapped read-only because a fork shares its frame
-/// (`LEAF_COW` in its entry `p`): the process's own from now on, with the
-/// write permission it had before the share (`LEAF_COW_WRITE`), a copy of
-/// the frame unless this mapping is its last (`cow::claim`). Under
-/// `FAULT_LOCK`. Whether the page was copied (the other CPUs' translations
-/// of it name the old frame then), or `None` when no frame could be had.
-fn cow_break(page: usize, p: *mut u64) -> Option<bool> {
+/// The page at `page` of `aspace`, mapped read-only because a fork shares
+/// its frame (`LEAF_COW` in its entry `p`): the process's own from now on,
+/// with the write permission it had before the share (`LEAF_COW_WRITE`), a
+/// copy of the frame unless this mapping is its last (`cow::claim`). Under
+/// `FAULT_LOCK`. Whether the caller must flush the address space once it
+/// dropped the lock (other CPUs may still translate the page to the frame
+/// it was copied from), or `None` when no frame could be had.
+///
+/// The process stays counted in the old frame's share until the copy is
+/// made and that flush is done. Counted out before, it left the frame to
+/// the fork's other side, which stored to it as its own while this
+/// process's threads still read it: a parent's thread read the child's
+/// thread id as its own and left a lock it held locked (issue #886).
+fn cow_break(aspace: u64, page: usize, p: *mut u64) -> Option<bool> {
     use crate::arch::upaging::{leaf_executable, leaf_phys, leaf_with_phys, leaf_with_write, LEAF_COW, LEAF_COW_WRITE};
     let pte = unsafe { *p };
     let phys = leaf_phys(pte);
@@ -556,15 +580,19 @@ fn cow_break(page: usize, p: *mut u64) -> Option<bool> {
     };
     let write = pte & LEAF_COW_WRITE != 0;
     unsafe { *p = leaf_with_write(leaf_with_phys(pte, own), write) & !(LEAF_COW | LEAF_COW_WRITE) };
+    // Before the old frame is deferred: another thread's `flush_user_pages`
+    // may let it go from then on, having flushed its own pages alone where
+    // `tlbi` broadcasts (aarch64), as this one does.
     flush_page(page);
-    Some(copied)
+    Some(copied && release_unmapped(aspace, phys))
 }
 
 /// [`cow_break`] for `mprotect`, which makes a shared page writable, under
 /// the fault lock like it; the other CPUs' translations are dropped by the
-/// caller's flush. False when no frame could be had.
-pub(super) fn user_cow_break(page: usize, p: *mut u64) -> bool {
-    cow_break(page, p).is_some()
+/// caller's flush, and the old frame with them. False when no frame could
+/// be had.
+pub(super) fn user_cow_break(aspace: u64, page: usize, p: *mut u64) -> bool {
+    cow_break(aspace, page, p).is_some()
 }
 
 /// The frame at `va` of `aspace`, the process's own: a frame a fork shares
@@ -585,6 +613,9 @@ pub(super) fn own_frame(aspace: u64, va: u64) -> Option<u64> {
         mm::alloc_frame_site(1)
     };
     unsafe { *p = leaf_with_write(leaf_with_phys(pte, own), true) & !(LEAF_COW | LEAF_COW_WRITE) };
+    if own != phys {
+        release_unmapped(aspace, phys);
+    }
     Some(own)
 }
 
@@ -621,8 +652,8 @@ pub fn fault_in(va: usize, access: Access) -> bool {
         let flags = crate::arch::irq_save();
         crate::arch::irq_off();
         let guard = FAULT_LOCK.lock();
-        // Handled here: whether the store may go on, and whether the page
-        // was copied.
+        // Handled here: whether the store may go on, and whether the other
+        // CPUs' translations of a copied page have to go first.
         let done = match leaf_mut(aspace, page as u64) {
             Some(p) => {
                 let pte = unsafe { *p };
@@ -632,7 +663,7 @@ pub fn fault_in(va: usize, access: Access) -> bool {
                     if pte & LEAF_COW_WRITE == 0 {
                         Some((false, false))
                     } else {
-                        Some(cow_break(page, p).map_or((false, false), |copied| (true, copied)))
+                        Some(cow_break(aspace, page, p).map_or((false, false), |flush| (true, flush)))
                     }
                 } else if leaf_writable(pte) {
                     Some((true, false))
@@ -644,13 +675,14 @@ pub fn fault_in(va: usize, access: Access) -> bool {
         };
         drop(guard);
         crate::arch::irq_restore(flags);
-        if let Some((ok, copied)) = done {
+        if let Some((ok, flush)) = done {
             // The other CPUs running this process may still translate the
             // page to the old frame: dropped off the lock (a peer waiting
             // for it with interrupts off could not answer the shootdown),
-            // before the store the fault retries. A stale read-only entry
-            // for the same frame only costs a fault that finds it writable.
-            if copied && task::aspace_loaded_elsewhere(aspace) {
+            // before the store the fault retries, and the old frame let go
+            // after it. A stale read-only entry for the same frame only
+            // costs a fault that finds it writable.
+            if flush {
                 flush_user_tlb();
             }
             return ok;
@@ -880,15 +912,7 @@ pub(super) fn free_mapped_page_locked(aspace: u64, va: u64) {
     if virt_to_phys(aspace, va).is_some() {
         return;
     }
-    // Another CPU may still hold a translation to it: freed after the flush.
-    if task::aspace_loaded_elsewhere(aspace) {
-        let flags = crate::arch::irq_save();
-        crate::arch::irq_off();
-        UNMAPPED.lock().push((aspace, phys));
-        crate::arch::irq_restore(flags);
-        return;
-    }
-    release_frame(phys);
+    release_unmapped(aspace, phys);
 }
 
 fn align_up_u64(x: u64, a: u64) -> u64 {
