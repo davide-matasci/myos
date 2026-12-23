@@ -1842,6 +1842,23 @@ sec_signal() {
 # Every process here is started as itself (`$!` its own pid: `sec_as ... &`
 # would be a subshell of root's with the program as its child, which a kill
 # of `$!` leaves running), and none outlives the test.
+#
+# After fork the child is still root. Even an admin's kill -0 (or -9)
+# can fail if sec changes the user between signal_target and its recheck.
+# Each exec'd shell announces its own pid after setuser. Wait for every
+# child, including the ones holding lower slots, before signalling them.
+sec_slot_ready() {
+	read -r _ ssr_since < /proc/cpu || return 1
+	for ssr_pid do
+		while [ ! -f /tmp/sec/slot-ready-$ssr_pid ]; do
+			read -r _ ssr_now < /proc/cpu || return 1
+			if [ $((ssr_now - ssr_since)) -ge 10000 ]; then
+				echo "round $ssr_round: slot $ssr_pid never reported ready"
+				return 1
+			fi
+		done
+	done
+}
 sec_slot_stop() {
 	# Reap each child before stopping the next so the shell need not
 	# collect several simultaneous exits on one SIGCHLD.
@@ -1854,7 +1871,7 @@ sec_slot_stop() {
 sec_signal_slot_reuse() {
 	ssr_round=0
 	while [ $ssr_round -lt 8 ]; do
-		rm -f /tmp/sec/slot-done || return 1
+		rm -f /tmp/sec/slot-done /tmp/sec/slot-ready-* || return 1
 		# SIGUSR1 ignored before it becomes alice's (kept across the execs):
 		# the senders' signals, allowed, are dropped and it lives on.
 		/bin/custom/sh -c "trap '' USR1; exec $SEC as alice -p alice-pw /bin/sbase/sleep 30" &
@@ -1867,10 +1884,15 @@ sec_signal_slot_reuse() {
 		ssr_senders=
 		ssr_n=0
 		while [ $ssr_n -lt 3 ]; do
-			$SEC as alice -p alice-pw /bin/custom/sh -c "while :; do kill -USR1 $ssr_target 2> /dev/null; done" &
+			$SEC as alice -p alice-pw /bin/custom/sh -c '
+				kill -USR1 "$1" || exit 1
+				: > /tmp/sec/slot-ready-$$
+				while :; do kill -USR1 "$1" 2> /dev/null; done
+			' sh "$ssr_target" &
 			ssr_senders="$ssr_senders $!"
 			ssr_n=$((ssr_n + 1))
 		done
+		sec_slot_ready $ssr_senders || { sec_slot_stop $ssr_senders $ssr_target; return 1; }
 		kill $ssr_target
 		wait $ssr_target 2> /dev/null
 		# The lowest free slot is the next taken: the target's, once its
@@ -1879,7 +1901,10 @@ sec_signal_slot_reuse() {
 		# target's.
 		ssr_others=
 		while :; do
-			$SEC as bob -p bob-pw /bin/custom/sh -c 'while [ ! -f /tmp/sec/slot-done ]; do :; done' &
+			$SEC as bob -p bob-pw /bin/custom/sh -c '
+				: > /tmp/sec/slot-ready-$$
+				while [ ! -f /tmp/sec/slot-done ]; do :; done
+			' &
 			ssr_bob=$!
 			[ $ssr_bob != $ssr_target ] || break
 			ssr_others="$ssr_others $ssr_bob"
@@ -1890,6 +1915,10 @@ sec_signal_slot_reuse() {
 				return 1
 			}
 		done
+		sec_slot_ready $ssr_bob $ssr_others || {
+			sec_slot_stop $ssr_senders $ssr_others $ssr_bob
+			return 1
+		}
 		read -r _ ssr_start < /proc/cpu
 		sec_slot_stop $ssr_others
 		sec_slot_stop $ssr_senders
