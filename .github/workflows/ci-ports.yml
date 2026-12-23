@@ -219,8 +219,6 @@ jobs:
           prefix-key: limine-8.3-6
           cache-directories: |
             target/myos-sysroot
-            target/patched-crates
-            target/crate-fetch-coreutils
 
       - name: Download prebuilt sysroot
         if: matrix.needs_sysroot == '1'
@@ -331,8 +329,6 @@ jobs:
           prefix-key: limine-8.3-6
           cache-directories: |
             target/myos-sysroot
-            target/patched-crates
-            target/crate-fetch-coreutils
 
       - name: Download prebuilt sysroot
         if: matrix.needs_sysroot == '1'

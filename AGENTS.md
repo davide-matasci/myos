@@ -10,12 +10,9 @@ A small Rust kernel (`#![no_std]`) that boots through Limine in QEMU on
 **x86_64** (BIOS and UEFI), **AArch64** and **RISC-V** (riscv64), with a
 VFS, kernel modules, preemptive scheduling, signals, sound, networking (smoltcp in
 userspace) and a C/Rust userspace built on newlib + libgloss (or, per port,
-mlibc: `docs/mlibc.md`). Ported programs
-(oksh, sbase, ubase, ripgrep, tcc, uutils coreutils, vim, git, curl,
-dropbear, ...) are fetched and cross-built at build time; the ones a boot
-does not need are packages (`packages/`, published to a rolling GitHub
-release, installed on the running system as apps with `get-myos` and run
-with `run-myos`).
+mlibc: `docs/mlibc.md`). Image ports live in this tree. [myos-packages](https://github.com/my2791/myos-packages)
+owns optional packages and their tests, cache recipes and versioned mirror.
+The OS packs staged recipes and supplies `get-myos` and `run-myos`.
 
 Every change has to work on **all three arches**. Readability is a goal:
 match the surrounding code's naming, idiom and comment density.
@@ -31,7 +28,7 @@ match the surrounding code's naming, idiom and comment density.
 | `user/` | native userspace: Rust (init, netd, the sound server sndd, smokes, `myos_user` lib), C (`user/c`: hello, play/rec and the test smokes; `user/c-mlibc`: the same against mlibc) and the boot tests' runner (`user/tests`); one `port.env` per program; `user/mkinitramfs`, the packer a build on myos ends with |
 | `toolchain/` | newlib + libgloss/myos, mlibc (`toolchain/mlibc`, the second C library a port opts into with `PORT_LIBC=mlibc`), the C both libcs share (`toolchain/libmyos`), LLVM's C++ runtimes against mlibc (`toolchain/libcxx`: libc++, libc++abi, libunwind), the Rust `std` port (`toolchain/std`); all ports too (`port.env`: newlib and the sysroot of kind `toolchain`, with CI jobs of their own; mlibc a plain one, built and cached as any port) |
 | `ports/<name>/` | one directory per ported program in the image: `port.env` (descriptor, `docs/ports.md`), `versions.env` (pin), `fetch.sh`, `build.sh`, `*.myos.patch`, notes |
-| `packages/<name>/` | the same, for programs CI builds and publishes but the image does not carry (the directory is the list; `get-myos` installs them as apps, `run-myos` runs them, `docs/packages.md`); a port moves between the two by moving its directory |
+| `packages/<name>/` | staged by myos-packages in a disposable checkout for packing and testing |
 | `linux-compat/` | optional Linux syscall layer userspace (launcher, musl build, tests, `get-alpine`) |
 | `scripts/` | CI scripts, registry, `ports.sh` (reads the descriptors), thin wrappers for port builds |
 | `targets/` | custom Rust target specs for userspace |
@@ -84,7 +81,7 @@ x86 boots on the host's CPU (as CI does), about twice as fast.
 ```sh
 cargo run -- test-mini                     # the quick tests: --skip net,pkg,heavy,install,alpine-disk
 cargo run -- aarch64 test-mini             # also riscv64, uefi
-cargo run -- test                          # every test: + packages, HTTPS, SSH, Alpine, curated os-test (must be 100%)
+cargo run -- test                          # every OS test, including the installer, HTTPS and SSH
 cargo run -- test --tags netfs --skip heavy   # a selection by tag; a test's name is one of its tags
 cargo run -- packages                      # the package tarballs + indexes (target/packages/)
 scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OOM/TCG settings for a loaded host
@@ -196,12 +193,11 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   primary machine (uefi, aarch64-gicv3, riscv64 with the AIA; the variants bios,
   bios-amd with AMD's IOMMU, aarch64 with GICv2 and riscv64-plic boot the smoke set for
   a kernel change, everything on every machine for a change to what sets
-  them apart), the long groups (os-test, the Alpine apk installs, the
-  packages with the install tests) each in a boot of its own, on x86
+  them apart), the install and upgrade tests in a boot of its own, on x86
   alone in a pull request (aarch64 and riscv64 boot their light tests;
-  the groups there run once merged, and in a pull request that touches
-  get-myos, the Linux layer, os-test or `kernel/src/arch/<arch>`); the Alpine roots the Linux layer
-  tests mount (rustc, Python, an X client) come from a disk made once and
+  the installer tests there run once merged, and in a pull request that touches
+  get-myos, the Linux layer or `kernel/src/arch/<arch>`); the Alpine roots the Linux layer
+  tests mount (rustc and Python) come from a disk made once and
   cached. The Linux layer's musl pieces are built and
   cached like a port (`linux-compat`) in every run. The Raspberry Pi 3
   (QEMU `raspi3b`) boots its smoke tests whenever an aarch64 machine does
@@ -242,7 +238,7 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   `ports/<name>/` (with its `port.env` and `test.sh`),
   `scripts/myos-c-userspace-lib.sh` (hash + freshness functions) and
   `THIRD_PARTY_NOTICES.md`; see "Adding a port" in `docs/ports.md` and
-  follow an existing port such as `ports/lua`.
+  follow an existing port such as `ports/oksh`.
 
 ## Rules and conventions
 

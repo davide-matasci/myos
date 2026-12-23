@@ -16,17 +16,19 @@ between the image and the packages, or change how one is built.
 | `toolchain/newlib/`, `toolchain/std/`, `toolchain/mlibc/`, `toolchain/libcxx/` | the toolchains (`docs/mlibc.md`); nothing of them is in the image |
 | `packages/<name>/` | built and cached by CI, installed on a running system with `get-myos` (`docs/packages.md`) |
 
-The role is the directory. **Moving `ports/foo` to `packages/foo` takes foo
-out of the image, and moving it back puts it in**, with no other change.
-CI builds and caches both roles the same way, and runs a job only for a
-port the registry lacks (`scripts/ci-ports-plan.sh`).
+The optional recipes live in [myos-packages](https://github.com/my2791/myos-packages).
+That repository stages each selected dependency closure under `packages/`
+in a disposable OS checkout. The OS build and its registry contain only
+image and toolchain ports. The packer and guest test runner also support
+staged recipes. See the [package guide](https://github.com/my2791/myos-packages#add-a-package)
+for the application build and test workflow.
 
 ## Adding a port
 
-1. Create `ports/<name>/` (or `packages/<name>/`) with `versions.env`
+1. Create `ports/<name>/` with `versions.env`
    (pin + sha256), `fetch.sh`, a `build.sh` that writes
    `target/.myos-<name>-version` with the hash when done, patches as
-   `*.myos.patch`, a `README.md`, and `port.env`. `ports/lua` is a good
+   `*.myos.patch`, a `README.md`, and `port.env`. `ports/oksh` is a good
    model.
 2. Add `myos_<name>_version_hash` / `myos_<name>_is_current` to
    `scripts/myos-c-userspace-lib.sh` (copy an existing pair; dashes become

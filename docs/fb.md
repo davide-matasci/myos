@@ -38,9 +38,10 @@ The console then redraws the text screen with what it received meanwhile.
 
 ## A desktop on it
 
-TinyX's `Xfbdev` runs on the framebuffer and the raw keyboard
-(`get-myos tinyx`, `packages/tinyx/README.md`). Packages on top of it: Xft
-(`packages/x11-xft`), dwm with st and dmenu (`get-myos tinyx dwm`, then
+Choose and save a [package mirror](packages.md) first.
+[TinyX](https://github.com/my2791/myos-packages/tree/main/packages/tinyx)'s
+`Xfbdev` runs on the framebuffer and the raw keyboard (`get-myos tinyx`).
+Packages on top of it include Xft (`x11-xft`), dwm with st and dmenu (`get-myos tinyx dwm`, then
 `run-myos tinyx,dwm:startx`), `xev` and `xprop` (`x11-apps`). Each package's
 README has the details.
 

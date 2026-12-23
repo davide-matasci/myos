@@ -6,7 +6,10 @@
 # take several GiB):
 #
 #     mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
-#     sh /lib/self-host.sh /mnt
+#     MYOS_MIRROR=https://github.com/my2791/myos-packages/releases/download/TAG sh /lib/self-host.sh /mnt
+#
+# Replace TAG with a packages release tag. Omit MYOS_MIRROR if the app
+# root already uses that release.
 #
 # Each step is skipped when its result is already there, so a second run
 # goes on where the first stopped. REV is the branch to build (master).
@@ -39,7 +42,16 @@ say() {
 # them here).
 if [ ! -x $R/usr/bin/cargo ]; then
 	say "installing the toolchain into $R"
-	get-myos get-alpine && run-myos get-alpine -r $R rust cargo rust-src lld clang bash busybox git || exit 1
+	# Refresh a cached index (possibly rolling) when selecting a release.
+	# -l stops -u before it upgrades unrelated installed apps.
+	if [ -n "$MYOS_MIRROR" ]; then
+		get-myos -u -l > /dev/null || exit 1
+	fi
+	get-myos get-alpine || {
+		say "set MYOS_MIRROR to a myos-packages release URL (see docs/packages.md)"
+		exit 1
+	}
+	run-myos get-alpine -r $R rust cargo rust-src lld clang bash busybox git || exit 1
 fi
 if [ ! -e $R/usr/bin/env ]; then
 	linux --root $R /bin/busybox --install -s || exit 1

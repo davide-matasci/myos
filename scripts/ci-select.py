@@ -22,13 +22,13 @@ the variants when it selects everything (the kernel, the toolchain), its
 tags on them alone when it selects tags; a change under
 kernel/src/arch/<arch> boots everything on that arch's machines, variants
 too. A machine's selection runs in parallel boots: the long tests'
-groups (`ostest`, `alpine`, `pkg`: each a boot of its own, whole, as its
+groups (`pkg`, a boot of its own, whole, as its
 tests build on each other) and one light boot with the rest. On aarch64
 and riscv64, which run under TCG, the groups take two to three times what
 the light boot does: a pull request boots the light tests there alone,
 and the groups on x86 (under KVM), unless the change is one the groups
 have caught arch-specific breakage of before (GROUP_PATHS: get-myos's
-install and upgrade, the Linux layer, os-test) or is under
+install and upgrade, the Linux layer) or is under
 kernel/src/arch/<arch>; a run of everything boots them everywhere. The
 Raspberry Pi 3 boots its smoke tests whenever an aarch64 machine boots.
 Each boot gets a budget from what it runs, and says whether it needs the
@@ -77,11 +77,10 @@ MACHINE_SPECIFIC = re.compile(r"^(kernel/src/iommu/|kernel/src/limine_boot\.rs|s
 # Paths whose change boots the long groups on aarch64 and riscv64 in a
 # pull request too (`plan`): where the groups have found breakage of one
 # arch's before (get-myos's install and upgrade: riscv64's lseek, brk heap
-# and ESP; the Linux layer: musl's vfork on aarch64 and riscv64; os-test's
-# semantics, with per-arch issues open). A port, a package or the kernel
+# and ESP, and the Linux layer: musl's vfork on aarch64 and riscv64). A port, a package or the kernel
 # outside its arch directories gets them on x86 alone, and on every
 # machine once merged.
-GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/|packages/os-test/)")
+GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/)")
 # The Raspberry Pi 3 (QEMU raspi3b, `myos rpi3 test`, docs/raspberry-pi.md):
 # no disk but the SD card it boots from (`sdmmc` checks it), no network or
 # PCI; its USB (the dwc2 module) carries QEMU's hub with the stick, the
@@ -91,38 +90,16 @@ GROUP_PATHS = re.compile(r"^(user/get-myos/|linux-compat/|packages/os-test/)")
 # boots: the tests that need the scratch disk (`partitions`, `ext2_disk`,
 # `fstab_mount`, `fileio`), the ones that need the network (`boot_rc`: the
 # rc.local's dropbear; `heap_mini`: its ping and socket stages), the other
-# pointers' (`ps2_mouse`, `virtio_mouse`,
-# `xev_pointer`: a package's) and the USB tests of a root port of their
+# pointers' (`ps2_mouse`, `virtio_mouse`) and the USB tests of a root port of their
 # own (`usb_hotplug`, `usb_hotplug_busy_reuse`, `usb_hub_replug`) stay out.
 RPI3_ARGS = (
     "rpi3 test --tags smoke,usb_disk,mouse,usb_keyboard,usbdev"
-    " --skip partitions,ext2_disk,fstab_mount,fileio,boot_rc,heap_mini,ps2_mouse,virtio_mouse,xev_pointer"
+    " --skip partitions,ext2_disk,fstab_mount,fileio,boot_rc,heap_mini,ps2_mouse,virtio_mouse"
     " --budget 20"
 )
-# The long tests' groups, each a boot of its own: the group's name and the
-# tags of its tests. `ostest` and `alpine` (the curated os-test list, the
-# apk installs) build on each other; `rust` sets up the Rust toolchain in
-# the guest and builds with it (the rust package's test: a download and
-# minutes of rustc under emulation, too long for the pkg boot, which would
-# install every package first); `disk` is the packages too large for the
-# pkg boot's /tmp/apps, whose tests install them on the scratch disk
-# themselves. The pkg group includes the remaining package and install
-# tests. A test tagged with two
-# groups' tags is the first group's; what is tagged none of them is the
-# light boot's (a `heavy` test there, the heavy smoke, stays with the
-# rest).
-HEAVY_GROUPS = {
-    "ostest": ("ostest",), "alpine": ("alpine",), "rust": ("rust",), "disk": ("disk",),
-    "pkg": ("pkg", "install"),
-}
-# The budget of a boot in minutes, by what it runs; riscv64 (the slowest
-# under TCG) gets half as much again. A budget is a guard against a hang,
-# not a target, and a slow runner takes up to twice a good one's time:
-# the aarch64 Alpine boot takes 9 to 10 minutes, the aarch64 os-test and
-# pkg boots (every package's install first, python's library among them)
-# 8 on a good runner and 14 on a slow one; on riscv64 the light boot takes
-# 6, the os-test and pkg boots 11 and 12.
-BUDGETS = {"light": 15, "smoke": 8, "ostest": 20, "alpine": 15, "rust": 30, "disk": 45, "pkg": 20}
+# System install and upgrade tests need a separate boot and scratch disk.
+HEAVY_GROUPS = {"pkg": ("pkg", "install")}
+BUDGETS = {"light": 15, "smoke": 8, "pkg": 20}
 JOB_TIMEOUT = 60
 
 

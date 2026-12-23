@@ -325,13 +325,13 @@ if [ "$MODE" = reboot ] || [ "$MODE" = installed ]; then
 		# (user/get-myos/test.sh's apps_data; the host skips this
 		# test when that one did not run) runs as it did: an app is
 		# its directory, nothing to redo after a reboot.
-		t app_kept sh -c '[ "$(run-myos clear -T linux)" = "$(printf "\033[H\033[J")" ]'
+		t app_kept sh -c '[ "$(run-myos appcheck)" = persistent ]'
 		# /etc/rc ran `get-myos --sync` for the list apps_data left
 		# (/data/apps/apps.list), with the mirror that install used:
 		# nothing to change, so it ends at the same generation.
 		t -t app_kept apps_synced apps_synced
-		# apps_data made clear global: /etc/rc bound it again, on PATH.
-		t -t app_kept app_global sh -c '[ "$(/bin/custom/clear -T linux)" = "$(printf "\033[H\033[J")" ]'
+		# apps_data made appcheck global: /etc/rc bound it again, on PATH.
+		t -t app_kept app_global sh -c '[ "$(/bin/custom/appcheck)" = persistent ]'
 	else
 		t booted_installed booted_slot a
 	fi

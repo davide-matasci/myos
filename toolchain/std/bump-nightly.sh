@@ -50,14 +50,5 @@ t = re.sub(r'^channel = ".*"', 'channel = "' + probe + '"', t, count=1, flags=re
 open(p, "w").write(t)
 PYEDIT
 echo "Updated $file"
-# The rust package's toolchain is the same nightly (its std is this sysroot).
-case "$PROBE" in
-  nightly-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
-    "$ROOT/packages/rust/pin.sh" "${PROBE#nightly-}"
-    ;;
-  *)
-    echo "warning: $PROBE has no date: pin packages/rust/versions.env with packages/rust/pin.sh YYYY-MM-DD" >&2
-    ;;
-esac
 rm -f "$MYOS_SYSROOT/.myos-sysroot-version"
 echo "Removed sysroot version stamp — run ./toolchain/std/build-sysroot.sh next."

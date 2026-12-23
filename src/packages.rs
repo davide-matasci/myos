@@ -379,6 +379,37 @@ fn put(field: &mut [u8], bytes: &[u8]) {
     field[..bytes.len()].copy_from_slice(bytes);
 }
 
+/// Add small local app fixtures only to the OS test server. A release
+/// contains no fixtures, and package CI serves its own staged applications.
+fn test_mirror(dir: PathBuf, arch: &str) -> PathBuf {
+    let list = format!("{arch}-packages.txt");
+    if std::fs::metadata(dir.join(&list)).unwrap().len() != 0 {
+        return dir;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = root.join("target/test-mirror").join(arch);
+    std::fs::create_dir_all(&out).unwrap();
+    let index = format!("{arch}-index.txt");
+    let mut rows = std::fs::read_to_string(dir.join(&index)).unwrap();
+    let mut fixtures = Vec::new();
+    for e in std::fs::read_dir(root.join("user/get-myos/fixtures")).unwrap() {
+        if let Some(port) = ports::load_one(&e.unwrap().path(), ports::Role::Package) {
+            fixtures.push(port);
+        }
+    }
+    fixtures.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut built = HashMap::new();
+    let mut names = String::new();
+    for p in &fixtures {
+        pack(root, &out, arch, &fixtures, p, &mut built);
+        rows.push_str(&built[&p.name].0);
+        names.push_str(&format!("{}\n", p.name));
+    }
+    std::fs::write(out.join(index), rows).unwrap();
+    std::fs::write(out.join(list), names).unwrap();
+    out
+}
+
 /// Serve `dir` over HTTP on 127.0.0.1:MIRROR_PORT in a background thread
 /// (GET only: `/` lists the files, `index.txt` and `packages.txt` are the
 /// files of `arch`, anything else is a file of `dir`).
@@ -388,6 +419,7 @@ pub fn serve_mirror(dir: PathBuf, arch: &str) -> bool {
     let Ok(listener) = TcpListener::bind(("127.0.0.1", MIRROR_PORT)) else {
         return false;
     };
+    let dir = test_mirror(dir, arch);
     let arch = arch.to_string();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -425,7 +457,9 @@ fn serve_one(mut stream: TcpStream, dir: &Path, arch: &str) {
         names.sort();
         Some(names.join("\n").into_bytes())
     } else {
-        std::fs::read(dir.join(path)).ok()
+        std::fs::read(dir.join(path))
+            .or_else(|_| std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("target/packages").join(path)))
+            .ok()
     };
     let response = match body {
         Some(b) => {

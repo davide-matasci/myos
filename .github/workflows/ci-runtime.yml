@@ -104,8 +104,6 @@ jobs:
           prefix-key: limine-8.3-6
           cache-directories: |
             target/myos-sysroot
-            target/patched-crates
-            target/crate-fetch-coreutils
 
       # The sysroot job's tarball when it ran in this run; otherwise the
       # registry has it (ci-build-pull-and-kernels.sh pulls it).
@@ -285,8 +283,8 @@ jobs:
           name: myos-packages-${{ matrix.arch }}
           path: target/packages
 
-      # The Alpine disk the `alpine-disk` tests mount (rustc, Python, an X
-      # client: linux-compat/alpine-disks.sh), made once per key (the
+      # The Alpine disk the `alpine-disk` tests mount (rustc and Python,
+      # linux-compat/alpine-disks.sh), made once per key (the
       # scripts that make it) and cached; a miss makes it here, and the
       # cache takes it after the boot.
       - name: Alpine disk cache key
@@ -439,7 +437,11 @@ jobs:
           for arch in x86_64 aarch64 riscv64; do
             test -s "target/packages/$arch-index.txt"
             test -s "target/packages/$arch-boot.txt"
-            test -s "target/packages/$arch-packages.txt"
+            list="target/packages/$arch-packages.txt"
+            test -f "$list"
+            # Replace the previous release's list even when there are no
+            # apps. get-myos ignores blank lines. Avoid a zero-byte upload.
+            [ -s "$list" ] || echo > "$list"
           done
 
       - name: Download ISO
@@ -457,7 +459,7 @@ jobs:
           set -eu
           tag="$TAG"
           title="myos (rolling)"
-          notes="Built from ${GITHUB_SHA} (the tag points at it). myos-x86_64.iso boots on BIOS and UEFI machines (and from a USB stick). The <arch>-*.tar.gz files are the packages: install one on a running myos with \`get-myos NAME\`, see docs/packages.md. Third-party licenses: THIRD_PARTY_NOTICES.md at that commit; the copyleft ports' sources are the pinned upstreams plus the patches in the repository."
+          notes="Built from ${GITHUB_SHA} (the tag points at it). myos-x86_64.iso boots on BIOS and UEFI machines (and from a USB stick). Optional apps are published at https://github.com/my2791/myos-packages/releases. See docs/packages.md. Third-party licenses: THIRD_PARTY_NOTICES.md at that commit; the copyleft ports' sources are the pinned upstreams plus the patches in the repository."
           if [ -n "$PR" ]; then
             # The label or the pull request may have gone while the boots
             # ran: the cleanup has deleted the release, so do not bring it

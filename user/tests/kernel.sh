@@ -1836,20 +1836,42 @@ sec_signal() {
 # bob's next takes its slot, and once the senders are gone (each kill they
 # were in the middle of done with) bob's is still there. The window is a
 # few instructions wide and needs another CPU to free and fill the slot
-# meanwhile, so a pass says little of a kernel without the check; a
-# failure says it all.
+# meanwhile. Keep bob alive until the parent releases him. A fixed sleep
+# could expire during sender cleanup and look like a signal (issue #901).
 #
 # Every process here is started as itself (`$!` its own pid: `sec_as ... &`
 # would be a subshell of root's with the program as its child, which a kill
 # of `$!` leaves running), and none outlives the test.
+#
+# After fork the child is still root. Even an admin's kill -0 (or -9)
+# can fail if sec changes the user between signal_target and its recheck.
+# Each exec'd shell announces its own pid after setuser. Wait for every
+# child, including the ones holding lower slots, before signalling them.
+sec_slot_ready() {
+	read -r _ ssr_since < /proc/cpu || return 1
+	for ssr_pid do
+		while [ ! -f /tmp/sec/slot-ready-$ssr_pid ]; do
+			read -r _ ssr_now < /proc/cpu || return 1
+			if [ $((ssr_now - ssr_since)) -ge 10000 ]; then
+				echo "round $ssr_round: slot $ssr_pid never reported ready"
+				return 1
+			fi
+		done
+	done
+}
 sec_slot_stop() {
-	for ssr_pid in "$@"; do kill -9 $ssr_pid 2> /dev/null; done
-	for ssr_pid in "$@"; do wait $ssr_pid 2> /dev/null; done
+	# Reap each child before stopping the next so the shell need not
+	# collect several simultaneous exits on one SIGCHLD.
+	for ssr_pid in "$@"; do
+		kill -9 $ssr_pid 2> /dev/null
+		wait $ssr_pid 2> /dev/null
+	done
 	return 0
 }
 sec_signal_slot_reuse() {
 	ssr_round=0
 	while [ $ssr_round -lt 8 ]; do
+		rm -f /tmp/sec/slot-done /tmp/sec/slot-ready-* || return 1
 		# SIGUSR1 ignored before it becomes alice's (kept across the execs):
 		# the senders' signals, allowed, are dropped and it lives on.
 		/bin/custom/sh -c "trap '' USR1; exec $SEC as alice -p alice-pw /bin/sbase/sleep 30" &
@@ -1862,10 +1884,15 @@ sec_signal_slot_reuse() {
 		ssr_senders=
 		ssr_n=0
 		while [ $ssr_n -lt 3 ]; do
-			$SEC as alice -p alice-pw /bin/custom/sh -c "while :; do kill -USR1 $ssr_target 2> /dev/null; done" &
+			$SEC as alice -p alice-pw /bin/custom/sh -c '
+				kill -USR1 "$1" || exit 1
+				: > /tmp/sec/slot-ready-$$
+				while :; do kill -USR1 "$1" 2> /dev/null; done
+			' sh "$ssr_target" &
 			ssr_senders="$ssr_senders $!"
 			ssr_n=$((ssr_n + 1))
 		done
+		sec_slot_ready $ssr_senders || { sec_slot_stop $ssr_senders $ssr_target; return 1; }
 		kill $ssr_target
 		wait $ssr_target 2> /dev/null
 		# The lowest free slot is the next taken: the target's, once its
@@ -1874,7 +1901,10 @@ sec_signal_slot_reuse() {
 		# target's.
 		ssr_others=
 		while :; do
-			$SEC as bob -p bob-pw /bin/sbase/sleep 30 &
+			$SEC as bob -p bob-pw /bin/custom/sh -c '
+				: > /tmp/sec/slot-ready-$$
+				while [ ! -f /tmp/sec/slot-done ]; do :; done
+			' &
 			ssr_bob=$!
 			[ $ssr_bob != $ssr_target ] || break
 			ssr_others="$ssr_others $ssr_bob"
@@ -1885,14 +1915,25 @@ sec_signal_slot_reuse() {
 				return 1
 			}
 		done
+		sec_slot_ready $ssr_bob $ssr_others || {
+			sec_slot_stop $ssr_senders $ssr_others $ssr_bob
+			return 1
+		}
+		read -r _ ssr_start < /proc/cpu
 		sec_slot_stop $ssr_others
 		sec_slot_stop $ssr_senders
-		if ! kill -0 $ssr_bob 2> /dev/null; then
-			wait $ssr_bob 2> /dev/null
-			echo "alice's signal for the process that was in slot $ssr_bob ended bob's there"
+		read -r _ ssr_end < /proc/cpu
+		# Check both liveness and normal completion. A signal arriving
+		# between the probe and the release must also fail the test.
+		kill -0 $ssr_bob 2> /dev/null
+		ssr_probe=$?
+		: > /tmp/sec/slot-done || { sec_slot_stop $ssr_bob; return 1; }
+		wait $ssr_bob 2> /dev/null
+		ssr_status=$?
+		if [ $ssr_probe -ne 0 ] || [ $ssr_status -ne 0 ]; then
+			echo "round $ssr_round: bob in slot $ssr_bob: probe $ssr_probe, wait status $ssr_status, cleanup $((ssr_end - ssr_start)) ms"
 			return 1
 		fi
-		sec_slot_stop $ssr_bob
 		ssr_round=$((ssr_round + 1))
 	done
 }
@@ -2214,20 +2255,6 @@ lx_pagecache() {
 	cp /lib/libsmoke2.so /tmp/pc/libsmoke2.so
 	LD_LIBRARY_PATH=/tmp/pc linux /bin/linux/linux-dyn && rm -r /tmp/pc
 }
-# A real Alpine package, downloaded at run time (jq + oniguruma + musl) by
-# get-alpine (a package, installed by the full list like the others): it
-# bootstraps apk in the default root, /data/alpine on the boot disk's data
-# partition (mounted at /data), and apk installs jq there. Run chrooted in
-# that root, jq counts the binds of /dev, /proc and /net into the root it
-# sees in /proc/mounts (3, doubled).
-lx_alpine() {
-	grep -q ' /data ' /proc/mounts || { echo "no /data"; return 1; }
-	run-myos get-alpine jq || return 1
-	grep -q '^P:jq$' /data/alpine/lib/apk/db/installed || { ls -a /data/alpine; cat /data/alpine/etc/apk/world; return 1; }
-	out=$(linux --root /data/alpine jq -Rrn '[inputs|select(test("/data/alpine/"))]|"ALPINE-JQ \(length*2)"' /proc/mounts)
-	echo "$out"
-	[ "$out" = "ALPINE-JQ 6" ]
-}
 # The Alpine disk the launcher prepares on the host (linux-compat/
 # alpine-disks.sh: the roots of rustc, Python and an X client, from
 # get-alpine -n, without their install scripts; /dev/nvme2n1/data, its
@@ -2358,51 +2385,6 @@ PY
 	echo "$out"
 	[ "$out" = "ASYNCIO EpollSelector ASYNCIO True True USR1 sub 0" ]
 }
-# An Alpine X client (xdpyinfo, from the disk) on the native X server (the
-# tinyx package, installed as an app): it reaches Xfbdev's
-# /tmp/.X11-unix/X0 over AF_UNIX and describes the display. The server
-# takes the screen (/dev/fb/ctl says graphics) before it answers clients;
-# xdpyinfo gives up at once while it does not answer yet, so it is run
-# again, each run killed after 30 s.
-lx_x11() {
-	alpine_disk || return 1
-	r=/tmp/alpine/x11
-	run-myos tinyx:Xfbdev :0 -br > $OUT/lx-x11-server.log 2>&1 &
-	xpid=$!
-	i=0
-	while [ $i -lt 60 ] && ! grep -q " graphics$" /dev/fb/ctl; do
-		sleep 1
-		i=$((i + 1))
-	done
-	ok=0
-	try=0
-	while [ $ok = 0 ] && [ $try -lt 5 ]; do
-		DISPLAY=:0 linux --root $r xdpyinfo > $OUT/lx-x11.out 2>&1 &
-		cpid=$!
-		j=0
-		while [ $j -lt 30 ] && kill -0 $cpid 2>/dev/null; do
-			sleep 1
-			j=$((j + 1))
-		done
-		kill $cpid 2>/dev/null
-		wait $cpid 2>/dev/null
-		grep -q "^name of display:" $OUT/lx-x11.out && ok=1
-		try=$((try + 1))
-	done
-	kill $xpid 2>/dev/null
-	i=0
-	while [ $i -lt 10 ] && kill -0 $xpid 2>/dev/null; do
-		sleep 1
-		i=$((i + 1))
-	done
-	kill -9 $xpid 2>/dev/null
-	wait $xpid 2>/dev/null
-	[ $ok = 1 ] && return 0
-	echo "after $try tries:"
-	head -20 $OUT/lx-x11.out
-	cat $OUT/lx-x11-server.log
-	return 1
-}
 # Alpine's rustc (rust, LLVM and gcc: ~600 MB) from the disk: its
 # libraries and allocator reservation need over 500 MiB of address space,
 # of which `--version` touches some 30 MiB.
@@ -2437,14 +2419,11 @@ if linux_loaded && [ -x /bin/linux/linux-smoke ]; then
 	t -t linux,fs linux_efbig lx_efbig
 	t -t linux linux_trace lx_trace
 	t -t linux linux_pagecache lx_pagecache
-	# The Alpine packages (get-alpine, an app: the packages and the network).
-	t -t linux,net,pkg,heavy,alpine,get-alpine alpine_jq lx_alpine
 	t -t linux,python,alpine-disk alpine_python lx_python
 	t -t linux,alpine-disk,timers alpine_timeout lx_timeout
 	t -t linux,alpine-disk,dev-fd alpine_dev_fd lx_dev_fd
 	t -t linux,python,alpine-disk,net,netfs alpine_python_net lx_python_net
 	t -t linux,python,alpine-disk,events alpine_python_asyncio lx_python_asyncio
-	t -t linux,x11,pkg,alpine-disk,tinyx alpine_x11 lx_x11
 	t -t linux,alpine-disk alpine_rustc lx_rustc
 else
 	t -t linux linux_insmod lx_insmod

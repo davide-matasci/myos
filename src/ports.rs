@@ -186,7 +186,7 @@ fn parse_files(name: &str, spec: &str) -> Vec<FileSpec> {
     out
 }
 
-fn load_one(dir: &Path, role: Role) -> Option<Port> {
+pub fn load_one(dir: &Path, role: Role) -> Option<Port> {
     let text = std::fs::read_to_string(dir.join("port.env")).ok()?;
     let env = parse_env(&text);
     let get = |k: &str| env.get(k).cloned().unwrap_or_default();

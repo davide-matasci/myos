@@ -8,7 +8,6 @@
 #   /rust     rustc (alpine_rustc)
 #   /python   python3 (alpine_python, its sockets, asyncio), GNU
 #             coreutils (alpine_timeout), bash and diffutils (alpine_dev_fd)
-#   /x11      xdpyinfo (alpine_x11, an X client on the native server)
 # Alpine's latest-stable moves, so the roots are what it had when the disk
 # was made; `--hash` prints the key the disk is cached under in CI (this
 # script, get-alpine and its library): bump FIXTURE to make a fresh one.
@@ -24,7 +23,7 @@ disks_hash() {
   {
     echo "$FIXTURE"
     sha256sum "$HERE/alpine-disks.sh" "$HERE/alpine-disk.sh" \
-      "$ROOT/packages/get-alpine/get-alpine.c" "$ROOT/user/get-myos/pkgtools.c"
+      "$HERE/alpine-root.c" "$HERE/alpine.h" "$ROOT/user/get-myos/pkgtools.c"
   } | sha256sum | cut -c1-16
 }
 
@@ -42,5 +41,5 @@ if [ -f "$out" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$(disks_hash)" ]; 
   exit 0
 fi
 rm -f "$out" "$stamp"
-"$HERE/alpine-disk.sh" "$arch" "$out" rust=rust python=python3,coreutils,bash,diffutils x11=xdpyinfo
+"$HERE/alpine-disk.sh" "$arch" "$out" rust=rust python=python3,coreutils,bash,diffutils
 disks_hash > "$stamp"
