@@ -141,11 +141,12 @@ the tty the C smokes' (`user/c/test.sh`). Where to put a new one:
   with their test.
 - The kernel's own behaviour (a limit, a module without a user-side
   program): `user/tests/kernel.sh`, tagged with the module or area.
-- A POSIX conformance case: the curated os-test lists
-  (`packages/os-test/overlay/misc/*.tests`), which must pass in full.
+- A POSIX conformance case: the curated `*.tests` lists in
+  [myos-packages](https://github.com/my2791/myos-packages/tree/main/packages/os-test/overlay/misc),
+  which must pass in full.
 
 ```sh
-# packages/make/test.sh
+# myos-packages/packages/make/test.sh
 make_version() {
 	run-myos make --version | grep -q "GNU Make" && [ ! -e /bin/custom/make ]
 }

@@ -8,13 +8,20 @@ replace TAG with its full `packages-...` tag.
 
 ```sh
 mirror=https://github.com/my2791/myos-packages/releases/download/TAG
-get-myos -m "$mirror" coreutils ripgrep
+get-myos -m "$mirror" -u -l
+get-myos coreutils ripgrep
 run-myos coreutils:ls /tmp
 run-myos ripgrep:rg --version
 ```
 
-The app root remembers that mirror for the next install. To change the
-release, use `get-myos -m "$mirror" -u`. Each app version lives in
+**Migrating from rolling.** If your app root still uses the OS rolling
+release, run `get-myos -m "$mirror" -u -l` once for that root. This refreshes
+the cached index and saves the app mirror without upgrading installed apps.
+Otherwise boot-time `--sync` and `get-myos -u` can fail to find those apps.
+Existing apps remain installed.
+
+To change the release and upgrade all apps, use `get-myos -m "$mirror" -u`.
+Each app version lives in
 `ROOT/<name>-<version>/`. The link `ROOT/<name>` selects the current version.
 
 ## On the guest

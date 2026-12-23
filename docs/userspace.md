@@ -129,9 +129,9 @@ default. oksh's `KSH_VERSION` (`SH_VERSION` as `sh`) and `OKSH_VERSION` are
 set. Ctrl-L redraws the line; it does not clear the screen (oksh is built
 without curses).
 
-Programs not in the image (vim, git, `btm` from bottom, ...) are packages:
-`get-myos vim` installs one as an app, `run-myos vim` runs it
-(`docs/packages.md`). `ps` lists the processes (`docs/proc.md`).
+Programs outside the image (vim, git, `btm` from bottom, ...) are packages.
+After [saving a package mirror](packages.md), `get-myos vim` installs vim as
+an app and `run-myos vim` runs it. `ps` lists the processes (`docs/proc.md`).
 
 ### Terminals and event files
 

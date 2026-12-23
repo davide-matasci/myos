@@ -54,6 +54,12 @@ EOF
 	esac
 	EOF
 	chmod +x "$R/curl" || return 1
+	# self-host.sh switches mirrors without upgrading unrelated apps.
+	echo rolling > "$R/.get-myos/mirror"
+	PATH="$R:$PATH" MYOS_MIRROR=local get-myos -r "$R" -u -l > "$R/log" || return 1
+	grep -q '^good abcdef34 ' "$R/log" || return 1
+	[ "$(cat "$R/.get-myos/mirror")" = local ] || return 1
+	[ "$(cat "$R/.get-myos/pkgs/good")" = abcdef12 ] || return 1
 	if PATH="$R:$PATH" get-myos -r "$R" -m local -u parent > "$R/log" 2>&1; then return 1; fi
 	grep -q 'loader requires mlibc' "$R/log" || return 1
 	get-myos -r "$R" --generations | grep -q '^2 \* good@abcdef34$' || return 1

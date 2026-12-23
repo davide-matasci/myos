@@ -16,7 +16,8 @@ ABI.
 - The `linux_compat` Cargo feature (off by default) loads the module at
   boot and adds the musl test binaries.
 - `get-alpine` installs Alpine Linux packages, with Alpine's own `apk` run
-  under the layer. It is a myos package (`get-myos get-alpine`).
+  under the layer. Choose a [myos-packages release](https://github.com/my2791/myos-packages/releases)
+  containing `get-alpine` and replace `TAG` below with its full tag.
 
 ## Running Linux programs
 
@@ -28,7 +29,9 @@ cargo run --features linux_compat -- aarch64   # (or riscv64)
 # in the guest:
 linux /bin/linux/linux-smoke               # prints LINUX-SMOKE OK
 linux /bin/linux/linux-dyn                 # dynamic: prints LINUX-DYN OK
-get-myos get-alpine                        # the Alpine package installer, a package
+mirror=https://github.com/my2791/myos-packages/releases/download/TAG
+get-myos -m "$mirror" -u -l                # refresh and save the app mirror
+get-myos get-alpine                        # the Alpine package installer
 run-myos get-alpine jq                     # Alpine Linux packages, into /data/alpine
 linux --root /data/alpine jq -n '1+1'      # (/tmp/alpine without a /data)
 linux --root /data/alpine apk add python3  # apk itself, once the root has it
@@ -147,11 +150,13 @@ runs cargo there, on every arch (`packages/rust/README.md`).
 
 For the kernel, `linux-compat/self-host.sh DIR [REV]` (in the image as
 `/lib/self-host.sh`) builds the x86_64 kernel inside myos with Alpine's
-Rust toolchain:
+Rust toolchain. Use the [package mirror](packages.md) above, even if the
+app root previously used the OS rolling release.
 
 ```sh
 mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
-sh /lib/self-host.sh /mnt           # REV: the branch to build (master)
+mirror=https://github.com/my2791/myos-packages/releases/download/TAG
+MYOS_MIRROR="$mirror" sh /lib/self-host.sh /mnt   # optional REV defaults to master
 ```
 
 It installs Alpine's Rust toolchain, clang and git into `DIR/alpine`,

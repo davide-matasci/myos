@@ -2226,7 +2226,6 @@ lx_pagecache() {
 	cp /lib/libsmoke2.so /tmp/pc/libsmoke2.so
 	LD_LIBRARY_PATH=/tmp/pc linux /bin/linux/linux-dyn && rm -r /tmp/pc
 }
-# A real Alpine package, downloaded at run time (jq + oniguruma + musl) by
 # The Alpine disk the launcher prepares on the host (linux-compat/
 # alpine-disks.sh: the roots of rustc, Python and an X client, from
 # get-alpine -n, without their install scripts; /dev/nvme2n1/data, its
