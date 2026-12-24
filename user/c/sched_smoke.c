@@ -36,7 +36,30 @@
  * the stuck-CPU watch (a poller ten seconds in that loop was a stuck
  * CPU), and on riscv64, where CPU 0 runs user tasks, every device's
  * interrupt. Prints [ OK ] spin.
+ *
+ * `sched_smoke cow`: the threads of a process that forks read their own
+ * memory, never what the child stores (docs/fs.md, "Fork is
+ * copy-on-write"; issue #886). Two threads store to every page of a
+ * mapping all the time, each to a word of its own, and a third reads one
+ * more word of each, which this process leaves zero; the main thread
+ * forks, three hundred times, a child that stores to that word of every
+ * page. After a fork the first store to a page by either side copies it.
+ * The side that copied used to give the old frame up before its other
+ * CPUs had dropped their translations of the page: the child, alone on
+ * the frame then, stored there without a copy, and the reading thread
+ * found the child's value in its own process's page until its CPU's
+ * flush came. Prints [ OK ] cow.
+ *
+ * `sched_smoke cowprot`: a page that an mprotect copied is the same page
+ * for every thread, also when the mprotect fails further on. The page is
+ * the heap's last, shared with a forked child that waits; one thread
+ * reads it all the time. The main thread asks for it and the page past
+ * the break, which is not mapped: the call fails after it copied the
+ * first. The main thread stores there and the other must read the store,
+ * not the frame from before the copy. Prints [ OK ] cowprot. newlib
+ * alone: mlibc has no sbrk that grows the heap.
  */
+#include <errno.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -436,7 +459,179 @@ static int aspace(int secs) {
     return 0;
 }
 
+/* ---- cow ---- */
+
+#define COW_PAGES 64
+#define COW_FORKS 300
+#define COW_WRITERS 2
+#define PAGE_INTS (4096 / sizeof(int))
+
+/* COW_PAGES pages of ints: word 0 of each is the child's to store and the
+ * watcher's to read, word 1 + i writer i's. */
+static volatile int *cow_mem;
+static volatile int cow_stop;
+/* The page whose word 0 the watcher found set, and the value. */
+static volatile int cow_page = -1, cow_value;
+
+static void *cow_writer(void *arg) {
+    size_t mine = 1 + (size_t)arg;
+    while (!cow_stop) {
+        for (size_t page = 0; page < COW_PAGES; page++) {
+            cow_mem[page * PAGE_INTS + mine]++;
+        }
+    }
+    return NULL;
+}
+
+static void *cow_watcher(void *arg) {
+    while (!cow_stop) {
+        for (size_t page = 0; page < COW_PAGES; page++) {
+            int v = cow_mem[page * PAGE_INTS];
+            if (v != 0 && cow_page < 0) {
+                cow_value = v;
+                cow_page = (int)page;
+            }
+        }
+    }
+    return arg;
+}
+
+static int cow(void) {
+    pthread_t t[COW_WRITERS + 1];
+    void *m = mmap(NULL, COW_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        return fail("cow: mmap");
+    }
+    memset(m, 0, COW_PAGES * 4096);
+    cow_mem = m;
+    for (size_t i = 0; i < COW_WRITERS; i++) {
+        if (pthread_create(&t[i], NULL, cow_writer, (void *)i) != 0) {
+            return fail("cow: pthread_create");
+        }
+    }
+    if (pthread_create(&t[COW_WRITERS], NULL, cow_watcher, NULL) != 0) {
+        return fail("cow: pthread_create");
+    }
+    int forks = 0, bad = 0;
+    for (; forks < COW_FORKS && cow_page < 0 && !bad; forks++) {
+        pid_t c = fork();
+        if (c == 0) {
+            /* From the last page down: it meets each of the parent's
+             * writers, which go up, at a page that one has just copied. */
+            for (size_t page = COW_PAGES; page-- > 0;) {
+                cow_mem[page * PAGE_INTS] = 0x636f77; /* "cow" */
+            }
+            _exit(0);
+        }
+        int st = 0;
+        if (c < 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            bad = 1;
+        }
+    }
+    cow_stop = 1;
+    for (size_t i = 0; i <= COW_WRITERS; i++) {
+        pthread_join(t[i], NULL);
+    }
+    if (bad) {
+        return fail("cow: fork or the child");
+    }
+    if (cow_page >= 0) {
+        printf("[ FAIL ] cow: a thread read 0x%x in page %d of its process's memory, which a forked child stored (fork %d)\n",
+               cow_value, cow_page, forks);
+        return 1;
+    }
+    printf("[ OK ] cow\n");
+    return 0;
+}
+
+/* ---- cowprot ---- */
+
+#define COWPROT_ROUNDS 50
+
+static int *cowprot_page;
+/* The reader's passes, the round it is asked to read the page in, the
+ * last one it did, and what it read then. */
+static int cowprot_reads, cowprot_ask, cowprot_done, cowprot_saw, cowprot_stop;
+
+static void *cowprot_reader(void *arg) {
+    while (!__atomic_load_n(&cowprot_stop, __ATOMIC_SEQ_CST)) {
+        int ask = __atomic_load_n(&cowprot_ask, __ATOMIC_SEQ_CST);
+        int v = __atomic_load_n(cowprot_page, __ATOMIC_SEQ_CST);
+        if (ask != cowprot_done) {
+            cowprot_saw = v;
+            __atomic_store_n(&cowprot_done, ask, __ATOMIC_SEQ_CST);
+        }
+        __atomic_add_fetch(&cowprot_reads, 1, __ATOMIC_SEQ_CST);
+    }
+    return arg;
+}
+
+static int cowprot(void) {
+    size_t top = (size_t)sbrk(0);
+    size_t pad = -top & 4095;
+    if (sbrk(pad + 4096) == (void *)-1) {
+        return fail("cowprot: sbrk");
+    }
+    cowprot_page = (int *)(top + pad);
+    *cowprot_page = 0;
+    pthread_t t;
+    if (pthread_create(&t, NULL, cowprot_reader, NULL) != 0) {
+        return fail("cowprot: pthread_create");
+    }
+    for (int round = 1; round <= COWPROT_ROUNDS; round++) {
+        int p[2];
+        if (pipe(p) < 0) {
+            return fail("cowprot: pipe");
+        }
+        pid_t c = fork();
+        if (c < 0) {
+            return fail("cowprot: fork");
+        }
+        if (c == 0) {
+            char b;
+            close(p[1]);
+            _exit(read(p[0], &b, 1) == 0 ? 0 : 1);
+        }
+        close(p[0]);
+        /* What is stored to below is copied before the reader's next
+         * passes: a copy flushes the other CPUs, and would hide a missing
+         * flush of the mprotect. */
+        errno = 0;
+        __atomic_store_n(&cowprot_ask, round - 1, __ATOMIC_SEQ_CST);
+        int from = __atomic_load_n(&cowprot_reads, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&cowprot_reads, __ATOMIC_SEQ_CST) - from < 3) {
+        }
+        if (mprotect(cowprot_page, 2 * 4096, PROT_READ | PROT_WRITE) == 0) {
+            return fail("cowprot: mprotect past the break went through");
+        }
+        __atomic_store_n(cowprot_page, round, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&cowprot_ask, round, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&cowprot_done, __ATOMIC_SEQ_CST) != round) {
+        }
+        if (cowprot_saw != round) {
+            printf("[ FAIL ] cowprot: a thread read %d where another had stored %d after a failed mprotect\n",
+                   cowprot_saw, round);
+            return 1;
+        }
+        close(p[1]);
+        int st = 0;
+        if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            return fail("cowprot: the child");
+        }
+    }
+    __atomic_store_n(&cowprot_stop, 1, __ATOMIC_SEQ_CST);
+    pthread_join(t, NULL);
+    printf("[ OK ] cowprot\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "cowprot") == 0) {
+        return cowprot();
+    }
+    if (argc > 1 && strcmp(argv[1], "cow") == 0) {
+        return cow();
+    }
     if (argc > 1 && strcmp(argv[1], "aspace") == 0) {
         return aspace(argc > 2 ? atoi(argv[2]) : 5);
     }

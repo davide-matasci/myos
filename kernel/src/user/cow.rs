@@ -59,18 +59,17 @@ pub(super) fn release(frame: u64) -> bool {
 
 /// Before a store to `frame` through one of its mappings: true when that
 /// mapping has the frame to itself now (the others went) and may write
-/// it; false when it must copy it, that mapping counted out of the share.
+/// it, shared no more; false when it must take another frame. The mapping
+/// stays counted then, until its address space lets the frame go
+/// ([`release`]): while a CPU can still read the frame through it, no
+/// other mapping may take the frame for its own.
 pub(super) fn claim(frame: u64) -> bool {
-    locked(|s| match s.get_mut(&frame) {
-        None => true,
-        Some(n) if *n <= 1 => {
+    locked(|s| {
+        let sole = s.get(&frame).is_none_or(|&n| n <= 1);
+        if sole {
             s.remove(&frame);
-            true
         }
-        Some(n) => {
-            *n -= 1;
-            false
-        }
+        sole
     })
 }
 
