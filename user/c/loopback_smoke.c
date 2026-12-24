@@ -90,8 +90,8 @@
 #define OWNER_PORT 7708
 #define REUSE_PORT 7709
 #define REUSE_PLAIN_PORT 7710
-#define REUSE_USER_PORT 7711
-/* 7712 to 7714 are ipv6_smoke's. */
+/* 7711 to 7714 are ipv6_smoke's. */
+#define REUSE_USER_PORT 7715
 #define WORDS_PORT "7716"
 #define WORDS_BOTH_PORT "7717"
 /* `reuseport`: connections made while two listeners share the port. */
