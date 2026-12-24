@@ -51,11 +51,12 @@
  * the same listener of the two got them all), and once one of them
  * closes, a connection it was offered and had not accepted is reset and
  * the next ones are the other's (a server's reload: its new listener is
- * up before the old one closes). And the words of netd's `announce`, as
- * `listen` writes them to a conversation's ctl: a word that is not an
- * option fails it (a misspelt `v6only` was passed over, and the listener
- * took IPv4 too), any blank sets them apart (a tab did before the option
- * was one of two), and `reuseport v6only` together are both in force.
+ * up before the old one closes). Of listeners on 127.0.0.1, 0.0.0.0 and
+ * `::` that share a port, an IPv4 connection is the most specific one's.
+ * And the words of netd's `announce`, as `listen` writes them to a
+ * conversation's ctl: a word that is not an option fails it (passed over,
+ * a misspelt `v6only` would listen for IPv4 too), any blank sets them
+ * apart, and `reuseport v6only` together are both in force.
  * Prints [ OK ] loopback reuseport.
  *
  * `loopback_smoke reuseport USER PASSWORD` (the sec tests' policy again):
@@ -92,6 +93,7 @@
 #define REUSE_PLAIN_PORT 7710
 /* 7711 to 7714 are ipv6_smoke's. */
 #define REUSE_USER_PORT 7715
+#define REUSE_RANK_PORT 7718
 #define WORDS_PORT "7716"
 #define WORDS_BOTH_PORT "7717"
 /* `reuseport`: connections made while two listeners share the port. */
@@ -827,6 +829,44 @@ static int tcp_reuseport(void) {
     return 0;
 }
 
+/* Listeners that share a port on 127.0.0.1, on any IPv4 address and on any
+ * at all (`::`): a connection to 127.0.0.1 goes to the first of them, not
+ * to each in turn, and to the next once that one closed. */
+static int tcp_reuseport_rank(void) {
+    struct sockaddr_in lo = addr_of(htonl(INADDR_LOOPBACK), REUSE_RANK_PORT);
+    struct sockaddr_in any = addr_of(htonl(INADDR_ANY), REUSE_RANK_PORT);
+    struct sockaddr_in6 any6 = { .sin6_family = AF_INET6, .sin6_port = htons(REUSE_RANK_PORT) };
+    struct sockaddr *at[3] = { (struct sockaddr *)&lo, (struct sockaddr *)&any, (struct sockaddr *)&any6 };
+    socklen_t len[3] = { sizeof lo, sizeof any, sizeof any6 };
+    struct pollfd p[3];
+    int one = 1;
+    /* The least specific first: neither the age nor the index decides. */
+    for (int i = 2; i >= 0; i--) {
+        int l = socket(at[i]->sa_family, SOCK_STREAM, 0);
+        if (l < 0 || setsockopt(l, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0 || bind(l, at[i], len[i]) < 0
+            || listen(l, 4) < 0) {
+            return fail("reuseport: listeners on an address, any IPv4 one and any");
+        }
+        p[i] = (struct pollfd){ l, POLLIN, 0 };
+    }
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < 3; k++) {
+            int c = connect_to(REUSE_RANK_PORT);
+            if (c < 0) {
+                return fail("reuseport: connect to listeners on several addresses");
+            }
+            if (poll(p + i, 3 - i, 5000) <= 0 || !(p[i].revents & POLLIN)) {
+                return fail("reuseport: a connection not offered to the most specific listener");
+            }
+            if (reuse_exchange(p[i].fd, c) < 0) {
+                return fail("reuseport: exchange with the most specific listener");
+            }
+        }
+        close(p[i].fd);
+    }
+    return 0;
+}
+
 /* A new TCP conversation with `cmd` written to its ctl, the way `listen`
  * announces one: its fd (the listener's, until closed), `*listening`
  * saying whether netd answered "listening" or refused; -1 when netd could
@@ -978,7 +1018,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
-        if (tcp_reuseport() || tcp_announce_words()) {
+        if (tcp_reuseport() || tcp_reuseport_rank() || tcp_announce_words()) {
             return 1;
         }
         printf("[ OK ] loopback reuseport\n");

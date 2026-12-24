@@ -191,8 +191,9 @@ t -t netfs,signal loopback_signals $SMOKES/loopback_smoke signals
 # Two TCP listeners on one port: EADDRINUSE unless both set SO_REUSEPORT;
 # with it, they take the connections in turn (another port's between them
 # or not), and once one closes, the connection it had not accepted is reset
-# and the other has the port; `announce` refuses a word that is not an
-# option and takes its options after any blank (loopback_smoke.c).
+# and the other has the port; on several addresses, the most specific one
+# takes them; `announce` refuses a word that is not an option and takes its
+# options after any blank (loopback_smoke.c).
 t -t netfs,reuseport loopback_reuseport $SMOKES/loopback_smoke reuseport
 # IPv6: the interfaces' addresses (SLAAC from QEMU's router), the text
 # forms and lookups, TCP and UDP over ::1, an AF_INET6 socket on :: with

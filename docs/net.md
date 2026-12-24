@@ -267,21 +267,24 @@ IPv6-only one share a port (nginx's `listen 80` beside `listen [::]:80`).
 Two listeners share a port when both sockets set `SO_REUSEPORT` before
 `listen` and are the same user's (`docs/security.md`; Linux asks for the
 same effective uid), so a server can open its new listener before it
-closes the old one (a reload: `caddy reload`, nginx's `listen ...
-reuseport`), and nobody else can take a share of its connections. Without
+closes the old one (`caddy reload`) or have one per worker (nginx's
+`listen ... reuseport`), and nobody else can take a share of its
+connections. Without
 the option on both, or for another user, the second `listen` is
 `EADDRINUSE` as before. netfs names the conversation's owner to netd with
 the clone; the option travels as `announce ... reuseport`.
 
 - Each connection is one listener's: those that take its address get
-  them in turn, a listener on the address itself before one on any
+  them in turn, a listener on the address itself before one on any, and
+  for an IPv4 connection one on `0.0.0.0` before one on `::`, as on Linux
   (`listener_for` in `user/netd/src/main.rs`). The turn is the port's
   own: the next connection goes to the listener that has waited longest
   for one, whatever the other ports take meanwhile.
 - When one of them closes, the connections it was offered and had not
   accepted are reset, as on Linux; those not that far (the handshake not
   done, or waiting for room in its queue; one whose SYN came with the
-  close) go to a listener that is left.
+  close) go to a listener that is left. The close takes effect when
+  netd reads it, up to which the listener has its turns.
 - A port netd picks for port 0 is never a shared one.
 - TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`
   command, above), not with `SO_REUSEPORT`.

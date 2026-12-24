@@ -743,7 +743,8 @@ fn listen_on(s: &mut tcp::Socket, c: &Conv) -> Result<(), tcp::ListenError> {
 /// The TCP listener the connection on socket `h` (past its SYN) is for:
 /// the one that listens where it arrived. Listeners that share a port
 /// (SO_REUSEPORT, ctl "announce") take its connections in turn, those on
-/// the address itself before those on any, as on Linux; whichever of
+/// the address itself before those on any, and for an IPv4 connection
+/// those on any IPv4 one before those on `::`, as on Linux; whichever of
 /// their sockets smoltcp gave the SYN, the first in its set, would else
 /// take them all. The turn is the one's that has waited longest for a
 /// connection ([`Conv::served`], stamped here from `turn`, the count of
@@ -765,10 +766,13 @@ fn listener_for(
             && version_of(c.local, c.v6only).is_none_or(|v| v == addr.version())
             && (c.local.is_unspecified() || c.local == addr)
     };
-    let exact = convs.iter().any(|c| takes(c) && !c.local.is_unspecified());
-    let sharers = (0..MAX_CONV).filter(|&j| takes(&convs[j]) && convs[j].local.is_unspecified() != exact);
+    let rank = |c: &Conv| match c.local {
+        a if a == addr => 0,
+        a if a.version() == addr.version() => 1,
+        _ => 2,
+    };
     // The first of those that have waited as long: the lowest index.
-    let l = sharers.min_by_key(|&j| convs[j].served)?;
+    let l = (0..MAX_CONV).filter(|&j| takes(&convs[j])).min_by_key(|&j| (rank(&convs[j]), convs[j].served))?;
     *turn += 1;
     convs[l].served = *turn;
     Some(l)
@@ -1164,7 +1168,8 @@ fn handle_ctl(
     // which the answer names ("listening <port>"): Linux's listen after a
     // bind to port 0. The words are apart by blanks of any kind, and one
     // after the address that is not an option fails the command with
-    // nothing done: passed over, a misspelt `v6only` listened for IPv4 too.
+    // nothing done: passed over, a misspelt `v6only` would listen for IPv4
+    // too.
     if let Some(rest) = cmd.strip_prefix(b"announce") {
         let mut words = rest.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
         let ep = words.next().unwrap_or(b"");

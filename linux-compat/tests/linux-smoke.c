@@ -2164,9 +2164,9 @@ static int tcp_server(void) {
     close(ep);
     close(ls);
 
-    /* SO_REUSEPORT on both sockets, as Go sets it on every listener: two
-     * listeners on one port, and the second has it once the first closed
-     * (Caddy's reload: the new listener is up before the old one goes). */
+    /* SO_REUSEPORT on both sockets, as Caddy sets it on its listeners: two
+     * of them on one port, and the second has it once the first closed (a
+     * reload: the new listener is up before the old one goes). */
     struct sockaddr_in shared = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     int first = socket(AF_INET, SOCK_STREAM, 0);
     int second = socket(AF_INET, SOCK_STREAM, 0);
