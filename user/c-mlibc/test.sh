@@ -68,6 +68,7 @@ t -t sched,mlibc mlibc_sched $MLIBC/sched_smoke
 t -t sched,mm,mlibc,shootdown mlibc_shootdown $MLIBC/sched_smoke shootdown
 t -t sched,mlibc,poll_spin mlibc_poll_spin $MLIBC/sched_smoke spin
 t -t sched,mm,mlibc,cow mlibc_cow $MLIBC/sched_smoke cow
+t -t sched,mm,mlibc,unmap mlibc_unmap $MLIBC/sched_smoke unmap
 t -t console,mlibc,kbd mlibc_kbd mlibc_run kbd_events
 t -t console,usb,mouse,mlibc mlibc_mouse mlibc_run mouse_events
 t -t console,mouse,mlibc,ps2_mouse mlibc_ps2_mouse mlibc_run ps2_mouse_events

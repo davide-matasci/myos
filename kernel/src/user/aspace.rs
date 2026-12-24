@@ -182,10 +182,26 @@ pub(super) fn flush_user_tlb_added() {
 /// Flush the current address space's user translations (on every CPU that
 /// has it loaded), then free the frames unmapped from it before.
 pub(super) fn flush_user_tlb() {
-    TLB_FLUSHES.fetch_add(1, Ordering::Relaxed);
     let aspace = task::current_aspace();
-    let freed = take_unmapped(aspace);
+    flush_and_release(aspace, take_unmapped(aspace));
+}
+
+/// Flush the translations of `aspace`, the current address space, all of
+/// them, and free `freed`, the frames [`take_unmapped`] gave for it before.
+///
+/// A CPU that runs another of the process's threads may also be in the
+/// middle of a kernel copy to or from such a frame, which it looked up
+/// before the frame was unmapped (`uaccess::each_user_page`, interrupts
+/// off): it must answer before the frame goes. x86_64's and riscv64's
+/// flush is a shootdown then, which waits for it; aarch64's `tlbi`
+/// broadcasts and waits for no CPU's code, so a shootdown follows it, only
+/// when there are frames to free (issue #907).
+fn flush_and_release(aspace: u64, freed: alloc::vec::Vec<u64>) {
+    TLB_FLUSHES.fetch_add(1, Ordering::Relaxed);
     crate::arch::upaging::flush_user_tlb();
+    if cfg!(target_arch = "aarch64") && !freed.is_empty() && task::aspace_loaded_elsewhere(aspace) {
+        crate::smp::tlb_shootdown();
+    }
     for frame in freed {
         release_frame(frame);
     }
@@ -200,6 +216,10 @@ pub(super) fn flush_user_tlb() {
 /// at a time (`madvise`, `munmap`): most of a build's flushes. riscv64
 /// keeps the whole flush (its `flush_user_tlb`, on this hart and on those
 /// that have the address space loaded).
+///
+/// With frames to free the whole address space is flushed: they are all it
+/// had deferred, those another thread unmapped and has not flushed yet
+/// among them, whose pages are not in this range (issue #907).
 pub(super) fn flush_user_pages(va: usize, pages: usize) {
     const FEW: usize = 32;
     if pages > FEW || cfg!(target_arch = "riscv64") {
@@ -207,15 +227,15 @@ pub(super) fn flush_user_pages(va: usize, pages: usize) {
     }
     let aspace = task::current_aspace();
     let freed = take_unmapped(aspace);
+    if !freed.is_empty() {
+        return flush_and_release(aspace, freed);
+    }
     for i in 0..pages {
         flush_page(va + i * PAGE);
     }
     if cfg!(target_arch = "x86_64") && task::aspace_loaded_elsewhere(aspace) {
         TLB_FLUSHES.fetch_add(1, Ordering::Relaxed);
         crate::smp::tlb_shootdown();
-    }
-    for frame in freed {
-        release_frame(frame);
     }
 }
 
@@ -591,9 +611,6 @@ fn cow_break(aspace: u64, page: usize, p: *mut u64) -> Option<bool> {
     };
     let write = pte & LEAF_COW_WRITE != 0;
     unsafe { *p = leaf_with_write(leaf_with_phys(pte, own), write) & !(LEAF_COW | LEAF_COW_WRITE) };
-    // Before the old frame is deferred: another thread's `flush_user_pages`
-    // may let it go from then on, having flushed its own pages alone where
-    // `tlbi` broadcasts (aarch64), as this one does.
     flush_page(page);
     Some(copied && release_unmapped(aspace, phys))
 }

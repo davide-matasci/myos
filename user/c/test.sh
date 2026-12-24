@@ -326,6 +326,11 @@ t -t sched,mm cow $SMOKES/sched_smoke cow
 # failed on a page past the heap's break: the other CPUs' translations of
 # the old frame are gone when it returns (sched_smoke.c cowprot).
 t -t sched,mm cowprot $SMOKES/sched_smoke cowprot
+# A page that a thread unmapped is free once no CPU reads it any more: a
+# thread that reads the pages another gives back all the time, itself and
+# by writing them to a pipe, finds that one's bytes or a new page's zeros,
+# never those of the frame's next user (sched_smoke.c unmap, issue #907).
+t -t sched,mm unmap $SMOKES/sched_smoke unmap
 # /dev/console/kbd: held by one program at a time; the host types Shift+A
 # through the QEMU monitor (host.sh sendkey) once the smoke holds the file,
 # and the smoke checks the four press and release events (kbd_smoke.c).
