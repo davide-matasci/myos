@@ -637,7 +637,10 @@ pub(crate) fn map_elf_unrelocated(
         }
         sync_icache(mm::hhdm(frame) as usize, PAGE);
         let page_va = va + off as u64;
-        map_user_page_prot(aspace, page_va, frame, prot);
+        if !map_user_page_prot(aspace, page_va, frame, prot) {
+            mm::free_frame(frame);
+            return None;
+        }
         match runs.last_mut() {
             Some(r) if r.2 == prot as u32 && r.0 + r.1 as u64 * PAGE as u64 == page_va => r.1 += 1,
             _ => runs.push((page_va, 1, prot as u32)),

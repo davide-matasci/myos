@@ -22,11 +22,17 @@
  * into pages of it never touched lands there (the kernel's copy), and a
  * forked child sees the frames and writes its own copies.
  *
+ * An address past the user window is not mapped, protected, discarded or
+ * unmapped: the window's end, the kernel's half, and addresses that a page
+ * table walk masking their high bits would take for a page of the
+ * program's, which stays as it was.
+ *
  * `mmap_smoke [DIR]` works in DIR (default /tmp): the ext2 test runs it on
  * the scratch disk.
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -277,6 +283,42 @@ static void discard(void) {
     }
 }
 
+static void outside(void) {
+    unsigned char *own = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+
+    check(own != MAP_FAILED, "a page of the program's own");
+    if (own == MAP_FAILED) {
+        return;
+    }
+    own[0] = 'o';
+    /* The user window ends at 66 GiB on aarch64 and riscv64, at 512 GiB on
+     * x86_64 (USER_WINDOW in kernel/src/arch). */
+    uint64_t at[] = {
+#ifdef __x86_64__
+        1ull << 39,
+#else
+        66ull << 30,
+#endif
+        (1ull << 39) + (uintptr_t)own,
+        (1ull << 48) + (uintptr_t)own,
+        0xffff800000000000ull + (uintptr_t)own,
+        0xffffffff80000000ull,
+        0xfffffffffffff000ull,
+    };
+    for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
+        void *a = (void *)(uintptr_t)at[i];
+        check(mmap(a, PAGE, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED,
+              "mmap(MAP_FIXED) past the user window is refused");
+        check(mprotect(a, PAGE, PROT_READ) == -1, "mprotect past the user window is refused");
+        check(madvise(a, PAGE, MADV_DONTNEED) == -1, "madvise past the user window is refused");
+        check(munmap(a, PAGE) == -1, "munmap past the user window is refused");
+    }
+    check(own[0] == 'o', "the program's own page keeps what it had");
+    own[0] = 'w';
+    check(own[0] == 'w', "and is still writable");
+    munmap(own, PAGE);
+}
+
 static void whole(void) {
     const char *f = in_dir("mmap_whole");
     int pages = 16, fd, bad = 0;
@@ -466,6 +508,7 @@ int main(int argc, char **argv) {
     shared();
     protections();
     discard();
+    outside();
     whole();
     fault_around();
     many_files();

@@ -1837,15 +1837,22 @@ pub(crate) fn sys_brk(req: usize) -> usize {
                 // Out of memory: grant only what is already mapped rather than
                 // aborting the kernel. The break stops at this page, so the
                 // caller's allocator sees the growth fall short (ENOMEM).
-                let Some(frame) = mm::try_alloc_frame_user(4) else {
+                // The same for a page that cannot be mapped (`in_user_window`).
+                let mapped = mm::try_alloc_frame_user(4).is_some_and(|frame| {
+                    // alloc_frame returns a zeroed frame.
+                    let mapped = map_heap_page(aspace, va as u64, frame);
+                    if !mapped {
+                        mm::free_frame(frame);
+                    }
+                    mapped
+                });
+                if !mapped {
                     if mapped_any {
                         flush_user_tlb_added();
                     }
                     task::set_brk(va as u64);
                     return va;
-                };
-                // alloc_frame returns a zeroed frame.
-                map_heap_page(aspace, va as u64, frame);
+                }
                 mapped_any = true;
             }
             va += PAGE;
@@ -2022,6 +2029,12 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
     };
     // Only a MAP_FIXED one replaces mappings: the others only add some.
     let flush = |va: usize| if fixed { flush_user_pages(va, pages) } else { flush_user_tlb_added() };
+    // A page that cannot be mapped (`in_user_window`) fails the call: the
+    // pages mapped before it and the region's record go.
+    let undo = |va: usize| {
+        let _ = sys_munmap(va, map_len);
+        SYSERR
+    };
     if let (true, Some(node)) = (device, &file) {
         // Registers (a PCI BAR) are mapped uncached, and stay so through
         // mprotect: the region says it.
@@ -2034,8 +2047,10 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
             return SYSERR;
         };
         for i in 0..pages {
-            if let Some(frame) = fs::device_frame(node, offset + i * PAGE) {
-                map_user_page_kind(aspace, (va + i * PAGE) as u64, frame.phys, prot, kind);
+            if let Some(frame) = fs::device_frame(node, offset + i * PAGE)
+                && !map_user_page_kind(aspace, (va + i * PAGE) as u64, frame.phys, prot, kind)
+            {
+                return undo(va);
             }
         }
         flush(va);
@@ -2064,7 +2079,10 @@ pub(crate) fn do_mmap(hint: usize, len: usize, prot: usize, flags: usize, fd: is
         let frame = mm::alloc_frame_site(4);
         let dst = unsafe { core::slice::from_raw_parts_mut(mm::hhdm(frame), PAGE) };
         let _ = fs::read(&node, offset + mapped, dst);
-        map_user_page_prot(aspace, page_va, frame, prot);
+        if !map_user_page_prot(aspace, page_va, frame, prot) {
+            mm::free_frame(frame);
+            return undo(va);
+        }
         sync_icache(page_va as usize, PAGE);
         sync_icache(mm::hhdm(frame) as usize, PAGE);
         mapped += PAGE;
@@ -2309,7 +2327,10 @@ pub(crate) fn sys_mprotect(addr: usize, len: usize, prot: usize) -> usize {
                 phys = own;
             }
         }
-        map_user_page_kind(aspace, va, phys, prot, backing);
+        if !map_user_page_kind(aspace, va, phys, prot, backing) {
+            unlock(guard);
+            return SYSERR;
+        }
         if keep_cow {
             if let Some(p) = crate::arch::upaging::leaf_mut(aspace, va) {
                 unsafe { *p |= crate::arch::upaging::LEAF_COW };
@@ -2692,7 +2713,11 @@ impl MappedProgram {
                 let frame = mm::alloc_frame_site(4);
                 let dst = unsafe { core::slice::from_raw_parts_mut(mm::hhdm(frame), len) };
                 let _ = fs::read(&self.node, read_off as usize, dst);
-                map_user_page_prot(aspace, bias + whole_end, frame, prot as usize);
+                if !map_user_page_prot(aspace, bias + whole_end, frame, prot as usize) {
+                    mm::free_frame(frame);
+                    ok = false;
+                    return;
+                }
                 sync_icache(mm::hhdm(frame) as usize, PAGE);
                 ok &= task::mmap_add(bias + whole_end, 1, prot, None);
                 next += page;

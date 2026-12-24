@@ -207,7 +207,8 @@ t -t netfs,ipv6,dns ipv6_dns_refused $SMOKES/ipv6_smoke dnsrefused
 # spinning without syscalls; fork shares the pages copy-on-write: each
 # side's stores are its own, two forks deep; the shell exec'd from a larger
 # image gets an empty heap; a write to a pipe without a reader is SIGPIPE,
-# and EPIPE when that is ignored or caught (child_smoke.c).
+# and EPIPE when that is ignored or caught; a child that was waited for has
+# closed its files and dropped its locks (child_smoke.c).
 t -t sched,signal child $SMOKES/child_smoke
 # getrandom, vfork, daemon, the netdb service lookups and the termios
 # constants libgloss gained for the ports, the resolver (localhost without
@@ -239,7 +240,8 @@ t -t fs,smoke fileio $SMOKES/fileio_smoke
 # copied at its first store (from userspace, the kernel or a forked child),
 # and a fault maps the cached pages after it; madvise(MADV_DONTNEED) drops
 # pages, which read as new; the main thread's stack grows to megabytes,
-# under a read() and a fork too (mmap_smoke.c; on ext2 in mkfs.ext2's test).
+# under a read() and a fork too; an address past the user window is refused
+# (mmap_smoke.c; on ext2 in mkfs.ext2's test).
 t -t mm mmap $SMOKES/mmap_smoke
 # A program too large to read whole (a 20 MiB .bss) is mapped from its
 # file and relocated in place: its relocated tables, data, .bss and heap,

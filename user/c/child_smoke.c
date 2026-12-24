@@ -21,7 +21,9 @@
  * handler's third argument is the interrupted context (ucontext_t): its
  * pc and sp, a uc_sigmask it may change, a pc it may point elsewhere. A
  * caught signal's siginfo_t names its sender (si_pid, si_uid): the process
- * itself, a child that sent it, the child whose exit raised SIGCHLD.
+ * itself, a child that sent it, the child whose exit raised SIGCHLD. A
+ * child found to have exited has closed its descriptors and let go of its
+ * record locks.
  * Prints [ OK ] child.
  */
 #define _GNU_SOURCE /* mlibc: the mcontext_t register names (REG_RIP, gregs) */
@@ -32,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <ucontext.h>
@@ -594,6 +597,64 @@ static int context(void) {
     return 0;
 }
 
+/* What a child held is let go of once its exit is seen, not a moment later:
+ * a flock on a description it alone still has open, and a record lock. The
+ * wait polls, as a parent asleep in it is only woken at the very end of the
+ * exit; many rounds, as the two run on different CPUs. The child opens
+ * the file many times over below the locked description's descriptor, moved
+ * to a high number: an exit closes in order, so that one goes late. */
+static int exit_closes(void) {
+    enum { HIGH = 200 };
+    static const char path[] = "/tmp/child-smoke-lock";
+    struct flock rec = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    const char *late = NULL;
+    for (int i = 0; i < 50 && late == NULL; i++) {
+        int go[2], status;
+        char c;
+        pid_t pid, got;
+        int fd = open(path, O_RDWR | O_CREAT, 0600);
+        if (fd < 0 || pipe(go) != 0 || flock(fd, LOCK_EX) != 0) {
+            return fail("exit_closes: setup");
+        }
+        pid = fork();
+        if (pid == 0) {
+            int ok = dup2(fd, HIGH) == HIGH;
+            close(fd);
+            while (ok && (fd = open(path, O_RDWR)) < HIGH) {
+                ok = fd >= 0;
+            }
+            /* Last: a close drops the process's record locks on the file. */
+            ok = ok && fcntl(HIGH, F_SETLK, &rec) == 0;
+            (void)!write(go[1], ok ? "k" : "!", 1);
+            _exit(0);
+        }
+        /* The child's is the last descriptor on the description now. */
+        close(fd);
+        close(go[1]);
+        if (pid < 0 || read(go[0], &c, 1) != 1 || c != 'k') {
+            return fail("exit_closes: the child's side");
+        }
+        close(go[0]);
+        while ((got = waitpid(pid, &status, WNOHANG)) == 0) {
+        }
+        if (got != pid) {
+            return fail("exit_closes: waitpid");
+        }
+        fd = open(path, O_RDWR);
+        if (fd < 0) {
+            return fail("exit_closes: reopen");
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            late = "a reaped child's descriptor is still open";
+        } else if (fcntl(fd, F_SETLK, &rec) != 0) {
+            late = "a reaped child's record lock is still held";
+        }
+        close(fd);
+    }
+    unlink(path);
+    return late != NULL ? fail(late) : 0;
+}
+
 int main(void) {
     struct sigaction old;
     int status;
@@ -651,6 +712,9 @@ int main(void) {
         return 1;
     }
     if (sender() != 0) {
+        return 1;
+    }
+    if (exit_closes() != 0) {
         return 1;
     }
 
