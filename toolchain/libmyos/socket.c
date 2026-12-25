@@ -1794,7 +1794,7 @@ int __myos_getsockopt(int sockfd, int level, int optname, void *optval, socklen_
         *optlen = sizeof(int);
         return 0;
     }
-    if (optname == SO_REUSEADDR || optname == SO_REUSEPORT || optname == SO_BROADCAST) {
+    if (optname == SO_REUSEADDR || (level == SOL_SOCKET && optname == SO_REUSEPORT) || optname == SO_BROADCAST) {
         if (*optlen < sizeof(int)) {
             errno = EINVAL;
             return -1;

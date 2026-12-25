@@ -53,7 +53,7 @@
  * the next ones are the other's (a server's reload: its new listener is
  * up before the old one closes); so are those that waited for room in its
  * queue. The option is the socket's, set through any of the process's
- * descriptors for it. Of listeners on 127.0.0.1, 0.0.0.0 and
+ * descriptors for it, and SOL_SOCKET's alone. Of listeners on 127.0.0.1, 0.0.0.0 and
  * `::` that share a port, an IPv4 connection is the most specific one's.
  * And the words of netd's `announce`, as `listen` writes them to a
  * conversation's ctl: a word that is not an option fails it (passed over,
@@ -770,6 +770,13 @@ static int tcp_reuseport(void) {
     }
     if (getsockopt(l[1], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1) {
         return fail("reuseport: getsockopt");
+    }
+    /* SOL_SOCKET's option, not another level's of the same number (Linux's
+     * IP_FREEBIND). */
+    errno = 0;
+    len = sizeof on;
+    if (getsockopt(l[1], IPPROTO_IP, SO_REUSEPORT, &on, &len) == 0 || errno != ENOPROTOOPT) {
+        return fail("reuseport: getsockopt answers for IPPROTO_IP");
     }
     /* Each connection is one listener's, the two taking them in turn:
      * half each, with a connection to another port, one listener's own,
