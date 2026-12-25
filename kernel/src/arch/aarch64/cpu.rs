@@ -113,12 +113,18 @@ pub fn set_cpu_id_reg(logical: usize) {
 /// (nothing to do here: EL0 cannot write `TPIDR_EL1`).
 pub fn sync_cpu_id_reg() {}
 
-/// Flush this CPU's whole TLB.
+/// Flush this CPU's whole TLB, and no other's: every CPU that answers a
+/// shootdown does this, and a broadcast from each would flush them all once
+/// per CPU.
 pub fn flush_tlb_local() {
     unsafe {
         core::arch::asm!("dsb ishst", options(nostack));
-        core::arch::asm!("tlbi vmalle1is", options(nostack));
-        core::arch::asm!("dsb ish; isb", options(nostack));
+        if current_el() >= 2 {
+            // VHE EL2&0 uses ALLE2; also drop EL1&0 in case TGE/E2H is off.
+            core::arch::asm!("tlbi alle2", options(nostack));
+        }
+        core::arch::asm!("tlbi vmalle1", options(nostack));
+        core::arch::asm!("dsb nsh; isb", options(nostack));
     }
 }
 

@@ -495,7 +495,6 @@ extern "C" fn aarch64_irq_handler(spsr: u64, frame: *mut u64) {
         crate::task::timer_tick();
     }
     if tlb {
-        flush_tlb_local();
         crate::smp::tlb_ipi_ack();
     }
     // Shared peripheral interrupts (PCI INTx lines and the like): second-level
@@ -511,19 +510,6 @@ extern "C" fn aarch64_irq_handler(spsr: u64, frame: *mut u64) {
         if spsr & 0xf == 0 {
             crate::signal::on_user_interrupt(&mut crate::user::SyscallRegs::from_ptr(frame));
         }
-    }
-}
-
-fn flush_tlb_local() {
-    unsafe {
-        asm!("dsb ishst", options(nostack));
-        if current_el() >= 2 {
-            asm!("tlbi alle2is", options(nostack));
-            asm!("tlbi vmalle1is", options(nostack));
-        } else {
-            asm!("tlbi vmalle1is", options(nostack));
-        }
-        asm!("dsb ish; isb", options(nostack));
     }
 }
 
