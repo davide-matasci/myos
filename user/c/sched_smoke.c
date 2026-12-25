@@ -68,7 +68,9 @@
  * value or a new page's zero. On aarch64 it found the second's, or the
  * allocator's link in a free frame: the second thread's flush let go of
  * the frames the first had not flushed yet, and no flush waited for a
- * CPU in the middle of a kernel copy. Prints [ OK ] unmap.
+ * CPU in the middle of a kernel copy. The writes, and the reads back into
+ * the page, never fail either: they did when the page was gone again right
+ * after the kernel paged it in. Prints [ OK ] unmap.
  */
 #include <errno.h>
 #include <poll.h>
@@ -709,20 +711,22 @@ static int unmap(void) {
     while (!bad && now_ms() < end) {
         bad = unmap_foreign(mine.mem, UNMAP_PAGES * PAGE_INTS, "a load");
     }
-    long copies = 0;
     end = now_ms() + UNMAP_MS;
     for (size_t page = 0; !bad && now_ms() < end; page = (page + 1) % UNMAP_PAGES) {
-        /* A write whose page is given back again right after the kernel
-         * paged it in fails: the next one then. */
-        if (write(p[1], (const void *)(mine.mem + page * PAGE_INTS), sizeof copy) != sizeof copy) {
-            continue;
-        }
-        if (read(p[0], copy, sizeof copy) != sizeof copy) {
+        /* The page is mapped all along, given back or not: the copies out
+         * of it and back into it never fail. */
+        void *at = (void *)(mine.mem + page * PAGE_INTS);
+        if (write(p[1], at, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: write from a page another thread gives back");
+        } else if (read(p[0], copy, sizeof copy) != sizeof copy) {
             bad = fail("unmap: read from the pipe");
-            break;
+        } else if (unmap_foreign(copy, PAGE_INTS, "a write")) {
+            bad = 1;
+        } else if (write(p[1], copy, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: write to the pipe");
+        } else if (read(p[0], at, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: read into a page another thread gives back");
         }
-        copies++;
-        bad = unmap_foreign(copy, PAGE_INTS, "a write");
     }
     unmap_stop = 1;
     for (int i = 0; i < 2; i++) {
@@ -733,9 +737,6 @@ static int unmap(void) {
     }
     if (bad) {
         return 1;
-    }
-    if (copies == 0) {
-        return fail("unmap: no write went through");
     }
     printf("[ OK ] unmap\n");
     return 0;
