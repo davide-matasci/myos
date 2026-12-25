@@ -147,6 +147,17 @@ pub fn with_sock<T>(fd: usize, f: impl FnOnce(&mut Sock) -> T) -> Option<T> {
     t[me].iter_mut().find(|e| e.fd == fd)?.sock.as_mut().map(f)
 }
 
+/// Change the state of the socket `fd` refers to for every fd that refers
+/// to it, duplicates and other processes' too: those of its conversation.
+pub fn with_shared_sock(fd: usize, f: impl Fn(&mut Sock)) {
+    let me = task::current_pid();
+    let mut t = PATHS.lock();
+    let Some(conv) = t[me].iter().find(|e| e.fd == fd).map(|e| e.path.clone()) else {
+        return;
+    };
+    t.iter_mut().flatten().filter(|e| e.path == conv).filter_map(|e| e.sock.as_mut()).for_each(f);
+}
+
 pub fn remove(fd: usize) {
     let me = task::current_pid();
     PATHS.lock()[me].retain(|e| e.fd != fd);

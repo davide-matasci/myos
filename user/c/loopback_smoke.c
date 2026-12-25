@@ -52,7 +52,8 @@
  * closes, a connection it was offered and had not accepted is reset and
  * the next ones are the other's (a server's reload: its new listener is
  * up before the old one closes); so are those that waited for room in its
- * queue. Of listeners on 127.0.0.1, 0.0.0.0 and
+ * queue. The option is the socket's, set through any of the process's
+ * descriptors for it. Of listeners on 127.0.0.1, 0.0.0.0 and
  * `::` that share a port, an IPv4 connection is the most specific one's.
  * And the words of netd's `announce`, as `listen` writes them to a
  * conversation's ctl: a word that is not an option fails it (passed over,
@@ -872,6 +873,51 @@ static int tcp_reuseport_unaccepted(void) {
     return 0;
 }
 
+/* The option is the socket's, whichever of its descriptors sets it: set on
+ * a duplicate, the original reads it and listens with it; set on the
+ * original, a duplicate that outlives it does. */
+static int tcp_reuseport_dup(void) {
+    struct sockaddr_in lo = addr_of(htonl(INADDR_LOOPBACK), REUSE_PORT);
+    int one = 1, on = 0;
+    socklen_t len = sizeof on;
+    int first = reuse_listener(REUSE_PORT, 1);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    int d = s < 0 ? -1 : fcntl(s, F_DUPFD, 0);
+    if (first < 0 || d < 0) {
+        return fail("reuseport: a duplicate");
+    }
+    if (setsockopt(d, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0
+        || getsockopt(s, SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1) {
+        return fail("reuseport: set on a duplicate, not on the original");
+    }
+    if (bind(s, (struct sockaddr *)&lo, sizeof lo) < 0 || listen(s, 4) < 0) {
+        return fail("reuseport: listen on the original of a duplicate that asked");
+    }
+    close(d);
+    close(s);
+    /* A new socket does not have it, on a closed one's conversation number
+     * either: enough of them to get one again (a close takes netd's answer
+     * to free it). */
+    for (int i = 0; i < 16; i++) {
+        if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0 || getsockopt(s, SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0
+            || on != 0 || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0) {
+            return fail("reuseport: a new socket has the option already");
+        }
+        close(s);
+    }
+    if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0
+        || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0 || (d = dup(s)) < 0) {
+        return fail("reuseport: a duplicate of a socket that asked");
+    }
+    close(s);
+    if (bind(d, (struct sockaddr *)&lo, sizeof lo) < 0 || listen(d, 4) < 0) {
+        return fail("reuseport: listen on a duplicate of a socket that asked");
+    }
+    close(d);
+    close(first);
+    return 0;
+}
+
 /* Listeners that share a port on 127.0.0.1, on any IPv4 address and on any
  * at all (`::`): a connection to 127.0.0.1 goes to the first of them, not
  * to each in turn, and to the next once that one closed. */
@@ -1061,7 +1107,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
-        if (tcp_reuseport() || tcp_reuseport_unaccepted() || tcp_reuseport_rank()
+        if (tcp_reuseport() || tcp_reuseport_unaccepted() || tcp_reuseport_dup() || tcp_reuseport_rank()
             || tcp_announce_words()) {
             return 1;
         }

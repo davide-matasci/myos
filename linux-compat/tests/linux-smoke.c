@@ -2190,6 +2190,31 @@ static int tcp_server(void) {
     check(a >= 0 && write(c, "y", 1) == 1 && read(a, b, 1) == 1 && b[0] == 'y', "TCP SO_REUSEPORT: accepted by the second");
     close(a);
     close(c);
+
+    /* The option is the socket's: set through a duplicate, in this process
+     * or a child, the original has it. */
+    for (int child = 0; child < 2; child++) {
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        int d = fcntl(s, F_DUPFD, 0);
+        pid_t pid = child ? fork() : 0;
+        if (pid == 0) {
+            int r = setsockopt(d, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on);
+            if (child) {
+                _exit(r != 0);
+            }
+        } else {
+            int st = -1;
+            check(pid > 0 && waitpid(pid, &st, 0) == pid && st == 0, "TCP SO_REUSEPORT: set by a child");
+        }
+        set = 0;
+        len = sizeof set;
+        check(getsockopt(s, SOL_SOCKET, SO_REUSEPORT, &set, &len) == 0 && set == 1,
+              "TCP SO_REUSEPORT: set on a duplicate, read on the original");
+        check(bind(s, (struct sockaddr *)&shared, sizeof shared) == 0 && listen(s, 8) == 0,
+              "TCP SO_REUSEPORT: listen on the original of a duplicate that asked");
+        close(d);
+        close(s);
+    }
     close(second);
 
     ls = socket(AF_INET6, SOCK_STREAM, 0);

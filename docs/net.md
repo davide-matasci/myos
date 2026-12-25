@@ -115,7 +115,9 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 
 Most `SO_*`/`TCP_*` options are ignored: smoltcp's sockets keep their own
 settings. `SO_REUSEADDR` counts for a UDP `bind` and `SO_REUSEPORT` for a
-TCP `listen` ("Listening" below); `getsockopt` answers both. The optional
+TCP `listen` ("Listening" below); `getsockopt` answers both. A process's
+duplicates of a TCP socket share its `SO_REUSEPORT`; what a forked child
+sets does not reach its parent, and exec forgets it. The optional
 Linux layer maps Linux sockets onto the same `/net`
 files in the kernel (`docs/linux-compat.md`, Sockets).
 

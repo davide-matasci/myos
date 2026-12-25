@@ -1090,7 +1090,11 @@ pub fn setsockopt(fd: usize, level: usize, opt: usize, val: usize, len: usize) -
         }
         get_bytes(val, &mut b)?;
         let on = i32::from_le_bytes(b) != 0;
-        files::with_sock(fd, |s| if passcred { s.passcred = on } else { s.reuseport = on });
+        if passcred {
+            files::with_sock(fd, |s| s.passcred = on);
+        } else {
+            files::with_shared_sock(fd, |s| s.reuseport = on);
+        }
     }
     Ok(0)
 }
