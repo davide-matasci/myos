@@ -332,6 +332,10 @@ struct Handshake {
     /// The listener's conversation index.
     listener: u16,
     since: Instant,
+    /// Completed, and left here because the listener's queue was full: it
+    /// is in that queue as far as anyone can tell, and goes with it
+    /// ([`close_listener`]).
+    waited: bool,
 }
 
 /// A TCP connection its holder closed (REQ_CLOSE) that has still to end:
@@ -1030,11 +1034,12 @@ fn sweep_lingering(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, 
 /// a forked child's does not reach netd): its socket goes, the index is
 /// free, and the connections it had accepted that nobody took are
 /// aborted, as a closed port's are (and, on Linux, those in the accept
-/// queue of a listener that shared its port). Its connections that are
-/// not that far, their handshake not done or waiting for room in its
-/// queue, go to a listener it shared the port with (SO_REUSEPORT), when
-/// one is left: a server's reload, the new listener up before the old one
-/// closes, loses none of them. The newest of them may still be on the
+/// queue of a listener that shared its port), the completed ones that
+/// waited for room in its queue with them. Its connections that are not
+/// that far, their handshake not done when `pump_accepts` last looked, go
+/// to a listener it shared the port with (SO_REUSEPORT), when one is left:
+/// a server's reload, the new listener up before the old one closes, loses
+/// none of them. The newest of them may still be on the
 /// listener's own socket: the loop polls the interfaces before it reads
 /// the requests, this close among them, and `pump_accepts`, which moves a
 /// socket a SYN took out of Listen to the handshakes, only runs after.
@@ -1070,7 +1075,7 @@ fn close_listener(
     convs[i] = Conv::EMPTY;
     if let Some(h) = landed {
         if handshakes.len() < SYN_BACKLOG {
-            handshakes.push(Handshake { handle: h, listener: i as u16, since: now });
+            handshakes.push(Handshake { handle: h, listener: i as u16, since: now, waited: false });
         } else {
             reset_socket(sockets, lingering, h);
         }
@@ -1079,7 +1084,8 @@ fn close_listener(
         if hs.listener as usize != i {
             return true;
         }
-        match listener_for(convs, sockets, hs.handle, turn) {
+        let heir = if hs.waited { None } else { listener_for(convs, sockets, hs.handle, turn) };
+        match heir {
             Some(l) => {
                 hs.listener = l as u16;
                 true
@@ -1886,7 +1892,7 @@ fn pump_accepts(
     }
     let mut k = 0;
     while k < handshakes.len() {
-        let Handshake { handle: h, listener, since } = handshakes[k];
+        let Handshake { handle: h, listener, since, .. } = handshakes[k];
         let l = listener as usize;
         let listening = matches!(convs[l].kind, Kind::Tcp) && convs[l].listen_port != 0;
         let s = sockets.get_mut::<tcp::Socket>(h);
@@ -1909,6 +1915,7 @@ fn pump_accepts(
             && queue_full(convs, l)
             && waiting(&handshakes[..k], sockets, l) < ACCEPT_WAIT
         {
+            handshakes[k].waited = true;
             k += 1;
             continue;
         }
@@ -1963,7 +1970,7 @@ fn pump_accepts(
         } else if handshakes.len() < SYN_BACKLOG
             && (!done || waiting(handshakes, sockets, l) < ACCEPT_WAIT)
         {
-            handshakes.push(Handshake { handle: h, listener: l as u16, since: now });
+            handshakes.push(Handshake { handle: h, listener: l as u16, since: now, waited: done });
         } else {
             reset_socket(sockets, lingering, h);
         }

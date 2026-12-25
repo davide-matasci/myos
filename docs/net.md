@@ -280,10 +280,10 @@ the clone; the option travels as `announce ... reuseport`.
   (`listener_for` in `user/netd/src/main.rs`). The turn is the port's
   own: the next connection goes to the listener that has waited longest
   for one, whatever the other ports take meanwhile.
-- When one of them closes, the connections it was offered and had not
-  accepted are reset, as on Linux; those not that far (the handshake not
-  done, or waiting for room in its queue; one whose SYN came with the
-  close) go to a listener that is left. The close takes effect when
+- When one of them closes, the completed connections it had not accepted
+  are reset, as on Linux, those that waited for room in its queue too;
+  those not that far (the handshake not done, or done only as the close
+  came) go to a listener that is left. The close takes effect when
   netd reads it, up to which the listener has its turns.
 - A port netd picks for port 0 is never a shared one.
 - TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`

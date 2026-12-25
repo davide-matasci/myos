@@ -51,7 +51,8 @@
  * the same listener of the two got them all), and once one of them
  * closes, a connection it was offered and had not accepted is reset and
  * the next ones are the other's (a server's reload: its new listener is
- * up before the old one closes). Of listeners on 127.0.0.1, 0.0.0.0 and
+ * up before the old one closes); so are those that waited for room in its
+ * queue. Of listeners on 127.0.0.1, 0.0.0.0 and
  * `::` that share a port, an IPv4 connection is the most specific one's.
  * And the words of netd's `announce`, as `listen` writes them to a
  * conversation's ctl: a word that is not an option fails it (passed over,
@@ -829,6 +830,48 @@ static int tcp_reuseport(void) {
     return 0;
 }
 
+/* A listener closes with more completed connections than its queue in netd
+ * holds (two), the rest waiting for room: all are reset, none goes to the
+ * listener that shares the port since, which has the next one. */
+static int tcp_reuseport_unaccepted(void) {
+    struct pollfd p = { .events = POLLIN };
+    char b;
+    int c[4];
+    int next, n;
+    int old = reuse_listener(REUSE_PORT, 1);
+    if (old < 0) {
+        return fail("reuseport: a listener that accepts nothing");
+    }
+    for (int i = 0; i < 4; i++) {
+        if ((c[i] = connect_to(REUSE_PORT)) < 0 || write(c[i], "x", 1) != 1) {
+            return fail("reuseport: a connection nobody accepts");
+        }
+    }
+    if ((next = reuse_listener(REUSE_PORT, 1)) < 0) {
+        return fail("reuseport: the listener that takes over");
+    }
+    close(old);
+    for (int i = 0; i < 4; i++) {
+        p.fd = c[i];
+        p.revents = 0;
+        n = poll(&p, 1, 5000);
+        if (n != 1 || read(c[i], &b, 1) > 0) {
+            printf("[ FAIL ] loopback reuseport: unaccepted connection %d outlived its listener\n", i);
+            return 1;
+        }
+        close(c[i]);
+    }
+    p.fd = next;
+    if (poll(&p, 1, 200) != 0) {
+        return fail("reuseport: a listener was offered a connection another had not accepted");
+    }
+    if ((n = connect_to(REUSE_PORT)) < 0 || offered(next, -1) != 0 || reuse_exchange(next, n) < 0) {
+        return fail("reuseport: the listener that took over");
+    }
+    close(next);
+    return 0;
+}
+
 /* Listeners that share a port on 127.0.0.1, on any IPv4 address and on any
  * at all (`::`): a connection to 127.0.0.1 goes to the first of them, not
  * to each in turn, and to the next once that one closed. */
@@ -1018,7 +1061,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
-        if (tcp_reuseport() || tcp_reuseport_rank() || tcp_announce_words()) {
+        if (tcp_reuseport() || tcp_reuseport_unaccepted() || tcp_reuseport_rank()
+            || tcp_announce_words()) {
             return 1;
         }
         printf("[ OK ] loopback reuseport\n");
