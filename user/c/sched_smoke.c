@@ -660,12 +660,12 @@ static volatile int unmap_stop, unmap_failed;
 /* Fill the pages, give them back, until told to stop. */
 static void *unmapper(void *arg) {
     struct unmap_range *r = arg;
-    while (!unmap_stop) {
+    while (!__atomic_load_n(&unmap_stop, __ATOMIC_RELAXED)) {
         for (size_t i = 0; i < r->pages * PAGE_INTS; i++) {
-            r->mem[i] = r->value;
+            __atomic_store_n(&r->mem[i], r->value, __ATOMIC_RELAXED);
         }
         if (madvise((void *)r->mem, r->pages * 4096, MADV_DONTNEED) != 0) {
-            unmap_failed = 1;
+            __atomic_store_n(&unmap_failed, 1, __ATOMIC_RELAXED);
             break;
         }
     }
@@ -676,7 +676,7 @@ static void *unmapper(void *arg) {
  * thread's nor a new page's. */
 static int unmap_foreign(const volatile int *w, size_t n, const char *how) {
     for (size_t i = 0; i < n; i++) {
-        int v = w[i];
+        int v = __atomic_load_n(&w[i], __ATOMIC_RELAXED);
         if (v != 0 && v != UNMAP_MINE) {
             printf("[ FAIL ] unmap: %s read 0x%x in a page another thread had unmapped\n", how, v);
             return 1;
@@ -728,7 +728,7 @@ static int unmap(void) {
             bad = fail("unmap: read into a page another thread gives back");
         }
     }
-    unmap_stop = 1;
+    __atomic_store_n(&unmap_stop, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < 2; i++) {
         pthread_join(t[i], NULL);
     }
