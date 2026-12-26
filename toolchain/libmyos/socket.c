@@ -102,7 +102,7 @@ struct myos_sock {
     struct timeval taken_tv; /* listener: when that "taken" was sent */
     int family;     /* AF_INET, AF_INET6 or AF_UNIX */
     int v6only;     /* AF_INET6: IPV6_V6ONLY, no IPv4 peers */
-    int reuseport;  /* SO_REUSEPORT (kept for getsockopt; TCP: tcp_reuseport) */
+    int reuseport;  /* SO_REUSEPORT (kept for getsockopt; not TCP's, get_reuseport) */
     char un_name[UN_NAME_CAP + 1]; /* AF_UNIX: bound (listener's) name */
     char un_peer[UN_NAME_CAP + 1]; /* AF_UNIX: the name connected to */
     /* UDP: */
@@ -121,13 +121,6 @@ static struct myos_sock socks[MYOS_MAX_SOCKS];
 /* The fds of UDP sockets: read and write are theirs (dgram_read/write),
  * a look up that every read and write of a program with sockets makes. */
 static unsigned char dgram_fds[MYOS_MAX_SOCKS];
-/* SO_REUSEPORT of the TCP sockets, for listen, by conversation and not by
- * table entry: a duplicate of a socket has an entry of its own, made when
- * it is first used (sock_adopt), maybe after the original closed. A new
- * socket on the number starts without it, one received too
- * (received_reuseport). netd's numbers are below its MAX_CONV. */
-#define TCP_CONVS 128
-static int tcp_reuseport[TCP_CONVS];
 
 static int is_dgram(int fd) {
     return fd >= 0 && fd < MYOS_MAX_SOCKS && dgram_fds[fd];
@@ -139,7 +132,6 @@ static int udp_take_error(struct myos_sock *s);
 static int udp_open_hdata(struct myos_sock *s);
 static int udp_ctl(struct myos_sock *s, const char *cmd);
 static struct myos_sock *sock_adopt(int fd);
-static int *sockopt_flag(struct myos_sock *s, int optname);
 static ssize_t udp_send(struct myos_sock *s, const void *buf, size_t len, int flags,
     const struct sockaddr *dest, socklen_t destlen);
 static ssize_t udp_recv(struct myos_sock *s, void *buf, size_t len, int flags,
@@ -987,7 +979,6 @@ int __myos_socket(int domain, int type, int protocol) {
     s->data_fd = data_fd;
     s->type = type;
     s->family = domain;
-    *sockopt_flag(s, SO_REUSEPORT) = 0;
     s->state = SOCK_OPEN;
     ep_any(s, &s->bound);
     ep_any(s, &s->local);
@@ -1222,6 +1213,29 @@ static int listener_status(struct myos_sock *s, char *out, size_t cap) {
 static int accept_from_status(struct myos_sock *ls, char *status,
     struct sockaddr *addr, socklen_t *addrlen);
 
+static int is_tcp(const struct myos_sock *s) {
+    return s->type == SOCK_STREAM && s->family != AF_UNIX;
+}
+
+/* TCP socket `s`'s SO_REUSEPORT, 0 or 1, or -1 with errno set. It is the
+ * conversation's: netfs keeps it for every fd and process that has the
+ * socket, and its ctl says "reuseport" (a "reuseport" or "noreuseport"
+ * written there sets it). */
+static int get_reuseport(struct myos_sock *s) {
+    char path[64];
+    char buf[16];
+    int ctl;
+    ssize_t n;
+    if (conv_path(path, sizeof path, s->proto_path, s->conv, "ctl") < 0
+        || (ctl = open(path, O_RDONLY)) < 0) {
+        errno = EIO;
+        return -1;
+    }
+    n = read(ctl, buf, sizeof buf);
+    close(ctl);
+    return n == 9 && memcmp(buf, "reuseport", 9) == 0;
+}
+
 /* AF_UNIX: take the next connection queued on `s` (its listen file).
  * 1 = *id is it, 0 = none waiting, -1 = error. */
 static int un_take(struct myos_sock *s, unsigned short *id) {
@@ -1338,6 +1352,7 @@ int __myos_socketpair(int domain, int type, int protocol, int sv[2]) {
 int __myos_listen(int sockfd, int backlog) {
     struct myos_sock *s = sock_lookup(sockfd);
     char cmd[sizeof "announce " + EP_TEXT + sizeof " reuseport v6only"];
+    int reuseport;
     (void)backlog; /* netd keeps a one-connection ready queue (smoltcp listener) */
     if (s == NULL) {
         errno = ENOTSOCK;
@@ -1377,7 +1392,10 @@ int __myos_listen(int sockfd, int backlog) {
             errno = EINVAL;
             return -1;
         }
-        if (*sockopt_flag(s, SO_REUSEPORT)) {
+        if ((reuseport = get_reuseport(s)) < 0) {
+            return -1;
+        }
+        if (reuseport) {
             strcat(cmd, " reuseport");
         }
         if (s->bound.v6 && s->v6only) {
@@ -1555,7 +1573,6 @@ static int accept_from_status(struct myos_sock *ls, char *status,
     s->type = SOCK_STREAM;
     s->family = ls->family;
     s->v6only = ls->v6only;
-    *sockopt_flag(s, SO_REUSEPORT) = *sockopt_flag(ls, SO_REUSEPORT);
     s->state = SOCK_CONNECTED;
     s->bound = ls->bound;
     if (conv_path(path, sizeof path, s->proto_path, s->conv, "data") < 0) {
@@ -1701,14 +1718,13 @@ int __myos_shutdown(int sockfd, int how) {
 }
 
 /* Where the socket keeps SOL_SOCKET flag `optname`, one of the three it
- * keeps. */
+ * keeps (a TCP one's SO_REUSEPORT is netfs's: get_reuseport). */
 static int *sockopt_flag(struct myos_sock *s, int optname) {
     switch (optname) {
     case SO_REUSEADDR:
         return &s->reuse;
     case SO_REUSEPORT:
-        return s->type == SOCK_STREAM && s->family != AF_UNIX && s->conv < TCP_CONVS
-            ? &tcp_reuseport[s->conv] : &s->reuseport;
+        return &s->reuseport;
     default:
         return &s->broadcast;
     }
@@ -1727,6 +1743,9 @@ int __myos_setsockopt(int sockfd, int level, int optname, const void *optval, so
         if (optval == NULL || optlen < sizeof(int)) {
             errno = EINVAL;
             return -1;
+        }
+        if (optname == SO_REUSEPORT && is_tcp(s)) {
+            return listener_ctl(s, *(const int *)optval != 0 ? "reuseport" : "noreuseport");
         }
         *sockopt_flag(s, optname) = *(const int *)optval != 0;
     }
@@ -1799,7 +1818,15 @@ int __myos_getsockopt(int sockfd, int level, int optname, void *optval, socklen_
             errno = EINVAL;
             return -1;
         }
-        *(int *)optval = *sockopt_flag(s, optname);
+        if (optname == SO_REUSEPORT && is_tcp(s)) {
+            int on = get_reuseport(s);
+            if (on < 0) {
+                return -1;
+            }
+            *(int *)optval = on;
+        } else {
+            *(int *)optval = *sockopt_flag(s, optname);
+        }
         *optlen = sizeof(int);
         return 0;
     }
@@ -2083,30 +2110,6 @@ static int received_rights(struct myos_sock *s, int *fds, int cap) {
     return n;
 }
 
-/* A TCP socket among the `n` fds just received has no SO_REUSEPORT here
- * unless this process has another fd of it: what its number has may be an
- * earlier socket's, closed since. (One this process sent itself and closed
- * before it came loses it too: its listen asks for less, not for more.) */
-static void received_reuseport(const int *fds, int n) {
-    unsigned short id, other;
-    int i, j, fd;
-    for (i = 0; i < n; i++) {
-        if (fd_conv(fds[i], "/net/tcp", &id) < 0 || id >= TCP_CONVS || !tcp_reuseport[id]) {
-            continue;
-        }
-        for (fd = 0; fd < MYOS_OPEN_MAX; fd++) {
-            for (j = 0; j < n && fds[j] != fd; j++) {
-            }
-            if (j == n && fd_conv(fd, "/net/tcp", &other) == 0 && other == id) {
-                break;
-            }
-        }
-        if (fd == MYOS_OPEN_MAX) {
-            tcp_reuseport[id] = 0;
-        }
-    }
-}
-
 /* Whether the last read of record socket `s` dropped the rest of a record:
  * its conversation's ctl says "seqpacket cut". */
 /* The bytes `iov`'s `n` buffers hold. */
@@ -2174,7 +2177,6 @@ ssize_t __myos_recvmsg(int sockfd, struct msghdr *msg, int flags) {
     msg->msg_namelen = 0;
     if (r > 0 && s != NULL && s->family == AF_UNIX) {
         n = received_rights(s, fds, 253);
-        received_reuseport(fds, n);
     }
     /* A record that filled the buffers may have been longer: only then is
      * ctl asked. */

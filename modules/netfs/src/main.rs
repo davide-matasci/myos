@@ -17,7 +17,8 @@
 //! reads nothing (the kernel makes a failed read an empty one), makes
 //! `poll` report POLLERR, and is what a read of its `ctl` returns (once).
 //! A tcp conversation's `peek` reads what `data` would, leaving it there
-//! (`recv` with `MSG_PEEK`).
+//! (`recv` with `MSG_PEEK`), and its `ctl` says `reuseport` when the socket
+//! has that option (`Conv::reuseport`).
 //!
 //! Module calls take no kernel lock: netd's replies (`/dev/netd` writes) land
 //! on one CPU while a reader drains `data` on another, so every entry point
@@ -246,6 +247,13 @@ struct Conv {
     /// `taken <seq>` ([`NO_SEQ`] before any); a newer "accepted ... <seq>"
     /// status is a connection to accept (`poll`).
     taken: u32,
+    /// TCP: `SO_REUSEPORT`, set by `reuseport` and `noreuseport` on `ctl`
+    /// ([`set_reuseport`]) and nothing else, and read there. Kept here, for
+    /// whoever has the socket (dup, fork, exec, an fd sent over a unix
+    /// socket), and gone with it: a library that keeps it by the
+    /// conversation's number gives it to the next socket on that number.
+    /// The libraries put it in the `announce` netd gets.
+    reuseport: bool,
     /// TCP: bytes the writers may still queue in netd (up to [`TX_CAP`]);
     /// REP_TXCREDIT gives back what netd moved into its socket.
     tx_room: u16,
@@ -287,6 +295,7 @@ impl Conv {
         status_len: 0,
         status: [0; STATUS_CAP],
         taken: NO_SEQ,
+        reuseport: false,
         tx_room: TX_CAP,
         owner: NO_OWNER,
         soerr: b"",
@@ -721,6 +730,7 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 status_len: 0,
                 status: [0; STATUS_CAP],
                 taken: NO_SEQ,
+                reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
                         soerr: b"",
@@ -753,6 +763,7 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 status_len: 0,
                 status: [0; STATUS_CAP],
                 taken: NO_SEQ,
+                reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
                         soerr: b"",
@@ -796,6 +807,7 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 status_len: 0,
                 status: [0; STATUS_CAP],
                 taken: NO_SEQ,
+                reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
                 soerr: b"",
@@ -1033,6 +1045,7 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
                 status_len: 0,
                 status: [0; STATUS_CAP],
                 taken: NO_SEQ,
+                reuseport: false,
                 tx_room: TX_CAP,
                 owner,
                         soerr: b"",
@@ -1465,6 +1478,9 @@ fn read_locked(st: &mut State, node: Node, pos: usize, out: &mut [u8]) -> i32 {
             let Some(c) = conv_mut(&mut st.convs, id) else {
                 return -1;
             };
+            if p == PROTO_TCP {
+                return copy_at(if c.reuseport { b"reuseport" } else { b"" }, pos, out);
+            }
             // The pending error, once (SO_ERROR); empty when none.
             if pos != 0 || c.soerr.is_empty() {
                 return 0;
@@ -1591,6 +1607,9 @@ unsafe extern "C" fn net_write(
     if node.proto() == Some(PROTO_UNIX) {
         return unix::write(node, src);
     }
+    if let Some(n) = set_reuseport(node, src) {
+        return n;
+    }
     // A ctl command or a send waits for room in the ring (`RING_WAIT_NS`).
     let Some((n, wake)) = with_ring_room(|st| write_locked(st, node, src)) else {
         return -1;
@@ -1599,6 +1618,26 @@ unsafe extern "C" fn net_write(
         wake_any();
     }
     n
+}
+
+/// `reuseport` or `noreuseport` written to a TCP conversation's `ctl`: its
+/// flag, which netd is not told of (nor its ring waited for). `None` for
+/// any other write.
+fn set_reuseport(node: Node, src: &[u8]) -> Option<i32> {
+    let Node::Ctl(PROTO_TCP, id) = node else {
+        return None;
+    };
+    let on = match trim_ctl(src) {
+        b"reuseport" => true,
+        b"noreuseport" => false,
+        _ => return None,
+    };
+    let st = &mut *lock();
+    if !conv_ok(&st.convs, id, PROTO_TCP) {
+        return Some(-1);
+    }
+    st.convs[id as usize].reuseport = on;
+    Some(src.len() as i32)
 }
 
 /// [`net_write`] with the state locked.

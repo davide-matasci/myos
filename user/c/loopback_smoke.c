@@ -52,10 +52,11 @@
  * closes, a connection it was offered and had not accepted is reset and
  * the next ones are the other's (a server's reload: its new listener is
  * up before the old one closes); so are those that waited for room in its
- * queue. The option is the socket's, set through any of the process's
- * descriptors for it, not one it receives with the number of an earlier
- * socket (SCM_RIGHTS), and SOL_SOCKET's alone. Of listeners on 127.0.0.1, 0.0.0.0 and
- * `::` that share a port, an IPv4 connection is the most specific one's.
+ * queue. The option is the socket's, whichever of its descriptors sets it
+ * and whichever process has them (dup, fork, exec, SCM_RIGHTS), never that
+ * of an earlier socket with its number, and SOL_SOCKET's alone. Of
+ * listeners on 127.0.0.1, 0.0.0.0 and `::` that share a port, an IPv4
+ * connection is the most specific one's.
  * And the words of netd's `announce`, as `listen` writes them to a
  * conversation's ctl: a word that is not an option fails it (passed over,
  * a misspelt `v6only` would listen for IPv4 too), any blank sets them
@@ -922,71 +923,108 @@ static int tcp_reuseport_dup(void) {
         return fail("reuseport: listen on a duplicate of a socket that asked");
     }
     close(d);
+    /* Taken back through a duplicate, it is no socket's that listens. */
+    int zero = 0;
+    if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0 || (d = dup(s)) < 0
+        || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0
+        || setsockopt(d, SOL_SOCKET, SO_REUSEPORT, &zero, sizeof zero) < 0
+        || getsockopt(s, SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 0) {
+        return fail("reuseport: taken back through a duplicate");
+    }
+    errno = 0;
+    if (bind(s, (struct sockaddr *)&lo, sizeof lo) < 0 || listen(s, 4) == 0 || errno != EADDRINUSE) {
+        return fail("reuseport: no EADDRINUSE for a socket that took the option back");
+    }
+    close(d);
+    close(s);
     close(first);
     return 0;
 }
 
-/* The number of TCP socket `fd`'s conversation (its /proc/self/fd link is
- * /net/tcp/N/data), or -1. */
-static int tcp_conv(int fd) {
-    char link[32], path[64];
+/* The number of socket `fd`'s conversation of `proto` (its /proc/self/fd
+ * link is /net/<proto>/N/data), or -1. */
+static int conv_of(int fd, const char *proto) {
+    char link[32], path[64], want[24];
     int n, id = -1;
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
     n = (int)readlink(link, path, sizeof path - 1);
     path[n > 0 ? n : 0] = '\0';
-    return sscanf(path, "/net/tcp/%d/", &id) == 1 ? id : -1;
+    snprintf(want, sizeof want, "/net/%s/%%d/", proto);
+    return sscanf(path, want, &id) == 1 ? id : -1;
 }
 
-/* Send `fd` over unix socket `via`, twice in one message (SCM_RIGHTS). */
-static int send_twice(int via, int fd) {
+/* Send `fd` over unix socket `via` (SCM_RIGHTS). */
+static int send_fd(int via, int fd) {
     union {
-        char buf[CMSG_SPACE(2 * sizeof(int))];
+        char buf[CMSG_SPACE(sizeof(int))];
         struct cmsghdr align;
     } u = { { 0 } };
     char b = 'f';
     struct iovec iov = { &b, 1 };
     struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof u.buf };
     struct cmsghdr *c = CMSG_FIRSTHDR(&m);
-    int two[2] = { fd, fd };
     c->cmsg_level = SOL_SOCKET;
     c->cmsg_type = SCM_RIGHTS;
-    c->cmsg_len = CMSG_LEN(sizeof two);
-    memcpy(CMSG_DATA(c), two, sizeof two);
+    c->cmsg_len = CMSG_LEN(sizeof fd);
+    memcpy(CMSG_DATA(c), &fd, sizeof fd);
     return sendmsg(via, &m, 0) == 1 ? 0 : -1;
 }
 
-/* Receive what send_twice sent. */
-static int receive_two(int via, int *two) {
+/* Receive what send_fd sent: the fd, or -1. */
+static int receive_fd(int via) {
     union {
-        char buf[CMSG_SPACE(2 * sizeof(int))];
+        char buf[CMSG_SPACE(sizeof(int))];
         struct cmsghdr align;
     } u;
     char b;
+    int fd;
     struct iovec iov = { &b, 1 };
     struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof u.buf };
     struct cmsghdr *c;
-    if (recvmsg(via, &m, 0) != 1 || (c = CMSG_FIRSTHDR(&m)) == NULL || c->cmsg_type != SCM_RIGHTS
-        || c->cmsg_len != CMSG_LEN(2 * sizeof(int))) {
+    if (recvmsg(via, &m, 0) != 1 || (c = CMSG_FIRSTHDR(&m)) == NULL || c->cmsg_type != SCM_RIGHTS) {
         return -1;
     }
-    memcpy(two, CMSG_DATA(c), 2 * sizeof(int));
-    return 0;
+    memcpy(&fd, CMSG_DATA(c), sizeof fd);
+    return fd;
 }
 
-/* A socket received over a unix socket does not have the option of an
- * earlier one that had its conversation number: nobody asked for it, and
- * its listen fails beside a listener that shares the port. One this process
- * has already keeps it. */
+/* The same by hand, the read and then the conversation's `rights`: the fd
+ * is this process's and no recvmsg has returned it, as when another thread
+ * is in one. */
+static int receive_fd_midway(int via) {
+    char path[32], b;
+    int n, f;
+    snprintf(path, sizeof path, "/net/unix/%d/rights", conv_of(via, "unix"));
+    if (read(via, &b, 1) != 1 || (f = open(path, O_RDONLY)) < 0) {
+        return -1;
+    }
+    char text[16] = "";
+    n = (int)read(f, text, sizeof text - 1);
+    close(f);
+    return n > 0 ? atoi(text) : -1;
+}
+
+/* What `fd` says of SO_REUSEPORT, or -1. */
+static int reuse_of(int fd) {
+    int on = -1;
+    socklen_t len = sizeof on;
+    return getsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 ? -1 : on;
+}
+
+/* A socket received over a unix socket has the option it was sent with, not
+ * that of an earlier one of this process's that had its conversation
+ * number: with nobody having asked for it, its listen fails beside a
+ * listener that shares the port. Two messages carry it here, the second
+ * received while the first is under way. */
 static int tcp_reuseport_received(void) {
     struct sockaddr_in lo = addr_of(htonl(INADDR_LOOPBACK), REUSE_PORT);
-    int one = 1, on = 0, status = 0;
-    socklen_t len = sizeof on;
-    int via[2], got[2];
-    int s, d, id;
+    int one = 1, status = 0;
+    int a[2], b[2], got[2];
+    int s, id;
     pid_t pid;
     int first = reuse_listener(REUSE_PORT, 1);
-    if (first < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, via) < 0
-        || (s = socket(AF_INET, SOCK_STREAM, 0)) < 0 || (id = tcp_conv(s)) < 0
+    if (first < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, a) < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, b) < 0
+        || (s = socket(AF_INET, SOCK_STREAM, 0)) < 0 || (id = conv_of(s, "tcp")) < 0
         || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0) {
         return fail("reuseport: a socket to forget");
     }
@@ -998,10 +1036,16 @@ static int tcp_reuseport_received(void) {
          * close frees it). */
         for (int i = 0; i < 200; i++) {
             s = socket(AF_INET, SOCK_STREAM, 0);
-            if (s >= 0 && tcp_conv(s) == id) {
-                _exit(send_twice(via[1], s) < 0);
+            if (s >= 0 && conv_of(s, "tcp") == id) {
+                int asked;
+                if (send_fd(a[1], s) < 0 || send_fd(b[1], s) < 0) {
+                    _exit(3);
+                }
+                /* And one that asked. */
+                asked = socket(AF_INET, SOCK_STREAM, 0);
+                _exit(setsockopt(asked, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0 || send_fd(b[1], asked) < 0);
             }
-            if (s < 0 || tcp_conv(s) > id) {
+            if (s < 0 || conv_of(s, "tcp") > id) {
                 close(s);
                 usleep(50000);
             }
@@ -1011,36 +1055,65 @@ static int tcp_reuseport_received(void) {
     if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) {
         return fail("reuseport: a child sends a socket with the number of a closed one");
     }
-    if (receive_two(via[0], got) < 0 || tcp_conv(got[0]) != id) {
+    if ((got[0] = receive_fd_midway(a[0])) < 0 || (got[1] = receive_fd(b[0])) < 0
+        || conv_of(got[0], "tcp") != id || conv_of(got[1], "tcp") != id) {
         return fail("reuseport: receive the child's socket");
     }
-    for (int i = 0; i < 2; i++) {
-        if (getsockopt(got[i], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 0) {
-            return fail("reuseport: a received socket has the option of an earlier one");
-        }
+    if (reuse_of(got[0]) != 0 || reuse_of(got[1]) != 0) {
+        return fail("reuseport: a received socket has the option of an earlier one");
     }
     errno = 0;
-    if (bind(got[0], (struct sockaddr *)&lo, sizeof lo) < 0 || listen(got[0], 4) == 0 || errno != EADDRINUSE) {
+    if (bind(got[1], (struct sockaddr *)&lo, sizeof lo) < 0 || listen(got[1], 4) == 0 || errno != EADDRINUSE) {
         return fail("reuseport: no EADDRINUSE for a received socket that did not ask");
     }
     close(got[0]);
     close(got[1]);
-    /* The duplicate has not been used when the message comes. */
-    if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0
-        || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0 || (d = dup(s)) < 0) {
-        return fail("reuseport: a duplicate to send to itself");
+    if ((got[0] = receive_fd(b[0])) < 0 || reuse_of(got[0]) != 1) {
+        return fail("reuseport: a received socket lost the option it was sent with");
     }
-    close(s);
-    if (send_twice(via[1], d) < 0 || receive_two(via[0], got) < 0
-        || getsockopt(got[0], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1
-        || getsockopt(d, SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1) {
-        return fail("reuseport: a received duplicate of this process's own socket lost the option");
+    if (bind(got[0], (struct sockaddr *)&lo, sizeof lo) < 0 || listen(got[0], 4) < 0) {
+        return fail("reuseport: listen on a received socket that was sent with the option");
     }
     close(got[0]);
-    close(got[1]);
-    close(d);
-    close(via[0]);
-    close(via[1]);
+    for (int i = 0; i < 2; i++) {
+        close(a[i]);
+        close(b[i]);
+    }
+    close(first);
+    return 0;
+}
+
+/* The option is the socket's in every process that has it: set by a forked
+ * child, its parent reads it and listens with it, and the program `self`
+ * executed on it reads it (`loopback_smoke reuseport-of FD`). */
+static int tcp_reuseport_processes(const char *self) {
+    struct sockaddr_in lo = addr_of(htonl(INADDR_LOOPBACK), REUSE_PORT);
+    int one = 1, status = 0;
+    char num[12];
+    pid_t pid;
+    int first = reuse_listener(REUSE_PORT, 1);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (first < 0 || s < 0) {
+        return fail("reuseport: a socket to fork with");
+    }
+    if ((pid = fork()) == 0) {
+        _exit(setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0 || reuse_of(s) != 1) {
+        return fail("reuseport: set by a child, not in its parent");
+    }
+    snprintf(num, sizeof num, "%d", s);
+    if ((pid = fork()) == 0) {
+        execl(self, self, "reuseport-of", num, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) {
+        return fail("reuseport: lost by exec");
+    }
+    if (bind(s, (struct sockaddr *)&lo, sizeof lo) < 0 || listen(s, 4) < 0) {
+        return fail("reuseport: listen on a socket whose child asked");
+    }
+    close(s);
     close(first);
     return 0;
 }
@@ -1235,11 +1308,15 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
         if (tcp_reuseport() || tcp_reuseport_unaccepted() || tcp_reuseport_dup()
-            || tcp_reuseport_received() || tcp_reuseport_rank() || tcp_announce_words()) {
+            || tcp_reuseport_received() || tcp_reuseport_processes(argv[0]) || tcp_reuseport_rank()
+            || tcp_announce_words()) {
             return 1;
         }
         printf("[ OK ] loopback reuseport\n");
         return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "reuseport-of") == 0) {
+        return reuse_of(atoi(argv[2])) != 1;
     }
     if (argc == 4 && strcmp(argv[1], "owner") == 0) {
         if (tcp_owner(argv[2], argv[3])) {

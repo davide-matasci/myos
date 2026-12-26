@@ -115,13 +115,14 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 
 Most `SO_*`/`TCP_*` options are ignored: smoltcp's sockets keep their own
 settings. `SO_REUSEADDR` counts for a UDP `bind` and `SO_REUSEPORT` for a
-TCP `listen` ("Listening" below); `getsockopt` answers both. A process's
-duplicates of a TCP socket share its `SO_REUSEPORT`; what a forked child
-sets does not reach its parent, exec forgets it, and a socket
-received over a unix socket (`SCM_RIGHTS`) comes without it unless the
-process still has that socket open. The optional
-Linux layer maps Linux sockets onto the same `/net`
-files in the kernel (`docs/linux-compat.md`, Sockets).
+TCP `listen` ("Listening" below); `getsockopt` answers both. A TCP
+socket's `SO_REUSEPORT` is kept by netfs with the conversation, so every
+descriptor and process that has the socket sees it (dup, fork, exec and,
+with this library, `SCM_RIGHTS`): `reuseport` or `noreuseport` written to
+`ctl` sets it, and a read of `ctl` says `reuseport` when it is set. An
+accepted connection does not have it, where Linux copies its listener's.
+The optional Linux layer maps Linux sockets onto the same `/net` files in
+the kernel (`docs/linux-compat.md`, Sockets).
 
 A program that gets a socket by exec reads and writes it as a plain fd.
 The library finds it by the fd's name (`/proc/self/fd/N` →
