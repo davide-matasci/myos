@@ -397,6 +397,11 @@ static void fault_around(void) {
         }
         q = mmap(NULL, 16 * PAGE, PROT_READ, MAP_PRIVATE, fd, 0);
         check(q != MAP_FAILED, "a second mapping of the file");
+        /* A first look, so that the pages of libc's own data that only
+         * faults() uses are there before the count: its first sscanf
+         * touched one of them after `before` was read, or two when they
+         * straddled a page (3 faults, with mlibc in one of its layouts). */
+        faults();
         before = faults();
         for (int i = 0; i < 16; i++) {
             sum += ((volatile unsigned char *)q)[i * PAGE];

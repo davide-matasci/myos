@@ -114,8 +114,15 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 | `AF_INET6` | a socket on `::` takes IPv4 peers too, as `::ffff:a.b.c.d`, unless `IPV6_V6ONLY`. `inet_pton`/`inet_ntop`, `getnameinfo` (numeric) and `getifaddrs` take both families |
 
 Most `SO_*`/`TCP_*` options are ignored: smoltcp's sockets keep their own
-settings. The optional Linux layer maps Linux sockets onto the same `/net`
-files in the kernel (`docs/linux-compat.md`, Sockets).
+settings. `SO_REUSEADDR` counts for a UDP `bind` and `SO_REUSEPORT` for a
+TCP `listen` ("Listening" below); `getsockopt` answers both. A TCP
+socket's `SO_REUSEPORT` is kept by netfs with the conversation, so every
+descriptor and process that has the socket sees it (dup, fork, exec and,
+with this library, `SCM_RIGHTS`): `reuseport` or `noreuseport` written to
+`ctl` sets it, and a read of `ctl` says `reuseport` when it is set. An
+accepted connection does not have it, where Linux copies its listener's.
+The optional Linux layer maps Linux sockets onto the same `/net` files in
+the kernel (`docs/linux-compat.md`, Sockets).
 
 A program that gets a socket by exec reads and writes it as a plain fd.
 The library finds it by the fd's name (`/proc/self/fd/N` →
@@ -239,7 +246,8 @@ on an index a process still holds.
   or never.
 - A listener is freed with its socket when its last holder closes it, and
   its unaccepted connections are reset, so a restarted server does not
-  share its port with its old listener.
+  share its port with its old listener (one that shared its port on
+  purpose, with `SO_REUSEPORT`: "Listening" below).
 
 ### Listening
 
@@ -248,13 +256,43 @@ answer (`listening <port>`, which names the port for port 0):
 
 - a bare `announce port` is any IPv4 address;
 - `announce ::!port` is any IPv6 address and IPv4's too;
-- `announce ::!port v6only` is IPv6's alone.
+- `announce ::!port v6only` is IPv6's alone;
+- `reuseport` after the address (before `v6only`) is `SO_REUSEPORT`.
+
+The words are set apart by blanks (spaces, tabs). A word after the address
+that is not one of the two options fails the command (`bad ctl`) and
+nothing listens: a misspelt `v6only` must not listen for IPv4 too.
 
 `bind` takes the any address, 127.0.0.0/8, ::1 or one of the host's own
 (`/net/ifaddrs`); another is `EADDRNOTAVAIL`. A port another listener
 would take the same connections on is `EADDRINUSE` at `listen` (Linux says
 so at `bind`). The `listen-family` patch lets an IPv4 listener and an
 IPv6-only one share a port (nginx's `listen 80` beside `listen [::]:80`).
+
+Two listeners share a port when both sockets set `SO_REUSEPORT` before
+`listen` and are the same user's (`docs/security.md`; Linux asks for the
+same effective uid), so a server can open its new listener before it
+closes the old one (`caddy reload`) or have one per worker (nginx's
+`listen ... reuseport`), and nobody else can take a share of its
+connections. Without
+the option on both, or for another user, the second `listen` is
+`EADDRINUSE` as before. netfs names the conversation's owner to netd with
+the clone; the option travels as `announce ... reuseport`.
+
+- Each connection is one listener's: those that take its address get
+  them in turn, a listener on the address itself before one on any, and
+  for an IPv4 connection one on `0.0.0.0` before one on `::`, as on Linux
+  (`listener_for` in `user/netd/src/main.rs`). The turn is the port's
+  own: the next connection goes to the listener that has waited longest
+  for one, whatever the other ports take meanwhile.
+- When one of them closes, the completed connections it had not accepted
+  are reset, as on Linux, those that waited for room in its queue too;
+  those not that far (the handshake not done, or done only as the close
+  came) go to a listener that is left. The close takes effect when
+  netd reads it, up to which the listener has its turns.
+- A port netd picks for port 0 is never a shared one.
+- TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`
+  command, above), not with `SO_REUSEPORT`.
 
 A connection reaches the listener only once its handshake is done, as
 Linux's accept returns only completed handshakes. Until then netd holds
@@ -279,7 +317,7 @@ the status files cannot: connections still closing after their process
 let go, ones not yet accepted, handshakes in progress. A line per index
 in use reads `N tcp|udp|icmp [STATE] flags`, then lines starting with `-`
 for handshakes (with their age in milliseconds) and orphaned closes. The
-flags (`listen`, `peer`, `held`, `released`, `queue` with a listener's
+flags (`listen`, `peer`, `reuseport`, `held`, `released`, `queue` with a listener's
 offered connection, the one behind it and the offer's sequence, `tx`,
 `sendq`, `recvq`, ...) are explained where netd writes them
 (`user/netd/src/main.rs`).

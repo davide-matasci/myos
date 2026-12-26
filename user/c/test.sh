@@ -155,6 +155,10 @@ multihome_clock() {
 	$SMOKES/multihome_smoke
 }
 t -t tap,netfs multihome_clock multihome_clock
+# A reload under a connection from that link: of two listeners that share a
+# port (SO_REUSEPORT), one closes as the SYN arrives, and the other accepts
+# the connection (`multihome_smoke reload`, issue #816).
+t -t tap,netfs,reuseport reuseport_reload $SMOKES/multihome_smoke reload
 # readv/writev over a pipe, a socketpair and a nonblocking socket that
 # fills mid-writev (uio_smoke.c).
 t -t fs uio $SMOKES/uio_smoke
@@ -184,6 +188,13 @@ t -t netfs,heavy loopback_burst $SMOKES/loopback_smoke burst
 # A TCP sender under a stream of caught signals, resending what a write
 # reported interrupted: the reader gets every byte once (loopback_smoke.c).
 t -t netfs,signal loopback_signals $SMOKES/loopback_smoke signals
+# Two TCP listeners on one port: EADDRINUSE unless both set SO_REUSEPORT;
+# with it, they take the connections in turn (another port's between them
+# or not), and once one closes, the connection it had not accepted is reset
+# and the other has the port; on several addresses, the most specific one
+# takes them; `announce` refuses a word that is not an option and takes its
+# options after any blank (loopback_smoke.c).
+t -t netfs,reuseport loopback_reuseport $SMOKES/loopback_smoke reuseport
 # IPv6: the interfaces' addresses (SLAAC from QEMU's router), the text
 # forms and lookups, TCP and UDP over ::1, an AF_INET6 socket on :: with
 # IPv4 peers and with IPV6_V6ONLY beside an AF_INET one, ICMPv6's port

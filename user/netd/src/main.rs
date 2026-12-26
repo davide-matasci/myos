@@ -265,7 +265,20 @@ struct Conv {
     port_bound: bool,
     /// UDP: bound with SO_REUSEADDR (shares the port with others that were).
     reuse: bool,
+    /// A TCP listener: announced with SO_REUSEPORT (shares the port with
+    /// its owner's other listeners that were, [`listener_for`]).
+    reuseport: bool,
+    /// A TCP listener: the count of the connections given to listeners
+    /// when it got its last one (0: none yet), [`listener_for`]'s order
+    /// among those that share a port.
+    served: usize,
+    /// The uid of the user whose process opened `clone`, from netfs
+    /// ([`NO_OWNER`]: not named; an accepted connection has none here).
+    owner: u32,
 }
+
+/// [`Conv::owner`] of a conversation whose clone named no owner.
+const NO_OWNER: u32 = u32::MAX;
 
 impl Conv {
     const EMPTY: Self = Self {
@@ -298,6 +311,9 @@ impl Conv {
         addr_bound: false,
         port_bound: false,
         reuse: false,
+        reuseport: false,
+        served: 0,
+        owner: NO_OWNER,
     };
 }
 
@@ -316,6 +332,10 @@ struct Handshake {
     /// The listener's conversation index.
     listener: u16,
     since: Instant,
+    /// Completed, and left here because the listener's queue was full: it
+    /// is in that queue as far as anyone can tell, and goes with it
+    /// ([`close_listener`]).
+    waited: bool,
 }
 
 /// A TCP connection its holder closed (REQ_CLOSE) that has still to end:
@@ -563,7 +583,8 @@ fn build_loopback(dev: &mut LoopDevice, now: Instant) -> Interface {
 /// use: `N tcp|udp|icmp [STATE] flags`, STATE a TCP socket's (`-`: none, a
 /// tombstone), then `listen a.b.c.d!p` (a listener on an address, IPv4 or
 /// IPv6, `*` for any IPv4 one, `[::]` for any IPv6 one and IPv4 too,
-/// `[::]6` for IPv6 only), `peer a.b.c.d!p`, `accept` (netd accepted it), `held` (a process has
+/// `[::]6` for IPv6 only), `peer a.b.c.d!p`, `reuseport` (a listener that
+/// shares its port), `accept` (netd accepted it), `held` (a process has
 /// its files), `released` (that process closed them), `connected`,
 /// `hungup`, `closing Ns` (closing for N seconds). netfs's view
 /// (`/net/tcp/N/status`) ends at the close's acknowledgement, netd's at the
@@ -628,6 +649,7 @@ fn convs_text(
             let _ = write!(s, " seq {}", c.accept_seq);
         }
         for (flag, on) in [
+            ("reuseport", c.reuseport),
             ("accept", c.from_accept),
             ("held", c.held),
             ("released", c.released),
@@ -722,12 +744,51 @@ fn listen_on(s: &mut tcp::Socket, c: &Conv) -> Result<(), tcp::ListenError> {
     s.listen(listen_endpoint(c))
 }
 
+/// The TCP listener the connection on socket `h` (past its SYN) is for:
+/// the one that listens where it arrived. Listeners that share a port
+/// (SO_REUSEPORT, ctl "announce") take its connections in turn, those on
+/// the address itself before those on any, and for an IPv4 connection
+/// those on any IPv4 one before those on `::`, as on Linux; whichever of
+/// their sockets smoltcp gave the SYN, the first in its set, would else
+/// take them all. The turn is the one's that has waited longest for a
+/// connection ([`Conv::served`], stamped here from `turn`, the count of
+/// the connections given out): a turn of the port's own, whatever the
+/// other ports take meanwhile. One count for every port, taken modulo the
+/// sharers, gave a port's every connection to the same listener when
+/// another port took one between each two. `None` when nobody listens
+/// there (any more).
+fn listener_for(
+    convs: &mut [Conv; MAX_CONV],
+    sockets: &SocketSet<'_>,
+    h: SocketHandle,
+    turn: &mut usize,
+) -> Option<usize> {
+    let IpEndpoint { addr, port } = sockets.get::<tcp::Socket>(h).local_endpoint()?;
+    let takes = |c: &Conv| {
+        matches!(c.kind, Kind::Tcp)
+            && c.listen_port == port
+            && version_of(c.local, c.v6only).is_none_or(|v| v == addr.version())
+            && (c.local.is_unspecified() || c.local == addr)
+    };
+    let rank = |c: &Conv| match c.local {
+        a if a == addr => 0,
+        a if a.version() == addr.version() => 1,
+        _ => 2,
+    };
+    // The first of those that have waited as long: the lowest index.
+    let l = (0..MAX_CONV).filter(|&j| takes(&convs[j])).min_by_key(|&j| (rank(&convs[j]), convs[j].served))?;
+    *turn += 1;
+    convs[l].served = *turn;
+    Some(l)
+}
+
 fn handle_clone(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
     lingering: &mut Vec<Lingering>,
     proto: u8,
     conv: u16,
+    owner: u32,
 ) {
     let i = conv as usize;
     if i >= MAX_CONV {
@@ -775,6 +836,7 @@ fn handle_clone(
     }
     // The process that opened `clone` holds the conversation.
     convs[i].held = true;
+    convs[i].owner = owner;
 }
 
 
@@ -937,9 +999,15 @@ fn sweep_lingering(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, 
             }
         }
         while s.can_recv() && s.recv(|b| (b.len(), ())).is_ok() {}
+        let first = l.since.is_none();
         let since = *l.since.get_or_insert(now);
         let done = s.state() == tcp::State::Closed;
         if !done && now - since < CLOSE_GRACE {
+            return true;
+        }
+        // Aborted (`reset_socket`) and no poll since: its RST has still to
+        // leave, at the next one.
+        if first && s.remote_endpoint().is_some() {
             return true;
         }
         s.abort();
@@ -965,7 +1033,20 @@ fn sweep_lingering(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, 
 /// The last holder of a listener closed it (netfs reports that close only,
 /// a forked child's does not reach netd): its socket goes, the index is
 /// free, and the connections it had accepted that nobody took are
-/// aborted, as a closed port's are. Listeners used to live on here, their
+/// aborted, as a closed port's are (and, on Linux, those in the accept
+/// queue of a listener that shared its port), the completed ones that
+/// waited for room in its queue with them. Its connections that are not
+/// that far, their handshake not done when `pump_accepts` last looked, go
+/// to a listener it shared the port with (SO_REUSEPORT), when one is left:
+/// a server's reload, the new listener up before the old one closes, loses
+/// none of them. The newest of them may still be on the
+/// listener's own socket: the loop polls the interfaces before it reads
+/// the requests, this close among them, and `pump_accepts`, which moves a
+/// socket a SYN took out of Listen to the handshakes, only runs after.
+/// That one goes the same way (dropped with the listener's socket, as it
+/// used to be, it was lost to the reload, and without a reset: the socket
+/// was gone before the poll that would have sent it). Listeners used to
+/// live on here, their
 /// socket still taking the port's connections for a netfs slot that had
 /// moved on: a restarted server shared its port with its own ghost, which
 /// answered nothing (nginx after `-s quit`: curl's "Empty reply"), and a
@@ -976,42 +1057,70 @@ fn close_listener(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
     handshakes: &mut Vec<Handshake>,
+    lingering: &mut Vec<Lingering>,
     chan: usize,
     i: usize,
+    now: Instant,
+    turn: &mut usize,
 ) {
-    handshakes.retain(|hs| {
+    let parked = [convs[i].accepted, convs[i].accepted_pending];
+    // The listener's socket, when it is a connection by now.
+    let landed = convs[i].handle.take().filter(|&h| {
+        let idle = matches!(sockets.get::<tcp::Socket>(h).state(), tcp::State::Closed | tcp::State::Listen);
+        if idle {
+            sockets.remove(h);
+        }
+        !idle
+    });
+    convs[i] = Conv::EMPTY;
+    if let Some(h) = landed {
+        if handshakes.len() < SYN_BACKLOG {
+            handshakes.push(Handshake { handle: h, listener: i as u16, since: now, waited: false });
+        } else {
+            reset_socket(sockets, lingering, h);
+        }
+    }
+    handshakes.retain_mut(|hs| {
         if hs.listener as usize != i {
             return true;
         }
-        drop_handshake(sockets, hs.handle);
-        false
-    });
-    let parked = [convs[i].accepted, convs[i].accepted_pending];
-    if let Some(h) = convs[i].handle.take() {
-        let s = sockets.get_mut::<tcp::Socket>(h);
-        if !matches!(s.state(), tcp::State::Closed | tcp::State::Listen) {
-            s.abort();
+        let heir = if hs.waited { None } else { listener_for(convs, sockets, hs.handle, turn) };
+        match heir {
+            Some(l) => {
+                hs.listener = l as u16;
+                true
+            }
+            None => {
+                reset_socket(sockets, lingering, hs.handle);
+                false
+            }
         }
-        sockets.remove(h);
-    }
-    convs[i] = Conv::EMPTY;
+    });
     for n in parked.into_iter().flatten().map(usize::from) {
         if n < MAX_CONV && convs[n].from_accept && !convs[n].held {
-            force_free_orphan(convs, sockets, chan, n);
+            force_free_orphan(convs, sockets, lingering, chan, n);
         }
     }
 }
 
 /// Reset a connection that is nobody's (its handshake not done, or done
-/// with no room for it) and forget its socket.
-fn drop_handshake(sockets: &mut SocketSet<'_>, h: SocketHandle) {
+/// with no room for it; one its listener was offered and closed without
+/// accepting) and forget its socket, once its RST has left: smoltcp sends
+/// an aborted socket's RST at the next poll, so the socket lingers until
+/// then (`sweep_lingering`). Removed with the abort, as it used to be, it
+/// never told its peer, which held the connection for established until
+/// it next sent something: a client waiting for the server's first word
+/// waited for good (the `reuseport` smoke's, issue #816).
+fn reset_socket(sockets: &mut SocketSet<'_>, lingering: &mut Vec<Lingering>, h: SocketHandle) {
     let s = sockets.get_mut::<tcp::Socket>(h);
     // A reset to its SYN-ACK sent the socket back to Listen (smoltcp):
-    // nothing to abort, but it must not take the port's next SYN.
-    if !matches!(s.state(), tcp::State::Closed | tcp::State::Listen) {
-        s.abort();
+    // nobody to tell, but it must not take the port's next SYN.
+    if matches!(s.state(), tcp::State::Closed | tcp::State::Listen) {
+        sockets.remove(h);
+        return;
     }
-    sockets.remove(h);
+    s.abort();
+    lingering.push(Lingering { handle: h, udp: false, pending: Vec::new(), since: None });
 }
 
 /// The socket is gone: the index goes back to the pool, unless a process
@@ -1059,19 +1168,31 @@ fn handle_ctl(
         return;
     }
     // Plan 9 announce: start a TCP listener on this conv ("announce
-    // [addr!]<port>[ v6only]": on that address, one of the host's, else on
-    // any IPv4 one; `::` is any IPv6 one, and IPv4 too unless v6only).
-    // Port 0 is a free one, which the answer names ("listening <port>"):
-    // Linux's listen after a bind to port 0.
+    // [addr!]<port>[ reuseport][ v6only]": on that address, one of the
+    // host's, else on any IPv4 one; `::` is any IPv6 one, and IPv4 too
+    // unless v6only; `reuseport` is SO_REUSEPORT). Port 0 is a free one,
+    // which the answer names ("listening <port>"): Linux's listen after a
+    // bind to port 0. The words are apart by blanks of any kind, and one
+    // after the address that is not an option fails the command with
+    // nothing done: passed over, a misspelt `v6only` would listen for IPv4
+    // too.
     if let Some(rest) = cmd.strip_prefix(b"announce") {
-        let rest = trim(rest);
-        let (rest, v6only) = match rest.strip_suffix(b"v6only") {
-            Some(r) => (trim(r), true),
-            None => (rest, false),
-        };
-        let (addr, mut port) = match parse_endpoint(rest) {
+        let mut words = rest.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
+        let ep = words.next().unwrap_or(b"");
+        let (mut reuseport, mut v6only) = (false, false);
+        for w in words {
+            match w {
+                b"reuseport" => reuseport = true,
+                b"v6only" => v6only = true,
+                _ => {
+                    reply(chan, REP_ERR, conv, -1, b"bad ctl");
+                    return;
+                }
+            }
+        }
+        let (addr, mut port) = match parse_endpoint(ep) {
             Some((a, p)) => (a, p),
-            _ => match parse_port(rest) {
+            _ => match parse_port(ep) {
                 Some(p) => (ANY4, p),
                 _ => {
                     reply(chan, REP_ERR, conv, -1, b"need port");
@@ -1094,18 +1215,26 @@ fn handle_ctl(
                 // nginx used to start beside the first and take over its pid
                 // file, so `nginx -s quit` left the first one running.
                 // IPv4 and IPv6 apart: `0.0.0.0` beside `::` with v6only.
-                let taken = |convs: &[Conv; MAX_CONV], port: u16| {
+                // Shared (`share`) when both listeners asked for it
+                // (SO_REUSEPORT) and are one user's, as on Linux: a server
+                // that reloads opens its new listener beside the old one
+                // (issue #816), and no other user's can take its port's
+                // connections that way.
+                let owner = convs[i].owner;
+                let taken = |convs: &[Conv; MAX_CONV], port: u16, share: bool| {
                     convs.iter().enumerate().any(|(j, c)| {
                         j != i
                             && matches!(c.kind, Kind::Tcp)
                             && c.listen_port == port
                             && overlaps(c.local, c.v6only, addr, v6only)
+                            && !(share && c.reuseport && owner != NO_OWNER && c.owner == owner)
                     })
                 };
                 if port == 0 {
+                    // A free port is nobody's, shared or not.
                     match (0..u16::MAX - LOCAL_PORT_BASE)
                         .map(|_| next_local_port(local_ports))
-                        .find(|&p| !taken(convs, p))
+                        .find(|&p| !taken(convs, p, false))
                     {
                         Some(p) => port = p,
                         None => {
@@ -1114,12 +1243,13 @@ fn handle_ctl(
                         }
                     }
                 }
-                if taken(convs, port) {
+                if taken(convs, port, reuseport) {
                     reply(chan, REP_ERR, conv, -1, b"addrinuse");
                     return;
                 }
                 convs[i].local = addr;
                 convs[i].v6only = v6only;
+                convs[i].reuseport = reuseport;
                 convs[i].listen_port = port;
                 let s = sockets.get_mut::<tcp::Socket>(h);
                 match listen_on(s, &convs[i]) {
@@ -1131,6 +1261,7 @@ fn handle_ctl(
                     Err(_) => {
                         convs[i].local = ANY4;
                         convs[i].v6only = false;
+                        convs[i].reuseport = false;
                         convs[i].listen_port = 0;
                         reply(chan, REP_ERR, conv, -1, b"listen");
                     }
@@ -1580,6 +1711,7 @@ fn drain_tcp_rx_into_rep(
 fn force_free_orphan(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
+    lingering: &mut Vec<Lingering>,
     chan: usize,
     i: usize,
 ) {
@@ -1596,13 +1728,7 @@ fn force_free_orphan(
     // data was treated as a dead orphan and discarded).
     drain_tcp_rx_into_rep(convs, sockets, chan, i);
     if let Some(h) = convs[i].handle.take() {
-        {
-            let s = sockets.get_mut::<tcp::Socket>(h);
-            if !matches!(s.state(), tcp::State::Closed) {
-                s.abort();
-            }
-        }
-        sockets.remove(h);
+        reset_socket(sockets, lingering, h);
     }
     if !matches!(convs[i].kind, Kind::Empty) {
         reply(chan, REP_STATUS, i as u16, 0, b"hangup");
@@ -1619,6 +1745,7 @@ fn force_free_orphan(
 fn hand_off(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
+    lingering: &mut Vec<Lingering>,
     nics: &Nics,
     chan: usize,
     l: usize,
@@ -1654,7 +1781,7 @@ fn hand_off(
             });
             match victim {
                 Some(v) => {
-                    force_free_orphan(convs, sockets, chan, v);
+                    force_free_orphan(convs, sockets, lingering, chan, v);
                     // Drop any queue pointer that named the freed slot; the
                     // handoff below re-queues the fresh conv instead.
                     if convs[l].accepted == Some(v as u16) {
@@ -1729,14 +1856,18 @@ fn waiting(handshakes: &[Handshake], sockets: &SocketSet<'_>, l: usize) -> usize
 /// a conv (`hand_off`) once its listener's queue has room, in the order
 /// the connections completed (one landing whole on the listener waits
 /// behind those parked); one reset by its peer, timed out, or whose
-/// listener closed is forgotten.
+/// listener closed is forgotten. Among listeners that share a port
+/// (SO_REUSEPORT) the connection is the one's whose turn it is
+/// ([`listener_for`]), not the one's whose socket took the SYN.
 fn pump_accepts(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
     nics: &Nics,
     handshakes: &mut Vec<Handshake>,
+    lingering: &mut Vec<Lingering>,
     chan: usize,
     now: Instant,
+    turn: &mut usize,
 ) {
     // Stale parks first: a hangup drop emptied a slot but left a queue
     // pointer, and the room it leaves goes to the connection that has
@@ -1761,7 +1892,7 @@ fn pump_accepts(
     }
     let mut k = 0;
     while k < handshakes.len() {
-        let Handshake { handle: h, listener, since } = handshakes[k];
+        let Handshake { handle: h, listener, since, .. } = handshakes[k];
         let l = listener as usize;
         let listening = matches!(convs[l].kind, Kind::Tcp) && convs[l].listen_port != 0;
         let s = sockets.get_mut::<tcp::Socket>(h);
@@ -1784,12 +1915,13 @@ fn pump_accepts(
             && queue_full(convs, l)
             && waiting(&handshakes[..k], sockets, l) < ACCEPT_WAIT
         {
+            handshakes[k].waited = true;
             k += 1;
             continue;
         }
         handshakes.remove(k);
-        if !(done && listening && hand_off(convs, sockets, nics, chan, l, h)) {
-            drop_handshake(sockets, h);
+        if !(done && listening && hand_off(convs, sockets, lingering, nics, chan, l, h)) {
+            reset_socket(sockets, lingering, h);
         }
     }
     for i in 0..MAX_CONV {
@@ -1823,21 +1955,24 @@ fn pump_accepts(
         rearm_listener(convs, sockets, i);
         convs[i].connected = false;
         convs[i].hungup = false;
+        // Whose connection it is: this listener's, unless it shares the
+        // port.
+        let l = listener_for(convs, sockets, h, turn).unwrap_or(i);
         // Straight into the queue only when no completed connection waits
         // for this listener already: those go first, in the order they
         // completed. A "done" that landed whole in one poll took the room a
         // mute connection parked above had waited for, and the listen
         // smoke's accept got the newer one (CI #2339, riscv64-plic).
-        if done && !queue_full(convs, i) && waiting(handshakes, sockets, i) == 0 {
-            if !hand_off(convs, sockets, nics, chan, i, h) {
-                drop_handshake(sockets, h);
+        if done && !queue_full(convs, l) && waiting(handshakes, sockets, l) == 0 {
+            if !hand_off(convs, sockets, lingering, nics, chan, l, h) {
+                reset_socket(sockets, lingering, h);
             }
         } else if handshakes.len() < SYN_BACKLOG
-            && (!done || waiting(handshakes, sockets, i) < ACCEPT_WAIT)
+            && (!done || waiting(handshakes, sockets, l) < ACCEPT_WAIT)
         {
-            handshakes.push(Handshake { handle: h, listener: i as u16, since: now });
+            handshakes.push(Handshake { handle: h, listener: l as u16, since: now, waited: done });
         } else {
-            drop_handshake(sockets, h);
+            reset_socket(sockets, lingering, h);
         }
     }
 }
@@ -2138,6 +2273,8 @@ fn handle_req(
     chan: usize,
     msg: &[u8],
     local_ports: &mut u16,
+    now: Instant,
+    turn: &mut usize,
 ) {
     if msg.len() < REQ_HDR {
         return;
@@ -2152,7 +2289,12 @@ fn handle_req(
     let payload = &msg[REQ_HDR..REQ_HDR + plen];
     match typ {
         REQ_CLONE => {
-            handle_clone(convs, sockets, lingering, proto, conv);
+            // The payload is the owner's uid (netfs's `clone_locked`).
+            let owner = match *payload {
+                [a, b, c, d, ..] => u32::from_le_bytes([a, b, c, d]),
+                _ => NO_OWNER,
+            };
+            handle_clone(convs, sockets, lingering, proto, conv, owner);
             reply(chan, REP_CLONE_OK, conv, 0, &[]);
         }
         REQ_CTL => handle_ctl(convs, sockets, lingering, nics, lo, chan, conv, payload, local_ports),
@@ -2162,7 +2304,7 @@ fn handle_req(
                 c.released = true;
             }
             if convs.get(conv as usize).is_some_and(|c| matches!(c.kind, Kind::Tcp) && c.listen_port != 0) {
-                close_listener(convs, sockets, handshakes, chan, conv as usize);
+                close_listener(convs, sockets, handshakes, lingering, chan, conv as usize, now, turn);
             } else if (conv as usize) < MAX_CONV {
                 release_conv(convs, sockets, lingering, conv as usize);
             }
@@ -2195,6 +2337,10 @@ fn main() -> ! {
     let mut handshakes: Vec<Handshake> = Vec::new();
     let mut lingering: Vec<Lingering> = Vec::new();
     let mut local_ports = LOCAL_PORT_BASE;
+    // Connections given to TCP listeners so far: each listener's last is
+    // stamped with it, which says whose turn the next is among those that
+    // share its port (`listener_for`).
+    let mut share_turn: usize = 0;
     let mut ticks: u32 = 0;
     if !nics.list.is_empty() {
         poll_dhcp(&mut nics, &mut lo, &mut sockets, chan, &mut clock);
@@ -2230,6 +2376,8 @@ fn main() -> ! {
                 chan,
                 &req[..n],
                 &mut local_ports,
+                now,
+                &mut share_turn,
             );
         }
 
@@ -2283,7 +2431,7 @@ fn main() -> ! {
         // already pushed payload+FIN, iface.poll leaves CloseWait with RX data.
         // Orphan reclaim used to run *before* pump_sockets and treat CloseWait
         // as dead → abort discarded the bytes → userspace hangup / "no data".
-        pump_accepts(&mut convs, &mut sockets, &nics, &mut handshakes, chan, now);
+        pump_accepts(&mut convs, &mut sockets, &nics, &mut handshakes, &mut lingering, chan, now, &mut share_turn);
         pump_sockets(&mut convs, &mut sockets, chan);
         // Push segments enqueued by pump (pending flush / ACKs) same tick.
         {
@@ -2349,7 +2497,7 @@ fn main() -> ! {
                 }
             };
             if dead {
-                force_free_orphan(&mut convs, &mut sockets, chan, i);
+                force_free_orphan(&mut convs, &mut sockets, &mut lingering, chan, i);
             }
         }
 

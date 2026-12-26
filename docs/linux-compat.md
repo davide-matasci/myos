@@ -388,7 +388,8 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   `SO_ERROR`, `SO_TYPE`, the buffer sizes (64 KiB unix, 8 KiB otherwise)
   and `SO_PEERCRED` (the caller's pid, ids 0); `SO_PEERSEC`,
   `SO_PEERGROUPS` and `SO_PEERPIDFD` are `ENOPROTOOPT`. `setsockopt`
-  honours `SO_PASSCRED` on a unix socket and ignores the rest.
+  honours `SO_PASSCRED` on a unix socket and `SO_REUSEPORT` on a TCP one,
+  and ignores the rest.
 - **Time**: `clock_gettime` with the realtime, monotonic, boottime and
   CPU-time clocks; `gettimeofday`, `nanosleep`, `clock_nanosleep`
   (absolute times on their clock), `getrusage` (CPU time as user time).
@@ -487,7 +488,11 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
     listener's `status` and tells it `taken` (`docs/net.md`
     "Listening"). An `AF_INET6` listener on `::` takes IPv4 connections
     too. A port already taken is `EADDRINUSE` at `listen`, not at
-    `bind`. A UDP `bind` is ignored: netd picks the port.
+    `bind`, unless both listeners set `SO_REUSEPORT` and are the same
+    myos user's (a Linux program sees uid 0 whoever runs it): they share
+    the port then, as a server that reloads expects (`caddy reload`;
+    `docs/net.md` "Listening"). A UDP `bind` is ignored: netd picks the
+    port.
   - `socketpair` makes `AF_UNIX` `SOCK_STREAM` or `SOCK_SEQPACKET` pairs.
     A `SOCK_SEQPACKET` record is at most 8 KiB (`EMSGSIZE`). No
     `SOCK_DGRAM`.
@@ -498,7 +503,8 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   - A TCP socket's local address is the one it was bound to (a
     listener's port netd's choice, an accepted socket's its listener's),
     else the any address, port 0; a UDP one's is netd's.
-  - Options are ignored, `IPV6_V6ONLY` too.
+  - Options other than a TCP socket's `SO_REUSEPORT` are ignored,
+    `IPV6_V6ONLY` too.
   - `poll` reports a connected socket writable even with no send room;
     a nonblocking write then says `EAGAIN`.
 - **File locks** are the native ones (`flock`, `fcntl` record and OFD
