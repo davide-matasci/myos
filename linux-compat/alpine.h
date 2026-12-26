@@ -706,26 +706,36 @@ static int prepare_root(int native, int update, int *bootstrapped) {
     }
     /* The DNS servers the system uses, for musl: the `dns=` lines of the
      * DHCP lease (/net/ndb), QEMU user networking's when it names none. */
-    if (under_root(path, "etc/resolv.conf") == 0 && access(path, F_OK) != 0) {
-        FILE *f = fopen(path, "w");
-        if (f != NULL) {
-            write_resolv_conf(f);
-            fclose(f);
+    if (under_root(path, "etc/resolv.conf") == 0) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) {
+            FILE *f = fdopen(fd, "w");
+            if (f != NULL) {
+                write_resolv_conf(f);
+                fclose(f);
+            } else {
+                close(fd);
+            }
         }
     }
     /* The repositories apk reads, the mirror and branch of this run. */
-    if (under_root(path, "etc/apk/repositories") == 0 && access(path, F_OK) != 0) {
-        FILE *f = fopen(path, "w");
-        if (f != NULL) {
-            for (size_t r = 0; r < sizeof repos / sizeof repos[0]; r++) {
-                fputs(mirror, f);
-                fputc('/', f);
-                fputs(branch, f);
-                fputc('/', f);
-                fputs(repos[r], f);
-                fputc('\n', f);
+    if (under_root(path, "etc/apk/repositories") == 0) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) {
+            FILE *f = fdopen(fd, "w");
+            if (f != NULL) {
+                for (size_t r = 0; r < sizeof repos / sizeof repos[0]; r++) {
+                    fputs(mirror, f);
+                    fputc('/', f);
+                    fputs(branch, f);
+                    fputc('/', f);
+                    fputs(repos[r], f);
+                    fputc('\n', f);
+                }
+                fclose(f);
+            } else {
+                close(fd);
             }
-            fclose(f);
         }
     }
     char index[PATH_MAX_GV];
