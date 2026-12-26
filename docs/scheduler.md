@@ -236,7 +236,9 @@ online CPUs and waits briefly for their acks.
   and waits for the CPUs on every arch. One of them may be reading or
   writing the frame in a kernel copy (`uaccess::each_user_page`), which
   holds no lock and no count on it but runs with interrupts off, so the
-  CPU answers after it (`unmap` is the test, issue #907).
+  CPU answers after it (`unmap` is the test, issue #907). The wait has a
+  spin cap; when a CPU has not answered by then (its vCPU is paused, say),
+  the frames stay deferred for the next flush.
 - It runs with interrupts off, whatever its caller's. Its lock is a spin
   lock that other CPUs wait on with theirs off. A holder preempted with
   the lock held, as the reclaim of an exiting process could be, never ran

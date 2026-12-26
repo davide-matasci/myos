@@ -196,11 +196,22 @@ pub(super) fn flush_user_tlb() {
 /// flush is a shootdown then, which waits for it; aarch64's `tlbi`
 /// broadcasts and waits for no CPU's code, so a shootdown follows it, only
 /// when there are frames to free (issue #907).
+///
+/// A shootdown gives up on a CPU that does not answer, one whose vCPU the
+/// host has paused say, which may be in such a copy: the frames wait for
+/// the next flush then, or for [`retire_aspace`].
 fn flush_and_release(aspace: u64, freed: alloc::vec::Vec<u64>) {
     TLB_FLUSHES.fetch_add(1, Ordering::Relaxed);
-    crate::arch::upaging::flush_user_tlb();
+    let mut answered = crate::arch::upaging::flush_user_tlb();
     if cfg!(target_arch = "aarch64") && !freed.is_empty() && task::aspace_loaded_elsewhere(aspace) {
-        crate::smp::tlb_shootdown();
+        answered = crate::smp::tlb_shootdown();
+    }
+    if !answered {
+        let flags = crate::arch::irq_save();
+        crate::arch::irq_off();
+        UNMAPPED.lock().extend(freed.into_iter().map(|frame| (aspace, frame)));
+        crate::arch::irq_restore(flags);
+        return;
     }
     for frame in freed {
         release_frame(frame);

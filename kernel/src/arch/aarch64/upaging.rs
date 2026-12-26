@@ -397,7 +397,8 @@ fn map_user_page_aarch64(l0_phys: u64, va: u64, pa: u64, stack: bool) -> bool {
     true
 }
 
-pub fn flush_user_tlb() {
+/// True: there is no CPU's answer to wait for (x86_64's and riscv64's).
+pub fn flush_user_tlb() -> bool {
     unsafe {
         core::arch::asm!("dsb ishst", options(nostack));
         if super::cpu::current_el() >= 2 {
@@ -411,6 +412,7 @@ pub fn flush_user_tlb() {
     }
     // The inner-shareable `tlbi` reaches every CPU, one with this aspace
     // loaded (a thread of the process runs there) too, without an IPI.
+    true
 }
 
 pub fn map_heap_page(l0_phys: u64, va: u64, pa: u64) -> bool {

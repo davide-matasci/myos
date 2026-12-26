@@ -232,19 +232,23 @@ pub fn tlb_waiting(cpu: usize) -> Option<TlbWait> {
 /// CPUs in this wait, the fourth idle). Off, the local flush and the acks
 /// are this CPU's too: a task moved to another CPU half way would leave the
 /// first one's TLB unflushed.
-pub fn tlb_shootdown() {
+///
+/// False when a CPU did not answer within the spin cap: it may still hold
+/// old translations, or be in the middle of a kernel copy.
+pub fn tlb_shootdown() -> bool {
     let flags = arch::irq_save();
     arch::irq_off();
-    shootdown();
+    let answered = shootdown();
     arch::irq_restore(flags);
+    answered
 }
 
-fn shootdown() {
+fn shootdown() -> bool {
     TLB_SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
     let others = online_count().saturating_sub(1);
     if others == 0 {
         flush_tlb_local();
-        return;
+        return true;
     }
     // Serialize shootdowns. Spin on the lock instead of dropping the flush:
     // reclaim must not free frames while a peer may still cache translations.
@@ -295,6 +299,7 @@ fn shootdown() {
         }
     }
     TLB_WAIT[me].store(0, Ordering::SeqCst);
+    tlb_all_seen(epoch)
 }
 
 /// Wake one halted CPU (reschedule IPI) so it notices a newly-ready task.
