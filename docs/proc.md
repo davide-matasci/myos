@@ -158,10 +158,11 @@ kernel call site (`Site*`, for leak hunting), every process's page faults
 (`Faults`) and the extra pages fault-around mapped (`FaultAround`,
 `docs/linux-compat.md`), forks and copy-on-write copies (`Forks`,
 `CowCopies`, `docs/fs.md`), `Syscalls`, the TLB flushes and shootdowns
-(`TlbFlushes`, `TlbPageFlushes`, `TlbShootdowns`), the frames of exited
-processes whose release waits for a CPU to drop their address space and
-such address spaces (`DeferredFrames`, `RetiredAspaces`: both 0 once a
-CPU has run something else), the caches' sizes (`BlockCacheKiB`,
+(`TlbFlushes`, `TlbPageFlushes`, `TlbShootdowns`), the unmapped frames
+whose release waits for a CPU to answer a shootdown or to drop an exited
+process's address space, and such address spaces (`DeferredFrames`,
+`RetiredAspaces`: both 0 once the processes are gone and a CPU has run
+something else), the caches' sizes (`BlockCacheKiB`,
 `PageCacheKiB`), and the kernel heap's size and free bytes (`HeapKiB`,
 `HeapFreeKiB`: tmpfs, the modules and the kernel's own structures live
 there; `statvfs` of `/tmp` reads the same numbers).

@@ -16,11 +16,11 @@
  * coming, so the child's wait returns before it began, pass after pass,
  * in the kernel, in one syscall.
  * Meanwhile this process maps, touches and unmaps a page in a loop: with
- * its thread on another CPU each unmap is a shootdown (riscv64, x86_64;
- * aarch64's `tlbi` broadcasts), which waits for every running CPU, the
- * child's among them. Answered from the child's loop, an unmap takes one
- * pass of it longer than without the child; unanswered, each waited out
- * the shootdown's spin cap, a thousand times an unmap's time and more.
+ * its thread on another CPU each unmap is a shootdown, which waits for
+ * every running CPU, the child's among them. Answered from the child's
+ * loop, an unmap takes one pass of it longer than without the child;
+ * unanswered, each waited out the shootdown's spin cap, a thousand times
+ * an unmap's time and more.
  * With netd as the poller (a second per shootdown, its poll's timeout)
  * the riscv64 packages boot stood still for 39 s (CI #2604). Prints
  * [ OK ] shootdown.
@@ -58,6 +58,19 @@
  * first. The main thread stores there and the other must read the store,
  * not the frame from before the copy. Prints [ OK ] cowprot. newlib
  * alone: mlibc has no sbrk that grows the heap.
+ *
+ * `sched_smoke unmap`: a frame that one thread unmaps is no one else's
+ * while another CPU may still read it (docs/scheduler.md "TLB shootdown";
+ * issue #907). One thread stores to its pages and gives them back, over
+ * and over, a second does the same with pages and a value of its own, and
+ * the main thread reads the first one's: with loads, then with writes to
+ * a pipe, for which the kernel reads them. It finds the first thread's
+ * value or a new page's zero. On aarch64 it found the second's, or the
+ * allocator's link in a free frame: the second thread's flush let go of
+ * the frames the first had not flushed yet, and no flush waited for a
+ * CPU in the middle of a kernel copy. The writes, and the reads back into
+ * the page, never fail either: they did when the page was gone again right
+ * after the kernel paged it in. Prints [ OK ] unmap.
  */
 #include <errno.h>
 #include <poll.h>
@@ -625,7 +638,114 @@ static int cowprot(void) {
     return 0;
 }
 
+/* ---- unmap ---- */
+
+/* The first thread's pages: as many as the kernel still flushes one at a
+ * time (`flush_user_pages`), which leaves the first of them unmapped and
+ * not flushed for the longest. The second's; and how long the main thread
+ * reads in each of the two ways. */
+#define UNMAP_PAGES 32
+#define UNMAP_OTHER 8
+#define UNMAP_MS 2000
+#define UNMAP_MINE 0x6d696e65 /* "mine" */
+#define UNMAP_THEIRS 0x74686569 /* "thei" */
+
+struct unmap_range {
+    volatile int *mem;
+    size_t pages;
+    int value;
+};
+static volatile int unmap_stop, unmap_failed;
+
+/* Fill the pages, give them back, until told to stop. */
+static void *unmapper(void *arg) {
+    struct unmap_range *r = arg;
+    while (!__atomic_load_n(&unmap_stop, __ATOMIC_RELAXED)) {
+        for (size_t i = 0; i < r->pages * PAGE_INTS; i++) {
+            __atomic_store_n(&r->mem[i], r->value, __ATOMIC_RELAXED);
+        }
+        if (madvise((void *)r->mem, r->pages * 4096, MADV_DONTNEED) != 0) {
+            __atomic_store_n(&unmap_failed, 1, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+    return NULL;
+}
+
+/* Whether one of the `n` words at `w`, read by `how`, is neither the first
+ * thread's nor a new page's. */
+static int unmap_foreign(const volatile int *w, size_t n, const char *how) {
+    for (size_t i = 0; i < n; i++) {
+        int v = __atomic_load_n(&w[i], __ATOMIC_RELAXED);
+        if (v != 0 && v != UNMAP_MINE) {
+            printf("[ FAIL ] unmap: %s read 0x%x in a page another thread had unmapped\n", how, v);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int unmap(void) {
+    struct unmap_range mine = {NULL, UNMAP_PAGES, UNMAP_MINE}, theirs = {NULL, UNMAP_OTHER, UNMAP_THEIRS};
+    struct unmap_range *ranges[2] = {&mine, &theirs};
+    static int copy[PAGE_INTS];
+    int p[2];
+    pthread_t t[2];
+    if (pipe(p) != 0) {
+        return fail("unmap: pipe");
+    }
+    for (int i = 0; i < 2; i++) {
+        void *m = mmap(NULL, ranges[i]->pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) {
+            return fail("unmap: mmap");
+        }
+        ranges[i]->mem = m;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (pthread_create(&t[i], NULL, unmapper, ranges[i]) != 0) {
+            return fail("unmap: pthread_create");
+        }
+    }
+    int bad = 0;
+    long end = now_ms() + UNMAP_MS;
+    while (!bad && now_ms() < end) {
+        bad = unmap_foreign(mine.mem, UNMAP_PAGES * PAGE_INTS, "a load");
+    }
+    end = now_ms() + UNMAP_MS;
+    for (size_t page = 0; !bad && now_ms() < end; page = (page + 1) % UNMAP_PAGES) {
+        /* The page is mapped all along, given back or not: the copies out
+         * of it and back into it never fail. */
+        void *at = (void *)(mine.mem + page * PAGE_INTS);
+        if (write(p[1], at, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: write from a page another thread gives back");
+        } else if (read(p[0], copy, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: read from the pipe");
+        } else if (unmap_foreign(copy, PAGE_INTS, "a write")) {
+            bad = 1;
+        } else if (write(p[1], copy, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: write to the pipe");
+        } else if (read(p[0], at, sizeof copy) != sizeof copy) {
+            bad = fail("unmap: read into a page another thread gives back");
+        }
+    }
+    __atomic_store_n(&unmap_stop, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < 2; i++) {
+        pthread_join(t[i], NULL);
+    }
+    if (unmap_failed) {
+        return fail("unmap: madvise");
+    }
+    if (bad) {
+        return 1;
+    }
+    printf("[ OK ] unmap\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "unmap") == 0) {
+        return unmap();
+    }
     if (argc > 1 && strcmp(argv[1], "cowprot") == 0) {
         return cowprot();
     }

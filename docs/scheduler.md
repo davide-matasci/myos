@@ -227,7 +227,18 @@ online CPUs and waits briefly for their acks.
 - No IPI is sent when no other CPU has the address space loaded
   (`task::aspace_loaded_elsewhere`), on x86_64 and riscv64: a CPU keeps
   no translation of a root it has switched away from. aarch64's
-  `tlbi ...is` reaches every CPU without one.
+  `tlbi ...is` reaches every CPU without one, and is followed by a
+  shootdown only when it frees frames (below).
+- A frame unmapped while another CPU has the address space loaded is freed
+  by the process's next flush (`aspace::flush_and_release`) or once the
+  address space is gone from every CPU, never sooner. That flush is of the
+  whole address space, as it frees what the other threads unmapped too,
+  and waits for the CPUs on every arch. One of them may be reading or
+  writing the frame in a kernel copy (`uaccess::each_user_page`), which
+  holds no lock and no count on it but runs with interrupts off, so the
+  CPU answers after it (`unmap` is the test, issue #907). The wait has a
+  spin cap; when a CPU has not answered by then (its vCPU is paused, say),
+  the frames stay deferred for the next flush.
 - It runs with interrupts off, whatever its caller's. Its lock is a spin
   lock that other CPUs wait on with theirs off. A holder preempted with
   the lock held, as the reclaim of an exiting process could be, never ran

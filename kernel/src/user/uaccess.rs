@@ -26,41 +26,48 @@ fn each_user_page(aspace: u64, va: usize, len: usize, access: Access, mut f: imp
         let page = at & !0xfff;
         let off = at & 0xfff;
         let n = (PAGE - off).min(len - done);
-        let phys = virt_to_phys(aspace, page as u64).or_else(|| {
-            (aspace == task::current_aspace() && fault_in(page, access))
-                .then(|| virt_to_phys(aspace, page as u64))
-                .flatten()
-        });
-        let Some(phys) = phys else {
-            return false;
+        // Paged in until it is there: another thread may unmap the page
+        // again (`madvise`), or a fork share it, right after `fault_in`. A
+        // store from userspace would fault once more then, and so does the
+        // copy. It gets there: a thread that unmaps the page waits for this
+        // CPU before its next round (`flush_and_release`).
+        let phys = loop {
+            if let Some(phys) = frame_for(aspace, page, access) {
+                break phys;
+            }
+            if aspace != task::current_aspace() || !fault_in(page, access) {
+                return false;
+            }
         };
         if phys == 0 {
             // V-set/phys-0 leaf (corrupt PTE): never dereference hhdm(0).
             return false;
         }
-        // A page mapped without write permission is one the page cache
-        // shares (a private mapping's, copied at its first store) or one a
-        // fork shares (`LEAF_COW`, copied the same way), or a read-only
-        // page: a store from userspace would fault, so the copy takes the
-        // same way through `fault_in`, which copies the page or refuses.
-        let writable = crate::arch::upaging::leaf_mut(aspace, page as u64)
-            .is_some_and(|p| crate::arch::upaging::leaf_writable(unsafe { *p }));
-        let phys = if access == Access::Write && !writable {
-            if aspace == task::current_aspace() && fault_in(page, Access::Write) {
-                match virt_to_phys(aspace, page as u64) {
-                    Some(own) if own != 0 => own,
-                    _ => return false,
-                }
-            } else {
-                return false;
-            }
-        } else {
-            phys
-        };
         f(unsafe { mm::hhdm(phys).add(off) }, done, n);
         done += n;
     }
     true
+}
+
+/// The frame `page` is mapped to in `aspace`, if it is mapped and its entry
+/// allows `access`. All of it is told from one read of the entry, which
+/// another thread may change or clear at any time: an entry seen mapped
+/// and read again gave frame 0, and the permission read with one frame
+/// says nothing of the next.
+///
+/// A page mapped without write permission is one the page cache shares (a
+/// private mapping's, copied at its first store) or one a fork shares
+/// (`LEAF_COW`, copied the same way), or a read-only page: a store from
+/// userspace would fault, so the copy takes the same way through
+/// `fault_in`, which copies the page or refuses.
+fn frame_for(aspace: u64, page: usize, access: Access) -> Option<u64> {
+    use crate::arch::upaging::{leaf_mut, leaf_phys, leaf_writable};
+    let pte = unsafe { leaf_mut(aspace, page as u64)?.read_volatile() };
+    if pte == 0 {
+        // Unmapped since `leaf_mut` looked.
+        return None;
+    }
+    (access != Access::Write || leaf_writable(pte)).then(|| leaf_phys(pte))
 }
 
 /// Copy bytes from the current user address space into a kernel buffer.

@@ -181,7 +181,10 @@ jobs:
             apt-get update -q && apt-get install -y -q --no-install-recommends \
               gcc-aarch64-linux-gnu libssl-dev libgnutls28-dev
           fi
-          ./boot/rpi3/build.sh
+          # Once more when a download failed (GitHub's file host answered 503
+          # once). Here and not in build.sh, whose hash is in the U-Boot
+          # cache's key above: a miss fetches U-Boot from ftp.denx.de.
+          ./boot/rpi3/build.sh || { sleep 15; ./boot/rpi3/build.sh; }
 
       - name: Pack CI build artifacts
         env:

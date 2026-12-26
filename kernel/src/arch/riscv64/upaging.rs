@@ -320,7 +320,8 @@ pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) -> bool {
     map_user_page_riscv64(aspace, va, pa, false)
 }
 
-pub fn flush_user_tlb() {
+/// False when another hart did not answer the shootdown (`tlb_shootdown`).
+pub fn flush_user_tlb() -> bool {
     unsafe {
         core::arch::asm!("sfence.vma zero, zero", options(nostack));
     }
@@ -332,9 +333,7 @@ pub fn flush_user_tlb() {
     // every running hart and waited for each of them, for every map and
     // unmap of every process: with four harts an exec's waits added up to
     // seconds when one was slow to answer (CI #2604).
-    if crate::task::aspace_loaded_elsewhere(crate::task::current_aspace()) {
-        crate::smp::tlb_shootdown();
-    }
+    !crate::task::aspace_loaded_elsewhere(crate::task::current_aspace()) || crate::smp::tlb_shootdown()
 }
 
 /// Allocate Sv39 mid/leaf tables as needed so user maps can spill past one

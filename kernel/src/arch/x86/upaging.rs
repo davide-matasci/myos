@@ -352,7 +352,8 @@ pub fn map_user_stack_page(aspace: u64, va: u64, pa: u64) -> bool {
     map_page_x86(aspace, va, pa, PRESENT | WRITE | USER | NX)
 }
 
-pub fn flush_user_tlb() {
+/// False when another CPU did not answer the shootdown (`tlb_shootdown`).
+pub fn flush_user_tlb() -> bool {
     unsafe {
         core::arch::asm!(
             "mov {cr3}, cr3",
@@ -367,9 +368,7 @@ pub fn flush_user_tlb() {
     // reclaim) roughly doubled MYOS_CI_MINI under -smp 4 TCG and pushed GH
     // runners past the 600s wall — do not paper that with a longer QEMU
     // timeout. aarch64's `tlbi ...is` broadcasts; riscv64 has this rule too.
-    if crate::task::aspace_loaded_elsewhere(crate::task::current_aspace()) {
-        crate::smp::tlb_shootdown();
-    }
+    !crate::task::aspace_loaded_elsewhere(crate::task::current_aspace()) || crate::smp::tlb_shootdown()
 }
 
 pub fn map_heap_page(pml4_phys: u64, va: u64, pa: u64) -> bool {
