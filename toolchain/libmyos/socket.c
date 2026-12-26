@@ -124,8 +124,8 @@ static unsigned char dgram_fds[MYOS_MAX_SOCKS];
 /* SO_REUSEPORT of the TCP sockets, for listen, by conversation and not by
  * table entry: a duplicate of a socket has an entry of its own, made when
  * it is first used (sock_adopt), maybe after the original closed. A new
- * socket on the number starts without it. netd's numbers are below its
- * MAX_CONV. */
+ * socket on the number starts without it, one received too
+ * (received_reuseport). netd's numbers are below its MAX_CONV. */
 #define TCP_CONVS 128
 static int tcp_reuseport[TCP_CONVS];
 
@@ -2083,6 +2083,30 @@ static int received_rights(struct myos_sock *s, int *fds, int cap) {
     return n;
 }
 
+/* A TCP socket among the `n` fds just received has no SO_REUSEPORT here
+ * unless this process has another fd of it: what its number has may be an
+ * earlier socket's, closed since. (One this process sent itself and closed
+ * before it came loses it too: its listen asks for less, not for more.) */
+static void received_reuseport(const int *fds, int n) {
+    unsigned short id, other;
+    int i, j, fd;
+    for (i = 0; i < n; i++) {
+        if (fd_conv(fds[i], "/net/tcp", &id) < 0 || id >= TCP_CONVS || !tcp_reuseport[id]) {
+            continue;
+        }
+        for (fd = 0; fd < MYOS_OPEN_MAX; fd++) {
+            for (j = 0; j < n && fds[j] != fd; j++) {
+            }
+            if (j == n && fd_conv(fd, "/net/tcp", &other) == 0 && other == id) {
+                break;
+            }
+        }
+        if (fd == MYOS_OPEN_MAX) {
+            tcp_reuseport[id] = 0;
+        }
+    }
+}
+
 /* Whether the last read of record socket `s` dropped the rest of a record:
  * its conversation's ctl says "seqpacket cut". */
 /* The bytes `iov`'s `n` buffers hold. */
@@ -2150,6 +2174,7 @@ ssize_t __myos_recvmsg(int sockfd, struct msghdr *msg, int flags) {
     msg->msg_namelen = 0;
     if (r > 0 && s != NULL && s->family == AF_UNIX) {
         n = received_rights(s, fds, 253);
+        received_reuseport(fds, n);
     }
     /* A record that filled the buffers may have been longer: only then is
      * ctl asked. */

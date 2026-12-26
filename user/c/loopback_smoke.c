@@ -53,7 +53,8 @@
  * the next ones are the other's (a server's reload: its new listener is
  * up before the old one closes); so are those that waited for room in its
  * queue. The option is the socket's, set through any of the process's
- * descriptors for it, and SOL_SOCKET's alone. Of listeners on 127.0.0.1, 0.0.0.0 and
+ * descriptors for it, not one it receives with the number of an earlier
+ * socket (SCM_RIGHTS), and SOL_SOCKET's alone. Of listeners on 127.0.0.1, 0.0.0.0 and
  * `::` that share a port, an IPv4 connection is the most specific one's.
  * And the words of netd's `announce`, as `listen` writes them to a
  * conversation's ctl: a word that is not an option fails it (passed over,
@@ -925,6 +926,125 @@ static int tcp_reuseport_dup(void) {
     return 0;
 }
 
+/* The number of TCP socket `fd`'s conversation (its /proc/self/fd link is
+ * /net/tcp/N/data), or -1. */
+static int tcp_conv(int fd) {
+    char link[32], path[64];
+    int n, id = -1;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    n = (int)readlink(link, path, sizeof path - 1);
+    path[n > 0 ? n : 0] = '\0';
+    return sscanf(path, "/net/tcp/%d/", &id) == 1 ? id : -1;
+}
+
+/* Send `fd` over unix socket `via`, twice in one message (SCM_RIGHTS). */
+static int send_twice(int via, int fd) {
+    union {
+        char buf[CMSG_SPACE(2 * sizeof(int))];
+        struct cmsghdr align;
+    } u = { { 0 } };
+    char b = 'f';
+    struct iovec iov = { &b, 1 };
+    struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof u.buf };
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    int two[2] = { fd, fd };
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof two);
+    memcpy(CMSG_DATA(c), two, sizeof two);
+    return sendmsg(via, &m, 0) == 1 ? 0 : -1;
+}
+
+/* Receive what send_twice sent. */
+static int receive_two(int via, int *two) {
+    union {
+        char buf[CMSG_SPACE(2 * sizeof(int))];
+        struct cmsghdr align;
+    } u;
+    char b;
+    struct iovec iov = { &b, 1 };
+    struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof u.buf };
+    struct cmsghdr *c;
+    if (recvmsg(via, &m, 0) != 1 || (c = CMSG_FIRSTHDR(&m)) == NULL || c->cmsg_type != SCM_RIGHTS
+        || c->cmsg_len != CMSG_LEN(2 * sizeof(int))) {
+        return -1;
+    }
+    memcpy(two, CMSG_DATA(c), 2 * sizeof(int));
+    return 0;
+}
+
+/* A socket received over a unix socket does not have the option of an
+ * earlier one that had its conversation number: nobody asked for it, and
+ * its listen fails beside a listener that shares the port. One this process
+ * has already keeps it. */
+static int tcp_reuseport_received(void) {
+    struct sockaddr_in lo = addr_of(htonl(INADDR_LOOPBACK), REUSE_PORT);
+    int one = 1, on = 0, status = 0;
+    socklen_t len = sizeof on;
+    int via[2], got[2];
+    int s, d, id;
+    pid_t pid;
+    int first = reuse_listener(REUSE_PORT, 1);
+    if (first < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, via) < 0
+        || (s = socket(AF_INET, SOCK_STREAM, 0)) < 0 || (id = tcp_conv(s)) < 0
+        || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0) {
+        return fail("reuseport: a socket to forget");
+    }
+    close(s);
+    pid = fork();
+    if (pid == 0) {
+        /* The lowest free number is the next socket's: hold those below
+         * this one, and wait while it is not free (netd's answer to the
+         * close frees it). */
+        for (int i = 0; i < 200; i++) {
+            s = socket(AF_INET, SOCK_STREAM, 0);
+            if (s >= 0 && tcp_conv(s) == id) {
+                _exit(send_twice(via[1], s) < 0);
+            }
+            if (s < 0 || tcp_conv(s) > id) {
+                close(s);
+                usleep(50000);
+            }
+        }
+        _exit(2);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) {
+        return fail("reuseport: a child sends a socket with the number of a closed one");
+    }
+    if (receive_two(via[0], got) < 0 || tcp_conv(got[0]) != id) {
+        return fail("reuseport: receive the child's socket");
+    }
+    for (int i = 0; i < 2; i++) {
+        if (getsockopt(got[i], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 0) {
+            return fail("reuseport: a received socket has the option of an earlier one");
+        }
+    }
+    errno = 0;
+    if (bind(got[0], (struct sockaddr *)&lo, sizeof lo) < 0 || listen(got[0], 4) == 0 || errno != EADDRINUSE) {
+        return fail("reuseport: no EADDRINUSE for a received socket that did not ask");
+    }
+    close(got[0]);
+    close(got[1]);
+    /* The duplicate has not been used when the message comes. */
+    if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0
+        || setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) < 0 || (d = dup(s)) < 0) {
+        return fail("reuseport: a duplicate to send to itself");
+    }
+    close(s);
+    if (send_twice(via[1], d) < 0 || receive_two(via[0], got) < 0
+        || getsockopt(got[0], SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1
+        || getsockopt(d, SOL_SOCKET, SO_REUSEPORT, &on, &len) < 0 || on != 1) {
+        return fail("reuseport: a received duplicate of this process's own socket lost the option");
+    }
+    close(got[0]);
+    close(got[1]);
+    close(d);
+    close(via[0]);
+    close(via[1]);
+    close(first);
+    return 0;
+}
+
 /* Listeners that share a port on 127.0.0.1, on any IPv4 address and on any
  * at all (`::`): a connection to 127.0.0.1 goes to the first of them, not
  * to each in turn, and to the next once that one closed. */
@@ -1114,8 +1234,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "reuseport") == 0) {
-        if (tcp_reuseport() || tcp_reuseport_unaccepted() || tcp_reuseport_dup() || tcp_reuseport_rank()
-            || tcp_announce_words()) {
+        if (tcp_reuseport() || tcp_reuseport_unaccepted() || tcp_reuseport_dup()
+            || tcp_reuseport_received() || tcp_reuseport_rank() || tcp_announce_words()) {
             return 1;
         }
         printf("[ OK ] loopback reuseport\n");
