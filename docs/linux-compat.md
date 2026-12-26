@@ -83,7 +83,9 @@ It works in two steps:
    checksums are checked against the index before anything is written.
    The index signature is not checked: the download is HTTPS, and apk
    checks it next with the keys just unpacked. It also writes the root's
-   `/etc/apk/repositories` and an `/etc/resolv.conf` (see Sockets).
+   `/etc/apk/repositories` and `/etc/resolv.conf` (see Sockets) only
+   when absent. If writing either file fails, setup removes the
+   incomplete file and stops so the next run can retry.
 2. **apk.** It runs `linux --root ROOT apk add --initdb BASE...
    PACKAGE...`, so apk's database owns the bootstrap set too and the
    install scripts and triggers run. From then on `linux --root ROOT apk

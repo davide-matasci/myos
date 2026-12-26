@@ -689,6 +689,44 @@ static void write_resolv_conf(FILE *f) {
     }
 }
 
+static void write_repositories(FILE *f) {
+    for (size_t r = 0; r < sizeof repos / sizeof repos[0]; r++) {
+        fputs(mirror, f);
+        fputc('/', f);
+        fputs(branch, f);
+        fputc('/', f);
+        fputs(repos[r], f);
+        fputc('\n', f);
+    }
+}
+
+/* Keep an existing configuration. Remove a failed new one so the next
+ * run can try again, even if the failure came when flushing on close. */
+static int create_config(const char *rel, void (*write_config)(FILE *)) {
+    char path[PATH_MAX_GV];
+    if (under_root(path, rel) != 0) {
+        return die("root path too long", NULL);
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        return errno == EEXIST ? 0 : die("cannot create ", path);
+    }
+    FILE *f = fdopen(fd, "w");
+    if (f == NULL) {
+        close(fd);
+    } else {
+        write_config(f);
+        int failed = ferror(f);
+        if (fclose(f) == 0 && !failed) {
+            return 0;
+        }
+    }
+    if (unlink(path) != 0) {
+        return die("cannot remove incomplete file ", path);
+    }
+    return die("cannot write ", path);
+}
+
 static int prepare_root(int native, int update, int *bootstrapped) {
     const char *m = getenv("ALPINE_MIRROR"), *b = getenv("ALPINE_BRANCH");
     copy_field(mirror, sizeof mirror, m != NULL ? m : DEFAULT_MIRROR, sizeof mirror);
@@ -704,29 +742,9 @@ static int prepare_root(int native, int update, int *bootstrapped) {
             mkdirs(path, 1);
         }
     }
-    /* The DNS servers the system uses, for musl: the `dns=` lines of the
-     * DHCP lease (/net/ndb), QEMU user networking's when it names none. */
-    if (under_root(path, "etc/resolv.conf") == 0 && access(path, F_OK) != 0) {
-        FILE *f = fopen(path, "w");
-        if (f != NULL) {
-            write_resolv_conf(f);
-            fclose(f);
-        }
-    }
-    /* The repositories apk reads, the mirror and branch of this run. */
-    if (under_root(path, "etc/apk/repositories") == 0 && access(path, F_OK) != 0) {
-        FILE *f = fopen(path, "w");
-        if (f != NULL) {
-            for (size_t r = 0; r < sizeof repos / sizeof repos[0]; r++) {
-                fputs(mirror, f);
-                fputc('/', f);
-                fputs(branch, f);
-                fputc('/', f);
-                fputs(repos[r], f);
-                fputc('\n', f);
-            }
-            fclose(f);
-        }
+    if (create_config("etc/resolv.conf", write_resolv_conf) != 0 ||
+        create_config("etc/apk/repositories", write_repositories) != 0) {
+        return 1;
     }
     char index[PATH_MAX_GV];
     db_path(index, "index");
