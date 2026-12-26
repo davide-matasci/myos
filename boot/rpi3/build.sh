@@ -28,7 +28,7 @@ fi
 
 dtb="$out/bcm2710-rpi-3-b.dtb"
 if ! echo "$DTB_SHA256  $dtb" | sha256sum -c - >/dev/null 2>&1; then
-	curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$dtb.part" \
+	curl -fsSL -o "$dtb.part" \
 		"https://raw.githubusercontent.com/raspberrypi/firmware/$FIRMWARE_TAG/boot/bcm2710-rpi-3-b.dtb"
 	echo "$DTB_SHA256  $dtb.part" | sha256sum -c - >/dev/null
 	mv "$dtb.part" "$dtb"
@@ -44,7 +44,7 @@ if [ ! -f "$uboot" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$UBOOT_VERSION" ]; t
 	src="$out/u-boot-$UBOOT_VERSION"
 	tarball="$out/u-boot-$UBOOT_VERSION.tar.bz2"
 	if [ ! -d "$src" ]; then
-		curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$tarball" "https://ftp.denx.de/pub/u-boot/u-boot-$UBOOT_VERSION.tar.bz2"
+		curl -fsSL -o "$tarball" "https://ftp.denx.de/pub/u-boot/u-boot-$UBOOT_VERSION.tar.bz2"
 		echo "$UBOOT_SHA256  $tarball" | sha256sum -c - >/dev/null
 		tar -xjf "$tarball" -C "$out"
 	fi
