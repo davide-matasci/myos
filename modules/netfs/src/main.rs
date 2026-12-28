@@ -237,6 +237,15 @@ struct Conv {
     /// Dropped, netd held the index on (`/net/convs` showed it `held`,
     /// never `released`) and the slot waited here for a reclaim.
     close_pending: bool,
+    /// An fd is open on its `data` (`net_open`), until the last of them
+    /// closes (`net_release`): the slot is not another conversation's
+    /// before that. Given out again earlier, an fd left on the old one was
+    /// on the new one, and its close could end that.
+    opened: bool,
+    /// Hung up through `ctl` with an fd still open: netd ended the
+    /// conversation and keeps the index, as when the peer hangs up, for
+    /// the REQ_CLOSE of the last close.
+    hung: bool,
     proto: u8,
     /// The unread bytes: `data_len` of them from `data_off` on (a read
     /// moves the start instead of the rest of the buffer; an append that
@@ -294,6 +303,8 @@ impl Conv {
         suppress_stale_hangup: false,
         cloning: false,
         close_pending: false,
+        opened: false,
+        hung: false,
         proto: 0,
         data_off: 0,
         data_len: 0,
@@ -623,8 +634,9 @@ fn enqueue_req(req: &mut RingBuf, typ: u8, conv: u16, proto: u8, payload: &[u8])
 /// status "..." data D tx T gen G owner U`. The
 /// flags: `cloning` (netd's CLONE_OK still to come), `closing` (its
 /// REQ_CLOSE went to netd, its hangup still to come), `close-pending`
-/// (its REQ_CLOSE waits for room in the ring), `stale-hangup` (the next
-/// hangup is the previous occupant's). netd's `/net/convs` is the other
+/// (its REQ_CLOSE waits for room in the ring), `hung-up` (through its
+/// `ctl`, an fd still open on it), `stale-hangup` (the next hangup is the
+/// previous occupant's). netd's `/net/convs` is the other
 /// side: a slot in use here that netd does not list is one nobody can
 /// clone again, and 128 of them refuse every socket() with EIO (issue
 /// #574).
@@ -662,6 +674,7 @@ fn slots_text(st: &State) -> Vec<u8> {
             (" cloning", c.cloning),
             (" closing", c.closing),
             (" close-pending", c.close_pending),
+            (" hung-up", c.hung),
             (" stale-hangup", c.suppress_stale_hangup),
         ] {
             if on {
@@ -730,6 +743,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 suppress_stale_hangup: false,
                 cloning: true,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -748,12 +763,14 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
         }
     }
     // Second pass: reclaim peer-hangup slots with no pending RX (client forgot
-    // ctl hangup). Skip `closing` — those still await netd's CLOSE ack.
+    // ctl hangup). Skip `closing` — those still await netd's CLOSE ack — and
+    // the ones an fd is open on, which its close gives back.
     // Without reclaim, curl after https can starve at CLONE_CONVS.
     for i in 0..CLONE_CONVS {
         let c = &convs[i];
         if c.used
             && !c.closing
+            && !c.opened
             && c.data_len == 0
             && (status_is(c, b"hangup") || status_is(c, b"error"))
         {
@@ -763,6 +780,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 suppress_stale_hangup: false,
                 cloning: true,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -807,6 +826,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 suppress_stale_hangup: false,
                 cloning: true,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -1046,6 +1067,8 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
                 suppress_stale_hangup: payload.is_empty(),
                 cloning: false,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -1074,6 +1097,10 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
     };
     // Not this client clone's yet (see `cloning`).
     if c.cloning {
+        return;
+    }
+    // Its holder hung it up: the status stays `hangup`.
+    if c.hung && !c.closing && matches!(typ, REP_STATUS | REP_ERR) {
         return;
     }
     match typ {
@@ -1336,8 +1363,25 @@ unsafe extern "C" fn net_open(path: *const u8, path_len: usize, out: *mut u8, ou
     let Some(out) = (unsafe { c_buf_mut(out, out_cap) }) else {
         return -1;
     };
-    let Some(Node::Clone(p)) = parse_path(path) else {
-        return 0;
+    let p = match parse_path(path) {
+        Some(Node::Clone(p)) => p,
+        // Refused on a conversation that ended since the path was looked
+        // up, or whose last close is on its way to netd: the slot is free
+        // soon, and would be the next one's with this fd on it.
+        Some(node @ Node::Data(PROTO_UNIX, _)) => return if unix::opened(node) { 0 } else { -1 },
+        Some(Node::Data(p, id)) => {
+            let st = &mut *lock();
+            if !conv_ok(&st.convs, id, p) {
+                return -1;
+            }
+            let c = &mut st.convs[id as usize];
+            if c.closing || c.close_pending {
+                return -1;
+            }
+            c.opened = true;
+            return 0;
+        }
+        _ => return 0,
     };
     let id = if p == PROTO_UNIX {
         unix::clone()
@@ -1529,6 +1573,11 @@ fn trim_ctl(buf: &[u8]) -> &[u8] {
 /// aarch64 ostest FAR~"/net/tcp", PREP-RC=139). Dropbear fork still works:
 /// parent and child share the data fd open count, so hangup fires only when
 /// the last holder closes. Explicit ctl `hangup` write still tears down.
+/// Whose process closes last does not matter: an fd may be passed to
+/// another user's (a fork that became them, `SCM_RIGHTS`), and a close of
+/// theirs left alone kept the index in netd, and the peer waiting, for
+/// good. No fd is left here, so a conversation whose `data` was opened has
+/// lost its last holder; one whose was not is new on the slot.
 unsafe extern "C" fn net_release(path: *const u8, path_len: usize) -> i32 {
     let Some(path) = (unsafe { c_str(path, path_len) }) else {
         return -1;
@@ -1548,9 +1597,10 @@ unsafe extern "C" fn net_release(path: *const u8, path_len: usize) -> i32 {
         Node::Ctl(_, _) | Node::Status(_, _) => return 0,
         _ => return 0,
     };
-    if !conv_ok(&st.convs, id, p) {
+    let Some(c) = conv_mut(&mut st.convs, id).filter(|c| c.proto == p && c.opened) else {
         return 0;
-    }
+    };
+    c.opened = false;
     teardown_conv(st, id);
     0
 }
@@ -1663,18 +1713,26 @@ fn write_locked(st: &mut State, node: Node, src: &[u8]) -> i32 {
             }
             let cmd = trim_ctl(src);
             if cmd == b"hangup" {
-                {
+                let opened = {
                     let c = &mut st.convs[id as usize];
-                    if c.closing {
+                    if c.closing || c.hung {
                         return src.len() as i32;
                     }
                     set_status(c, b"hangup");
-                }
+                    c.opened
+                };
                 changed(st, id);
-                if !enqueue_req(&mut st.req, REQ_CLOSE, id, p, &[]) {
+                // With an fd open the index stays taken until its last
+                // close (`Conv::hung`).
+                let (typ, arg) = if opened { (REQ_CTL, cmd) } else { (REQ_CLOSE, &b""[..]) };
+                if !enqueue_req(&mut st.req, typ, id, p, arg) {
                     return -1;
                 }
-                st.convs[id as usize].closing = true;
+                let c = &mut st.convs[id as usize];
+                c.hung = opened;
+                c.closing = !opened;
+            } else if st.convs[id as usize].hung {
+                return -1;
             } else {
                 if !enqueue_req(&mut st.req, REQ_CTL, id, p, cmd) {
                     return -1;
@@ -1688,7 +1746,7 @@ fn write_locked(st: &mut State, node: Node, src: &[u8]) -> i32 {
             src.len() as i32
         }
         Node::Data(p, id) => {
-            if !conv_ok(&st.convs, id, p) {
+            if !conv_ok(&st.convs, id, p) || st.convs[id as usize].hung {
                 return -1;
             }
             // TCP takes what one request carries and netd has room for; none

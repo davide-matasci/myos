@@ -114,6 +114,9 @@ struct Conv {
     /// by `connect`: the listener's), the only one whose processes may
     /// open its files.
     owner: u32,
+    /// Its `data` was opened (see netfs's `Conv::opened`): the last close
+    /// of it is this conversation's.
+    opened: bool,
     peer: Option<u16>,
     name_len: usize,
     name: [u8; NAME_CAP],
@@ -145,6 +148,7 @@ impl Conv {
         want: 0,
         changes: 0,
         owner: crate::NO_OWNER,
+        opened: false,
         peer: None,
         name_len: 0,
         name: [0; NAME_CAP],
@@ -677,17 +681,26 @@ fn rights(convs: &mut Vec<Conv>, id: u16, list: &[u8], drops: &mut Vec<usize>) -
     true
 }
 
-/// Last close of `data`: end the conversation, and the connections still
-/// queued on it (nobody can open those any more), with the fds they carry.
+/// An fd is about to be open on `data`: whether it may (the conversation
+/// is there, and the caller's user's).
+pub fn opened(node: Node) -> bool {
+    let Node::Data(_, id) = node else {
+        return false;
+    };
+    with(|convs| get_own(convs, id).map(|c| c.opened = true).is_some())
+}
+
+/// Last close of `data`, whichever user's process it is (`net_release`):
+/// end the conversation, and the connections still queued on it (nobody
+/// can open those any more), with the fds they carry.
 pub fn release(node: Node) {
     let Node::Data(_, id) = node else {
         return;
     };
     with_drops(|convs, drops| {
-        if get_own(convs, id).is_none() {
+        let Some(c) = get(convs, id).filter(|c| c.opened) else {
             return;
-        }
-        let c = &mut convs[id as usize];
+        };
         let (queue, queued) = (c.queue, c.queued);
         for &q in &queue[..queued] {
             disconnect(convs, q);

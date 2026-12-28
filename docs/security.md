@@ -179,7 +179,9 @@ user, such as `system`, is entered by nobody.
 
 `/net` is every user's, but a conversation (`/net/tcp/N`, `/net/unix/N`:
 `docs/net.md`, `docs/sockets-unix.md`) belongs to the user whose process
-made it; an accepted one, to the listener's user. A TCP port is shared
+made it; an accepted one, to the listener's user. An fd of it passed to
+another user's process reads and writes nothing there, but is one of those
+whose last close ends the conversation. A TCP port is shared
 (`SO_REUSEPORT`) among one user's listeners alone. The event files
 (`/dev/event/N`, `/dev/timer/N`, `/dev/wait/N`, `/dev/sig/N`:
 `docs/events.md`) are `dev.common` and belong the same way to the user

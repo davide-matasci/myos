@@ -1110,6 +1110,24 @@ fn close_listener(
     }
 }
 
+/// A listener hung up through its `ctl` (`shutdown`): closed as by its last
+/// close, but its fd is still open, so the index stays that process's, a
+/// tombstone as after a peer's hangup ([`retire`]), until the REQ_CLOSE.
+fn hang_up_listener(
+    convs: &mut [Conv; MAX_CONV],
+    sockets: &mut SocketSet<'_>,
+    handshakes: &mut Vec<Handshake>,
+    lingering: &mut Vec<Lingering>,
+    chan: usize,
+    i: usize,
+    now: Instant,
+    turn: &mut usize,
+) {
+    close_listener(convs, sockets, handshakes, lingering, chan, i, now, turn);
+    convs[i] = Conv { kind: Kind::Tcp, held: true, ..Conv::EMPTY };
+    retire(convs, i);
+}
+
 /// Reset a connection that is nobody's (its handshake not done, or done
 /// with no room for it; one its listener was offered and closed without
 /// accepting) and forget its socket, once its RST has left: smoltcp sends
@@ -1162,10 +1180,11 @@ fn handle_ctl(
     }
     let cmd = trim(payload);
     if cmd == b"hangup" {
-        // A parked accept on a closing listener fails loudly.
-        if convs[i].accept_wait {
-            reply(chan, REP_ERR, conv, -1, b"hangup");
-        }
+        // Not a listener (`hang_up_listener`).
+        // netfs sends this one while an fd is open on the conversation (a
+        // REQ_CLOSE otherwise): the index is its holder's until that comes,
+        // also when the `taken` of an accepted one did not.
+        convs[i].held = !matches!(convs[i].kind, Kind::Empty);
         drop_conv(convs, sockets, lingering, i);
         reply(chan, REP_STATUS, conv, 0, b"hangup");
         return;
@@ -2303,6 +2322,12 @@ fn handle_req(
             };
             handle_clone(convs, sockets, lingering, proto, conv, owner);
             reply(chan, REP_CLONE_OK, conv, 0, &[]);
+        }
+        REQ_CTL
+            if trim(payload) == b"hangup" && convs.get(conv as usize).is_some_and(|c| c.listen_port != 0) =>
+        {
+            hang_up_listener(convs, sockets, handshakes, lingering, chan, conv as usize, now, turn);
+            reply(chan, REP_STATUS, conv, 0, b"hangup");
         }
         REQ_CTL => handle_ctl(convs, sockets, lingering, nics, lo, chan, conv, payload, local_ports),
         REQ_SEND => handle_send(convs, sockets, nics, chan, conv, payload, local_ports),

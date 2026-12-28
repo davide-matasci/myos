@@ -232,11 +232,16 @@ them, and netfs gives them out; the other 128 are the accepted
 connections', and netd gives those out. No index is both's to give: a
 `clone` whose request is still on its way to netd and a connection netd
 accepts meanwhile cannot get the same one. A conversation's index
-(`/net/tcp/N`) belongs to the process holding its files until it closes
-them, so a new connection never lands on an index a process still holds.
+(`/net/tcp/N`) belongs to the processes with an fd on its `data` until the
+last of them closes it, so a new connection never lands on an index a
+process still holds. That close ends the conversation whichever user's
+process makes it: an fd may have been passed to another's.
 
 - When the peer hangs up first, netd keeps the index as a tombstone
   (status `hangup`) until the process closes it.
+- A `hangup` written to `ctl` (`shutdown`) ends the conversation, and a
+  listener's port is free at once, but the index stays as such a tombstone
+  while an fd is open on it.
 - When the process closes first, the index is free at once; netd finishes
   the close apart from the table and aborts it after 60 s without an
   answer, as Linux does for an orphaned connection.
@@ -332,8 +337,8 @@ offered connection, the one behind it and the offer's sequence, `tx`,
 `N tcp|udp|icmp FLAGS status "..." data D tx T owner U`, the flags saying
 what the slot waits for from netd (`cloning`: its clone's answer;
 `closing`: the hangup that answers its close; `close-pending`: room in the
-request ring for that close; `stale-hangup`: the next hangup is the
-previous occupant's), and `gen`, which of netd's tables was current when
+request ring for that close; `hung-up`: the last close of a socket shut
+down; `stale-hangup`: the next hangup is the previous occupant's), and `gen`, which of netd's tables was current when
 the slot was taken; the first line counts those tables and the slots
 netfs took back. netd frees an index on its holder's close and lists every
 other one, held tombstones included, so a slot in use here that two whole
@@ -395,6 +400,12 @@ multi-NIC and loopback tests are in `user/c/test.sh` (tag `netfs`).
   its way to netd got that clone's index: one of the two read the other's
   hangup (a `connect` refused though its port had a listener) or lost its
   bytes.
+- **The last close is anyone's.** netfs passed over the close of a process
+  of another user than the conversation's, so as not to end one that had
+  got the index of a socket shut down with its fd still open. When that
+  close was the last, the peer never read the end and the index was lost.
+  Now the index of an open fd is not given out again, and the last close
+  counts whoever makes it.
 - **Closing connections freed their index** (issue #483). One kept at its
   index while closing pinned it, and was lost when a new clone took it
   (issue #473), leaking netd's memory.

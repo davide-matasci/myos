@@ -1803,7 +1803,8 @@ sec_net_peek() {
 	return 0
 }
 # Nor through an fd that was open before: a process that becomes bob reads
-# nothing from a connection made before it did (loopback_smoke.c).
+# nothing from a connection made before it did, and its close of one, the
+# last, still ends it (loopback_smoke.c).
 sec_net_held() {
 	/bin/etc/loopback_smoke owner bob bob-pw > /tmp/sec-net.held 2>&1 || { cat /tmp/sec-net.held; rm -f /tmp/sec-net.held; return 1; }
 	rm -f /tmp/sec-net.held

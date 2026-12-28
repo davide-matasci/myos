@@ -11,7 +11,11 @@
  * to a listener here, each with a batch of sockets opened while netd
  * accepts it, all connect and carry a byte both ways: netfs numbered the
  * new sockets and netd the accepted connections out of one range, and
- * both gave out the same number (issue #887). Prints
+ * both gave out the same number (issue #887). A socket shut down keeps
+ * its conversation's number until its fd closes: the sockets made
+ * meanwhile get others (given the same one, the close of the old fd could
+ * end them), on the connecting side and on the accepting one, and a
+ * listener shut down gives its port back at once. Prints
  * [ OK ] netconv.
  */
 #include <arpa/inet.h>
@@ -35,6 +39,7 @@
 #define CONNS 20
 #define BATCH 16
 #define CONNS_PORT 6002
+#define SHUT_PORT 6003
 
 static int fail(const char *what) {
     printf("[ FAIL ] netconv %s (errno %d)\n", what, errno);
@@ -153,6 +158,106 @@ static int accept_beside_clones(void) {
     return 0;
 }
 
+/* The name of the file `fd` is on, /net/tcp/N/data, into `path`. */
+static int conv_of(int fd, char *path, size_t cap) {
+    char link[32];
+    ssize_t n;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    n = readlink(link, path, cap - 1);
+    path[n < 0 ? 0 : n] = '\0';
+    return n < 0 ? -1 : 0;
+}
+
+/* A listener on 127.0.0.1:SHUT_PORT, or -1. */
+static int shut_listener(void) {
+    struct sockaddr_in sin;
+    int l = tcp_socket();
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(SHUT_PORT);
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (l >= 0 && (bind(l, (struct sockaddr *)&sin, sizeof sin) < 0 || listen(l, 4) < 0)) {
+        close(l);
+        return -1;
+    }
+    return l;
+}
+
+/* A connection to that listener `l`: its ends into `c` and `s`. */
+static int shut_connection(int l, int *c, int *s) {
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(SHUT_PORT);
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    *c = tcp_socket();
+    return *c < 0 || connect(*c, (struct sockaddr *)&sin, sizeof sin) < 0 || (*s = accept(l, NULL, NULL)) < 0 ? -1 : 0;
+}
+
+static int shut_keeps_number(void) {
+    char old[3][64], now[64];
+    int c, s, c2, s2, l2;
+    int l = shut_listener();
+    if (l < 0 || shut_connection(l, &c, &s) < 0) {
+        return fail("a connection to shut down");
+    }
+    if (conv_of(c, old[0], sizeof old[0]) < 0 || conv_of(s, old[1], sizeof old[1]) < 0
+        || conv_of(l, old[2], sizeof old[2]) < 0) {
+        return fail("the sockets' conversations");
+    }
+    shutdown(c, SHUT_RDWR);
+    shutdown(s, SHUT_RDWR);
+    shutdown(l, SHUT_RDWR);
+    /* netd has answered the three by then. */
+    usleep(500 * 1000);
+    if ((l2 = shut_listener()) < 0) {
+        return fail("listen on the port of a listener shut down");
+    }
+    if (shut_connection(l2, &c2, &s2) < 0) {
+        return fail("a connection beside sockets shut down");
+    }
+    int fds[3] = { l2, c2, s2 };
+    for (int i = 0; i < 3; i++) {
+        if (conv_of(fds[i], now, sizeof now) < 0) {
+            return fail("a new socket's conversation");
+        }
+        for (int k = 0; k < 3; k++) {
+            if (strcmp(now, old[k]) == 0) {
+                printf("[ FAIL ] netconv %s given out again with an fd open on it\n", now);
+                return 1;
+            }
+        }
+    }
+    close(c);
+    close(s);
+    close(l);
+    usleep(500 * 1000);
+    if (!carries(c2, s2) || !carries(s2, c2)) {
+        return fail("a connection after the close of the sockets shut down");
+    }
+    /* Closed, the numbers are free again, and the lowest go first: one of
+     * the next sockets has one (another process may take the other). */
+    int next[HELD], again = 0;
+    for (int i = 0; i < HELD; i++) {
+        next[i] = tcp_socket();
+        if (next[i] < 0 || conv_of(next[i], now, sizeof now) < 0) {
+            return fail("a socket after the close of the sockets shut down");
+        }
+        again |= strcmp(now, old[0]) == 0 || strcmp(now, old[2]) == 0;
+    }
+    if (!again) {
+        printf("[ FAIL ] netconv neither %s nor %s given out again after its close\n", old[0], old[2]);
+        return 1;
+    }
+    for (int i = 0; i < HELD; i++) {
+        close(next[i]);
+    }
+    close(c2);
+    close(s2);
+    close(l2);
+    return 0;
+}
+
 int main(void) {
     struct sockaddr_in sin;
     int fds[HELD];
@@ -190,7 +295,7 @@ int main(void) {
     for (int i = 0; i < HELD; i++) {
         close(fds[i]);
     }
-    if (burst() != 0 || accept_beside_clones() != 0) {
+    if (burst() != 0 || accept_beside_clones() != 0 || shut_keeps_number() != 0) {
         return 1;
     }
     printf("[ OK ] netconv\n");
