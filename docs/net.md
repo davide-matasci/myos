@@ -226,10 +226,14 @@ full ring refused them outright, and `socket()` failed with `EIO`, issue
 
 ### Conversation indices
 
-netd has 128 conversations (TCP, UDP and ICMP together), as netfs has
-slots. A conversation's index (`/net/tcp/N`) belongs to the process
-holding its files until it closes them, so a new connection never lands
-on an index a process still holds.
+netd has 256 conversations (TCP, UDP and ICMP together), as netfs has
+slots. The first 128 indices are the ones a `clone` gets, listeners among
+them, and netfs gives them out; the other 128 are the accepted
+connections', and netd gives those out. No index is both's to give: a
+`clone` whose request is still on its way to netd and a connection netd
+accepts meanwhile cannot get the same one. A conversation's index
+(`/net/tcp/N`) belongs to the process holding its files until it closes
+them, so a new connection never lands on an index a process still holds.
 
 - When the peer hangs up first, netd keeps the index as a tombstone
   (status `hangup`) until the process closes it.
@@ -237,7 +241,7 @@ on an index a process still holds.
   the close apart from the table and aborts it after 60 s without an
   answer, as Linux does for an orphaned connection.
 - At most 16 sockets wait out TIME-WAIT (10 s); past that the oldest go,
-  so a burst of loopback connections does not outgrow netd's 16 MiB heap.
+  so a burst of loopback connections does not outgrow netd's heap.
   A SYN to one of them from the same peer port, with a sequence number
   after what the peer sent on it, opens a new connection in its place,
   its sequence numbers above the old one's (`time-wait-reopen`): Linux
@@ -334,11 +338,13 @@ the slot was taken; the first line counts those tables and the slots
 netfs took back. netd frees an index on its holder's close and lists every
 other one, held tombstones included, so a slot in use here that two whole
 tables since its creation did not list is one nobody can reach any more:
-netfs takes it back when it runs out of free ones (issue #574: with all
-128 gone, every `socket()` failed with `EIO` while netd had two
-conversations). netd resends its table every 5 s when it did not change,
-so those generations advance. The test runner prints how many slots are
-in use at the end of every boot, and lists them past a few.
+netfs takes it back when a `clone` finds none of its 128 free (issue
+#574: with all of them gone, every `socket()` failed with `EIO` while netd
+had two conversations). A slot left so among the accepted connections'
+needs no taking back: netd gives its index out again as it is. netd
+resends its table every 5 s when it did not change, so those generations
+advance. The test runner prints how many slots are in use at the end of
+every boot, and lists them past a few.
 
 ## curl
 
@@ -383,6 +389,12 @@ multi-NIC and loopback tests are in `user/c/test.sh` (tag `netfs`).
 
 ## History
 
+- **One owner per index** (issue #887). netfs gave a `clone` and netd an
+  accepted connection the lowest free index of the same 128, each by its
+  own table. A connection accepted while another process's `clone` was on
+  its way to netd got that clone's index: one of the two read the other's
+  hangup (a `connect` refused though its port had a listener) or lost its
+  bytes.
 - **Closing connections freed their index** (issue #483). One kept at its
   index while closing pinned it, and was lost when a new clone took it
   (issue #473), leaking netd's memory.

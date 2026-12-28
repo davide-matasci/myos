@@ -83,12 +83,19 @@ const REP_HDR: usize = 9;
 /// (`FILE_IO_TMP` in task/fd.rs).
 const MSG_CAP: usize = 2048;
 const REP_CAP: usize = 8192;
-/// Conversations at once (netfs has the same number of slots). 32 was too
-/// few for a server on the internet: a scanner's connection every few
-/// seconds, each held by nginx or dropbear for its request timeout and
-/// then for the peer's half of the close, kept the table at the brim and
-/// every other new connection was reset at the accept.
-const MAX_CONV: usize = 128;
+/// Conversations at once (netfs has the same number of slots), half of
+/// them accepted connections. 32 was too few of those for a server on the
+/// internet: a scanner's connection every few seconds, each held by nginx
+/// or dropbear for its request timeout and then for the peer's half of the
+/// close, kept the table at the brim and every other new connection was
+/// reset at the accept.
+const MAX_CONV: usize = 256;
+/// The indices below this are netfs's to give out, one per `clone` (its
+/// CLONE_CONVS); the others are given out here, to accepted connections
+/// ([`hand_off`]). Both gave out any index once: a connection accepted
+/// while another process's REQ_CLONE was on its way got the index of that
+/// clone, and one of the two read the other's hangup (issue #887).
+const CLONE_CONVS: usize = 128;
 const FILE_IO: usize = 2048;
 const DHCP_POLLS: usize = 3000;
 /// Minimum clock advance per poll (when not a whole millisecond went by); the
@@ -791,7 +798,7 @@ fn handle_clone(
     owner: u32,
 ) {
     let i = conv as usize;
-    if i >= MAX_CONV {
+    if i >= CLONE_CONVS {
         return;
     }
     release_conv(convs, sockets, lingering, i);
@@ -1739,9 +1746,9 @@ fn force_free_orphan(
 /// Move a connection whose handshake is done, socket `h` of listener `l`,
 /// to a free conv and tell the listener's user; the caller checks first
 /// that the listener's queue has room ([`queue_full`]). False when every
-/// index is a live session; the caller resets the connection and the port
-/// stays answerable (keeping it on the listener instead left no Listen
-/// socket and dropped every later SYN, CI #1164).
+/// index for accepted connections is a live session; the caller resets the
+/// connection and the port stays answerable (keeping it on the listener
+/// instead left no Listen socket and dropped every later SYN, CI #1164).
 fn hand_off(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
@@ -1764,14 +1771,14 @@ fn hand_off(
     if queue_full(convs, l) {
         return false;
     }
-    let slot = (0..MAX_CONV).find(|&n| matches!(convs[n].kind, Kind::Empty));
+    let slot = (CLONE_CONVS..MAX_CONV).find(|&n| matches!(convs[n].kind, Kind::Empty));
     let n = match slot {
         Some(n) => n,
         None => {
             // No free index: reclaim the oldest accepted connection nobody
             // took that is not a live session; if every index is one, this
             // connection is the one reset.
-            let victim = (0..MAX_CONV).find(|&n| {
+            let victim = (CLONE_CONVS..MAX_CONV).find(|&n| {
                 convs[n].from_accept
                     && !convs[n].held
                     && !convs[n].connected
@@ -2511,7 +2518,7 @@ fn main() -> ! {
             if text != convs_text_last || now - convs_text_sent_at >= CONVS_RESEND {
                 // In pieces of what one reply carries, `status` the piece's
                 // offset, CONVS_LAST on the last: netfs starts the table
-                // over at 0 (a full table's text is 14 KiB).
+                // over at 0 (a full table's text is some 40 KiB).
                 let b = text.as_bytes();
                 let mut off = 0;
                 loop {

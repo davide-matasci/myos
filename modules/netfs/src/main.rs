@@ -103,7 +103,12 @@ const RING: usize = 128; /* SSH writev/kex burst; was 32 — riscv EIO */
 /// #574: EIO on a listener's second `socket()`, two conversations into
 /// the smoke); now they wait for netd's next read (`with_ring_room`).
 const RING_WAIT_NS: u64 = 5_000_000_000;
-const MAX_CONV: usize = 128; /* netd's, see its MAX_CONV */
+const MAX_CONV: usize = 256; /* netd's, see its MAX_CONV */
+/// The indices below this are given out here, one per `clone`
+/// (`alloc_conv`); the others by netd, to the connections it accepts (its
+/// CLONE_CONVS): with one owner to each, a `clone` and an accept at the
+/// same time never get the same index (issue #887).
+const CLONE_CONVS: usize = 128;
 /// Per-conversation RX staging. Cert chains exceed 512; drop = TLS timeout.
 const DATA_CAP: usize = 32768;
 /// TCP bytes a conv's writers may have queued in netd at once: a write
@@ -116,8 +121,10 @@ const NDB_CAP: usize = 512;
 /// `/net/ifaddrs`: a line per address of each interface.
 const IFADDRS_CAP: usize = 1024;
 /// `/net/convs`: netd's table, a line per index in use and per handshake
-/// in progress (128 + 64 lines of up to 80 bytes).
-const CONVS_CAP: usize = 16384;
+/// in progress (256 + 64 lines of up to 130 bytes, more with IPv6
+/// addresses: what does not fit is cut, never a `clone`'s index, which
+/// `alloc_conv` looks for).
+const CONVS_CAP: usize = 49152;
 
 #[derive(Clone, Copy)]
 struct Msg {
@@ -236,7 +243,7 @@ struct Conv {
     /// would run past the end moves what is left to the front first).
     data_off: u16,
     data_len: u16,
-    /// `DATA_CAP` bytes once the first append grows it: 128 slots' worth
+    /// `DATA_CAP` bytes once the first append grows it: 256 slots' worth
     /// in the module's static would not fit the 4 MiB a module may be.
     data: Vec<u8>,
     /// Drained bytes not yet returned to netd as REQ_CREDIT.
@@ -711,10 +718,11 @@ fn accept_ready(c: &Conv) -> bool {
     seq.is_some_and(|seq| seq != c.taken)
 }
 
+/// A slot for a `clone`, of the indices that are netfs's to give out.
 fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
     let convs = &mut st.convs;
     // First pass: truly free slots.
-    for i in 0..MAX_CONV {
+    for i in 0..CLONE_CONVS {
         if !convs[i].used {
             convs[i] = Conv {
                 used: true,
@@ -741,8 +749,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
     }
     // Second pass: reclaim peer-hangup slots with no pending RX (client forgot
     // ctl hangup). Skip `closing` — those still await netd's CLOSE ack.
-    // Without reclaim, curl after https can starve at MAX_CONV.
-    for i in 0..MAX_CONV {
+    // Without reclaim, curl after https can starve at CLONE_CONVS.
+    for i in 0..CLONE_CONVS {
         let c = &convs[i];
         if c.used
             && !c.closing
@@ -781,7 +789,7 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
     // netd (cloning, closing).
     if st.table_complete {
         let listed = listed_indices(&st.table[..st.table_len as usize]);
-        for i in 0..MAX_CONV {
+        for i in 0..CLONE_CONVS {
             let c = &convs[i];
             if !c.used
                 || c.cloning
@@ -997,9 +1005,10 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
     // (closing still true) → dropbear Child then banner write EIO.
     // Do NOT wipe a live (!closing) client clone — that races HTTPS/curl.
     // A conversation netd accepted (its CLONE_OK names the protocol) always
-    // reinstalls: netd frees an index a process took only on that process's
-    // REQ_CLOSE, so a used slot it names again is one nobody opened, left
-    // with the hangup of a connection that died before anyone accepted it.
+    // reinstalls: its index is netd's to give out, never a `clone`'s, and
+    // netd frees one a process took only on that process's REQ_CLOSE, so a
+    // used slot it names again is one nobody opened, left with the hangup
+    // of a connection that died before anyone accepted it.
     if typ == REP_CLONE_OK {
         if conv as usize >= MAX_CONV {
             return;
@@ -1565,7 +1574,8 @@ fn teardown_conv(st: &mut State, id: u16) {
     if !enqueue_req(&mut st.req, REQ_CLOSE, id, st.convs[i].proto, &[]) {
         // Ring full: the close goes out when netd has taken a request
         // (`retry_closes`); until then the slot is used+hangup, which the
-        // second-pass reclaim may take (clone's drop_conv then cleans netd).
+        // second-pass reclaim may take if it is a `clone`'s (whose
+        // drop_conv then cleans netd).
         st.convs[i].close_pending = true;
         return;
     }
