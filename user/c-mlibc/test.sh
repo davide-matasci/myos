@@ -50,6 +50,7 @@ t -t tap,netfs,mlibc,multihome mlibc_multihome $MLIBC/multihome_smoke
 t -t tap,netfs,mlibc,multihome_clock mlibc_multihome_clock mlibc_run multihome_clock
 t -t fs,mlibc,uio mlibc_uio $MLIBC/uio_smoke
 t -t sched,mlibc,pthread mlibc_pthread $MLIBC/pthread_smoke --timing mlibc_pthread
+t -t sched,events,mlibc,pthread_nonblock mlibc_pthread_nonblock $MLIBC/pthread_smoke nonblock
 t -t netfs,mlibc,netconv mlibc_netconv $MLIBC/netconv_smoke
 t -t netfs,mlibc,ipv6 mlibc_ipv6 $MLIBC/ipv6_smoke
 t -t net,netfs,mlibc,ipv6_dns mlibc_ipv6_dns $MLIBC/ipv6_smoke dns

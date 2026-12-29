@@ -364,7 +364,7 @@ static void sock_publish(struct myos_sock *s) {
 /* The same for an fd the process had already (sock_adopt), which another
  * thread may be adopting too: the first one's socket is the fd's, and a
  * later one is dropped for it. The fd's O_NONBLOCK is the socket's from here
- * on (un_adopt), so that only the first one's clears it in fdio.c's mask. */
+ * on (un_adopt), so that only the first one's clears it in fdio.c's flags. */
 static struct myos_sock *sock_publish_adopted(struct myos_sock *s) {
     struct myos_sock *had = NULL;
     int fd = s->data_fd;
@@ -2614,7 +2614,7 @@ ssize_t myos_socket_dgram_write(int fd, const void *buf, size_t cnt) {
  * or a record socket as its ctl says, connected or a listener as its
  * status says. Its names are not known (getsockname: unnamed).
  * An adopted fd's O_NONBLOCK: a duplicate made in this process has the
- * flag of the fd it was made from in fdio.c's mask (dup_nonblock, proc.c),
+ * flag of the fd it was made from in fdio.c's flags (dup_nonblock, proc.c),
  * and once adopted in the table, where fcntl changes it. */
 static struct myos_sock *un_adopt(int fd, const char *rest) {
     char path[64];

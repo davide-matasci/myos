@@ -136,7 +136,10 @@ a socket non-blocking and read a duplicate of it until `EAGAIN` (tokio's
 signal pipe). A change after that reaches the one fd it is made on, where
 POSIX has it reach every duplicate. `ioctl(FIONBIO)` sets the same flag
 with mlibc (newlib has no such request). The test is `unix_dup`
-(`user/c/unix_smoke.c`).
+(`user/c/unix_smoke.c`). The flags are a byte per fd, so that threads
+changing different fds' never write the same one, and a close clears its
+fd's before the kernel closes it, when the number may already be another
+thread's (`pthread_nonblock`, `user/c/pthread_smoke.c`).
 
 The library's table of sockets is the process's, shared by its threads
 without a lock: `read`, `write` and `close` are also called from signal
