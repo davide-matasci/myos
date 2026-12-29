@@ -3,7 +3,8 @@
 [myos-packages](https://github.com/my2791/myos-packages) owns the optional
 applications, libraries, guest tests and versioned releases. The OS owns
 the image, system mirror, installer, launcher and package file format.
-On a fresh system, `get-myos` uses the latest app release automatically.
+On a fresh system, `get-myos` uses the app release GitHub marks as
+[Latest](https://github.com/my2791/myos-packages/releases/latest).
 
 ```sh
 get-myos coreutils ripgrep
@@ -16,6 +17,11 @@ that uses the app index fetches it from myos-packages and saves the new
 mirror. Migration itself leaves installed apps alone. Other saved mirrors
 stay in use.
 
+If you installed an image program such as `curl` as an app, `--sync` may
+report `not in the index: curl` after migration. Run `get-myos -d curl`
+to remove the duplicate app, then retry `get-myos --sync`. The image's
+`curl` stays installed.
+
 To pin a [release](https://github.com/my2791/myos-packages/releases),
 replace TAG with its full `packages-...` tag. Use `-u -l` to refresh and
 list the index without upgrading installed apps, or `-u` to upgrade them.
@@ -25,7 +31,7 @@ mirror=https://github.com/my2791/myos-packages/releases/download/TAG
 get-myos -m "$mirror" -u -l
 ```
 
-To follow the latest release again, switch back to the default app mirror.
+To follow GitHub's Latest selection again, switch back to the default app mirror.
 
 ```sh
 get-myos -m https://github.com/my2791/myos-packages/releases/latest/download -u -l
@@ -64,8 +70,12 @@ and `pkgtools.c`, the download, tar and gzip code it shares with
 
 ### Installing
 
-`get-myos` keeps the mirror's index in `ROOT/.get-myos/`; `-u` refreshes
-it. Each package's tarball is streamed from `curl` through gunzip and tar
+`get-myos` caches the mirror's index in `ROOT/.get-myos/`. If the default
+mirror moves to a new release, a changed archive can fail with
+`checksum mismatch`. Run `get-myos -u -l` to refresh the index without
+upgrading installed apps, then retry the install.
+
+Each package's tarball is streamed from `curl` through gunzip and tar
 into `ROOT/.<name>-<version>.new/`, never stored (in `/tmp` it would take
 the kernel heap a second time). Only when the SHA-256 matches the index
 does the directory become `ROOT/<name>-<version>/`. What is unpacked
