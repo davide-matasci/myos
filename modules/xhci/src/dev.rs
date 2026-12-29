@@ -724,8 +724,10 @@ pub fn isoch_queue(c: &Controller, s: &Slot, dev: &mut Device, address: u8, data
             core::ptr::copy_nonoverlapping(data[at..].as_ptr(), va, len);
         }
         dma::clean(c.dma, va, len.max(1));
-        hc::enqueue_isoch(ep, phys, len);
+        // Counted before it is there for the controller to send, as
+        // `Pending::arm`.
         p.iso_queued.fetch_add(1, Ordering::Release);
+        hc::enqueue_isoch(ep, phys, len);
         at += len;
     }
     hc::ring_doorbell(c, slot, dci_of(address) as u8);

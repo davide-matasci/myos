@@ -223,6 +223,11 @@ impl Pending {
         self.active.store(false, Ordering::Release);
     }
 
+    /// The record ready for the TD about to go on the ring. Before its
+    /// first TRB, not after the last: a controller still running the
+    /// endpoint (it just completed the TD before) takes a TRB as soon as
+    /// it is there, without the doorbell, and the handler drops an event
+    /// for a record that is not `active`.
     pub fn arm(&self, td_start: usize, td_trbs: usize, total: usize) {
         self.td_start.store(td_start as u32, Ordering::Relaxed);
         self.td_trbs.store(td_trbs as u32, Ordering::Relaxed);
@@ -670,7 +675,7 @@ pub fn ring_doorbell(c: &Controller, slot: u8, dci: u8) {
 
 /// Enqueue a TD of Normal TRBs moving `len` bytes at `phys` (chained, every
 /// TRB below 64 KiB and inside one 64 KiB region, the last with IOC, all
-/// with ISP) and arm `pending`, the endpoint's record. The caller holds
+/// with ISP), `pending`, the endpoint's record, armed first. The caller holds
 /// the device's lock and rings the doorbell.
 pub fn enqueue_normal(ep: &mut Endpoint, pending: &Pending, phys: u64, len: usize) -> Result<(), i32> {
     let mut chunks: [(u64, usize); 8] = [(0, 0); 8];
@@ -691,6 +696,7 @@ pub fn enqueue_normal(ep: &mut Endpoint, pending: &Pending, phys: u64, len: usiz
         }
     }
     let start = if ep.ring.enq == TRBS - 1 { 0 } else { ep.ring.enq };
+    pending.arm(start, n, len);
     for (i, &(p, take)) in chunks[..n].iter().enumerate() {
         let mut t = transfer::Normal::new();
         t.set_data_buffer_pointer(p)
@@ -704,7 +710,6 @@ pub fn enqueue_normal(ep: &mut Endpoint, pending: &Pending, phys: u64, len: usiz
         }
         ep.ring.push(t.into_raw());
     }
-    pending.arm(start, n, len);
     Ok(())
 }
 
@@ -722,6 +727,9 @@ pub fn enqueue_control(
 ) {
     let to_host = request_type & 0x80 != 0;
     let start = if ep.ring.enq == TRBS - 1 { 0 } else { ep.ring.enq };
+    // Bytes counted: the data stage only (the setup TRB's 8 are immediate
+    // and the event for the status stage reports 0 residual).
+    pending.arm(start, if len == 0 { 2 } else { 3 }, usize::from(len));
     let mut setup = transfer::SetupStage::new();
     setup
         .set_request_type(request_type)
@@ -737,7 +745,6 @@ pub fn enqueue_control(
             transfer::TransferType::Out
         });
     ep.ring.push(setup.into_raw());
-    let mut n = 2;
     if len != 0 {
         let mut data = transfer::DataStage::new();
         data.set_data_buffer_pointer(phys)
@@ -745,7 +752,6 @@ pub fn enqueue_control(
             .set_direction(if to_host { transfer::Direction::In } else { transfer::Direction::Out })
             .set_interrupt_on_short_packet();
         ep.ring.push(data.into_raw());
-        n = 3;
     }
     let mut status = transfer::StatusStage::new();
     // The status stage runs against the data stage's direction (IN when
@@ -755,9 +761,6 @@ pub fn enqueue_control(
     }
     status.set_interrupt_on_completion();
     ep.ring.push(status.into_raw());
-    // Bytes counted: the data stage only (the setup TRB's 8 are immediate
-    // and the event for the status stage reports 0 residual).
-    pending.arm(start, n, usize::from(len));
 }
 
 /// Bring the controller at `mmio` up: BIOS handoff, reset, the device
