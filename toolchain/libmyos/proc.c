@@ -51,8 +51,11 @@ int __myos_dup2(int oldfd, int newfd) {
         return -1;
     }
     if (oldfd != newfd) {
-        /* What newfd was is closed: a socket of the table goes with it. */
+        /* What newfd was is closed, and what the library keeps of it goes
+         * too, as in __myos_close. */
         myos_socket_on_close(newfd);
+        __myos_dir_closed(newfd);
+        myos_evfd_on_close(newfd);
         dup_nonblock(oldfd, newfd);
     }
     return newfd;
