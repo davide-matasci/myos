@@ -26,8 +26,10 @@
  * ends it with EBADF, and the next listener on its number keeps its
  * connections. A unix listener shut down by a process it is shared with
  * hands out what is queued, then ends the other's accept() with EINVAL,
- * and takes no more connections. An open of `data` that fails for want of an fd, or that comes as the last fd closes, does
- * not end a conversation with an fd open on it. Prints
+ * and takes no more connections; the process that shut it down gets the
+ * same. An open of `data` that fails for want of an fd, or that comes as
+ * the last fd closes, does not end a conversation with an fd open on it.
+ * Prints
  * [ OK ] netconv.
  */
 #include <arpa/inet.h>
@@ -644,6 +646,33 @@ static int unix_shut(int queued) {
     return bad;
 }
 
+/* The process that shuts a unix listener down drains it itself, by the fd
+ * it shut down or by a copy the library has not seen yet. */
+static int unix_shut_drained(int by_copy) {
+    int l = family_listener(AF_UNIX), c = family_connect(AF_UNIX, l), a = l, s;
+    struct pollfd p = { l, POLLIN, 0 };
+    if (c < 0 || shutdown(l, SHUT_RDWR) != 0 || (by_copy && (a = dup(l)) < 0)) {
+        return fail("a unix listener to shut down and drain");
+    }
+    if (poll(&p, 1, 0) != 1 || !(p.revents & POLLIN)) {
+        return fail("poll of a unix listener shut down with one queued");
+    }
+    if ((s = accept(a, NULL, NULL)) < 0 || !carries(c, s) || !carries(s, c)) {
+        return fail("accept of what was queued on a unix listener shut down here");
+    }
+    close(s);
+    close(c);
+    errno = 0;
+    if ((s = accept(a, NULL, NULL)) >= 0 || errno != EINVAL) {
+        return fail("accept on a unix listener shut down here and drained");
+    }
+    if (by_copy) {
+        close(a);
+    }
+    close(l);
+    return 0;
+}
+
 static int all_fds[4096];
 static volatile int hogging;
 
@@ -951,7 +980,8 @@ int main(void) {
     if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number() | stale_offer()
         | shared_listener() | accept_without_fd(AF_INET) | accept_without_fd(AF_UNIX)
         | listened_twice() | closed | closed_under_accept(AF_UNIX)
-        | unix_shut(0) | unix_shut(1)) {
+        | unix_shut(0) | unix_shut(1)
+        | unix_shut_drained(0) | unix_shut_drained(1)) {
         return 1;
     }
     printf("[ OK ] netconv\n");

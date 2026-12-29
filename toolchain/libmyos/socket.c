@@ -1504,12 +1504,14 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
         errno = EOPNOTSUPP;
         return -1;
     }
+    if (l.s.family == AF_UNIX) {
+        /* Whatever the state here: one shut down has its queue still, and
+         * netfs knows what is no listener. */
+        return un_accept(&l, addr, addrlen);
+    }
     if (l.s.state != SOCK_LISTENING) {
         errno = EINVAL;
         return -1;
-    }
-    if (l.s.family == AF_UNIX) {
-        return un_accept(&l, addr, addrlen);
     }
     if (gettimeofday(&start, NULL) != 0) {
         errno = EIO;
@@ -1663,7 +1665,9 @@ int __myos_shutdown(int sockfd, int how) {
         return 0;
     }
     hangup_sock(s);
-    s->state = SOCK_OPEN;
+    if (s->family != AF_UNIX || s->state != SOCK_LISTENING) {
+        s->state = SOCK_OPEN;
+    } /* else what is queued is there to accept still */
     return 0;
 }
 
