@@ -311,6 +311,30 @@ static int un_listener(const char *name) {
     return fd;
 }
 
+static int un_connect(const char *name);
+
+/* A listener shut down by another process than the one in accept: EINVAL
+ * there, and no more connections. */
+static void un_shut(void) {
+    int ls = un_listener("@linux-shut"), st = -1, tries = 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        _exit(accept(ls, NULL, NULL) >= 0 || errno != EINVAL);
+    }
+    usleep(500 * 1000);
+    check(ls >= 0 && shutdown(ls, SHUT_RDWR) == 0, "AF_UNIX shutdown of a listener");
+    while (waitpid(pid, &st, WNOHANG) == 0 && tries++ < 50) {
+        usleep(100 * 1000);
+    }
+    if (tries > 50) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &st, 0);
+    }
+    check(st == 0, "AF_UNIX accept on a listener another process shut down: EINVAL");
+    check(un_connect("@linux-shut") < 0 && errno == ECONNREFUSED, "AF_UNIX connect to a listener shut down");
+    close(ls);
+}
+
 static int un_connect(const char *name) {
     struct sockaddr_un a;
     socklen_t len = un_addr(&a, name);
@@ -676,6 +700,7 @@ static void check_unix_sockets(void) {
     close(sfd);
     close(fd);
     close(ls);
+    un_shut();
     const char *e = pass_fds();
     check(e == NULL, e != NULL ? e : "SCM_RIGHTS");
     e = memfd_seals();

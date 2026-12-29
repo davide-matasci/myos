@@ -1292,6 +1292,10 @@ static int un_accept(struct listener *l, struct sockaddr *addr, socklen_t *addrl
     for (;;) {
         unsigned short id;
         unsigned seq;
+        char status[STATUS_LINE];
+        /* Shut down, by a process it is shared with? Asked first: what is
+         * queued by then is handed out still, and nothing comes after. */
+        int shut = listener_status(&l->s, status, sizeof status) == 0 && strcmp(status, "announced") != 0;
         int r = un_offer(&l->s, &id, &seq);
         if (!listener_open(l)) {
             return -1;
@@ -1308,6 +1312,10 @@ static int un_accept(struct listener *l, struct sockaddr *addr, socklen_t *addrl
                 return fd;
             }
             continue; /* another accept() took it: the next one */
+        }
+        if (shut) {
+            errno = EINVAL;
+            return -1;
         }
         if (l->s.nonblock) {
             errno = EAGAIN;

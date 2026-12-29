@@ -24,8 +24,9 @@
  * the connection waits for the next one, TCP or unix, also when another
  * thread takes the fd that was free; a listener closed under an accept()
  * ends it with EBADF, and the next listener on its number keeps its
- * connections. An open of `data`
- * that fails for want of an fd, or that comes as the last fd closes, does
+ * connections. A unix listener shut down by a process it is shared with
+ * hands out what is queued, then ends the other's accept() with EINVAL,
+ * and takes no more connections. An open of `data` that fails for want of an fd, or that comes as the last fd closes, does
  * not end a conversation with an fd open on it. Prints
  * [ OK ] netconv.
  */
@@ -566,6 +567,83 @@ static int family_connect(int family, int l) {
     return c < 0 || connect(c, (struct sockaddr *)&sun, sizeof sun) < 0 || poll(&p, 1, 5000) != 1 ? -1 : c;
 }
 
+/* A process that accepts from unix listener `l`, once it can read a byte
+ * of `go`, and answers on what it gets: 0 when that were `want` connections
+ * and then EINVAL. */
+static pid_t accepts_until_shut(int l, int go, int want) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        char b;
+        int s, n = 0;
+        if (read(go, &b, 1) != 1) {
+            _exit(2);
+        }
+        while ((s = accept(l, NULL, NULL)) >= 0) {
+            n += read(s, &b, 1) == 1 && write(s, &b, 1) == 1;
+            close(s);
+        }
+        _exit(errno == EINVAL && n == want ? 0 : 1);
+    }
+    return pid;
+}
+
+/* A unix listener shut down by another process than the one that accepts,
+ * which waits already (`queued` 0) or has a connection to take first. */
+static int unix_shut(int queued) {
+    struct sockaddr_un sun = { .sun_family = AF_UNIX, .sun_path = "/tmp/netconv" };
+    int l = family_listener(AF_UNIX), go[2], c = -1, st = -1, tries = 0, bad = 0, next;
+    struct pollfd p = { l, POLLIN, 0 };
+    char b = 'x';
+    pid_t pid;
+    if (l < 0 || pipe(go) < 0 || (queued && (c = family_connect(AF_UNIX, l)) < 0)
+        || (pid = accepts_until_shut(l, go[0], queued)) < 0) {
+        return fail("a unix listener to shut down");
+    }
+    if (!queued) {
+        (void)write(go[1], &b, 1);
+        usleep(500 * 1000);
+    }
+    if (shutdown(l, SHUT_RDWR) != 0) {
+        return fail("shutdown of a unix listener");
+    }
+    if (queued) {
+        (void)write(go[1], &b, 1);
+        p.fd = c;
+        if (write(c, "q", 1) != 1 || poll(&p, 1, 5000) != 1 || read(c, &b, 1) != 1 || b != 'q') {
+            bad = fail("a connection queued on a unix listener shut down");
+        }
+        close(c);
+        p.fd = l;
+    }
+    while (waitpid(pid, &st, WNOHANG) == 0 && tries++ < 50) {
+        usleep(100 * 1000);
+    }
+    if (tries > 50) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &st, 0);
+    }
+    if (st != 0) {
+        printf("[ FAIL ] netconv unix accept on a listener shut down: status %#x\n", st);
+        bad = 1;
+    }
+    if (poll(&p, 1, 0) != 1) {
+        bad = fail("poll of a unix listener shut down");
+    }
+    c = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(c, (struct sockaddr *)&sun, sizeof sun) == 0 || errno != ECONNREFUSED) {
+        bad = fail("a connection to a unix listener shut down");
+    }
+    close(c);
+    if ((next = family_listener(AF_UNIX)) < 0) {
+        bad = fail("the name of a unix listener shut down");
+    }
+    close(next);
+    close(go[0]);
+    close(go[1]);
+    close(l);
+    return bad;
+}
+
 static int all_fds[4096];
 static volatile int hogging;
 
@@ -872,7 +950,8 @@ int main(void) {
     }
     if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number() | stale_offer()
         | shared_listener() | accept_without_fd(AF_INET) | accept_without_fd(AF_UNIX)
-        | listened_twice() | closed | closed_under_accept(AF_UNIX)) {
+        | listened_twice() | closed | closed_under_accept(AF_UNIX)
+        | unix_shut(0) | unix_shut(1)) {
         return 1;
     }
     printf("[ OK ] netconv\n");

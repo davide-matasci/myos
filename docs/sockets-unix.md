@@ -35,7 +35,9 @@ The `ctl` commands:
   (`N.SEQ`). With no listener or a full queue the write fails.
 - **`pair`** makes a second conversation connected to this one and queues
   it on this one's `listen` (`socketpair`).
-- **`hangup`** ends the connection both ways (`shutdown`).
+- **`hangup`** ends the connection both ways (`shutdown`). A listener
+  takes no more connections and its name is free; `accept` hands out those
+  queued before, then fails with `EINVAL`, in every process that has it.
 - **`seqpacket`**, written before `announce`, `connect` or `pair`, makes
   the conversation keep records.
 - **`rights FD...`** passes the writer's fds with the next write of

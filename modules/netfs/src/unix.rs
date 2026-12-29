@@ -14,7 +14,8 @@
 //!   its `data`, which does not open before;
 //! - `pair`: a second conversation connected to this one, offered through
 //!   this one's `listen` the same way (`socketpair`);
-//! - `hangup`: close the connection both ways (`shutdown`);
+//! - `hangup`: close the connection both ways (`shutdown`), or stop
+//!   listening;
 //! - `seqpacket`: before it is announced, connected or paired, make the
 //!   conversation keep records (`SOCK_SEQPACKET`): each write is one,
 //!   taken whole or refused (a record larger than [`RECORD_MAX`] is
@@ -95,8 +96,8 @@ enum State {
     Open,
     Listening,
     Connected,
-    /// The peer is gone, or `hangup` was written: no more writes; what is
-    /// buffered can still be read.
+    /// The peer is gone, or `hangup` was written: no more writes, or no
+    /// more connections; what is buffered can still be read, or accepted.
     Hangup,
 }
 
@@ -287,14 +288,15 @@ fn link(convs: &mut Vec<Conv>, a: u16, b: u16) {
     changed(convs, b);
 }
 
-/// End `id`'s connection: both ends see `hangup`.
+/// End `id`'s connection: both ends see `hangup`. A listener gets no more
+/// and gives its name back; those queued on it are still there to accept.
 fn disconnect(convs: &mut Vec<Conv>, id: u16) {
     if let Some(peer) = convs[id as usize].peer.take() {
         convs[peer as usize].peer = None;
         convs[peer as usize].state = State::Hangup;
         changed(convs, peer);
     }
-    if convs[id as usize].state == State::Connected {
+    if matches!(convs[id as usize].state, State::Connected | State::Listening) {
         convs[id as usize].state = State::Hangup;
     }
     changed(convs, id);

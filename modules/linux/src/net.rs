@@ -1238,14 +1238,16 @@ fn accept_held(conv: String, s: Sock, addr: usize, alen: usize, flags: usize) ->
     }
     loop {
         let mut offer = None;
-        // Or no listener, shut down perhaps by a process it is shared with.
+        // Or no listener, shut down perhaps by a process it is shared with:
+        // asked first, for a unix one still offers what was queued by then.
         let mut ready = || {
+            let listening = state(&conv) == State::Listening;
             offer = if s.unix.is_some() {
                 unix_offer(&conv).map(|(id, seq)| (id, None, seq))
             } else {
                 tcp_offer(&conv)
             };
-            offer.is_some() || state(&conv) != State::Listening
+            offer.is_some() || !listening
         };
         if !ready() {
             if s.nonblock {
