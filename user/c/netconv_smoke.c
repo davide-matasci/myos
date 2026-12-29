@@ -62,6 +62,8 @@
 #define SHARED 60
 /* Connections accepted while another thread takes the one fd free. */
 #define HOGGED 20
+/* TCP listeners closed under an accept(), which finds out at any point. */
+#define CLOSED 4
 
 static int fail(const char *what) {
     printf("[ FAIL ] netconv %s (errno %d)\n", what, errno);
@@ -864,9 +866,13 @@ int main(void) {
         return 1;
     }
     /* All, whichever fails. */
+    int closed = 0;
+    for (int i = 0; i < CLOSED; i++) {
+        closed |= closed_under_accept(AF_INET);
+    }
     if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number() | stale_offer()
         | shared_listener() | accept_without_fd(AF_INET) | accept_without_fd(AF_UNIX)
-        | listened_twice() | closed_under_accept(AF_INET) | closed_under_accept(AF_UNIX)) {
+        | listened_twice() | closed | closed_under_accept(AF_UNIX)) {
         return 1;
     }
     printf("[ OK ] netconv\n");

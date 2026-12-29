@@ -1511,10 +1511,12 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
      * nobody has accepted; netfs reports POLLIN then. */
     for (;;) {
         char status[STATUS_LINE] = "";
-        if (listener_status(&l.s, status, sizeof status) < 0 && accept_must_end()) {
+        int r = listener_status(&l.s, status, sizeof status);
+        /* First: closed, its status may well have failed to read. */
+        if (!listener_open(&l)) {
             return -1;
         }
-        if (!listener_open(&l)) {
+        if (r < 0 && accept_must_end()) {
             return -1;
         }
         if (status[0] != '\0' && strncmp(status, "listening", 9) != 0 && strncmp(status, "accepted ", 9) != 0) {
