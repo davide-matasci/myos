@@ -198,6 +198,10 @@ t -t netfs,signal loopback_signals $SMOKES/loopback_smoke signals
 # takes them; `announce` refuses a word that is not an option and takes its
 # options after any blank (loopback_smoke.c).
 t -t netfs,reuseport loopback_reuseport $SMOKES/loopback_smoke reuseport
+# The library's table of sockets with several threads in it (issue #824):
+# sockets made at once each have an entry, a duplicate that threads first
+# use at once has a single one, gone with its close (loopback_smoke.c).
+t -t netfs,sched loopback_threads $SMOKES/loopback_smoke threads
 # IPv6: the interfaces' addresses (SLAAC from QEMU's router), the text
 # forms and lookups, TCP and UDP over ::1, an AF_INET6 socket on :: with
 # IPv4 peers and with IPV6_V6ONLY beside an AF_INET one, ICMPv6's port

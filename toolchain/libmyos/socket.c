@@ -84,7 +84,6 @@ struct ep {
 };
 
 struct myos_sock {
-    int used;
     int state;
     int type;       /* SOCK_STREAM / SOCK_DGRAM / SOCK_SEQPACKET (AF_UNIX) */
     int data_fd;    /* returned to the app; /net/.../data */
@@ -117,13 +116,19 @@ struct myos_sock {
 #define SHUT_RD_BIT 1
 #define SHUT_WR_BIT 2
 
+/* The sockets, which of them are taken, and the one of each fd (every read
+ * and write of a program with sockets looks its fd up). A program's threads
+ * share them with no lock: read, write and close are called from signal
+ * handlers and in a fork's child, where a lock another holds is never let
+ * go. A socket is taken (sock_alloc) by one thread, which fills it in and
+ * only then gives it to its fd (sock_publish, sock_publish_adopted). */
 static struct myos_sock socks[MYOS_MAX_SOCKS];
-/* The fds of UDP sockets: read and write are theirs (dgram_read/write),
- * a look up that every read and write of a program with sockets makes. */
-static unsigned char dgram_fds[MYOS_MAX_SOCKS];
+static int sock_taken[MYOS_MAX_SOCKS];
+static struct myos_sock *sock_of[MYOS_MAX_SOCKS];
 
-static int is_dgram(int fd) {
-    return fd >= 0 && fd < MYOS_MAX_SOCKS && dgram_fds[fd];
+/* A UDP socket: read and write are its own (dgram_read/write). */
+static int is_dgram(const struct myos_sock *s) {
+    return s != NULL && s->type == SOCK_DGRAM;
 }
 
 static int udp_bind(struct myos_sock *s, const struct ep *ep);
@@ -308,16 +313,10 @@ static void ep_from_hdr(const unsigned char *in, struct ep *ep) {
 }
 
 static struct myos_sock *sock_by_fd(int fd) {
-    int i;
-    if (fd < 0) {
+    if (fd < 0 || fd >= MYOS_MAX_SOCKS) {
         return NULL;
     }
-    for (i = 0; i < MYOS_MAX_SOCKS; i++) {
-        if (socks[i].used && socks[i].data_fd == fd) {
-            return &socks[i];
-        }
-    }
-    return NULL;
+    return __atomic_load_n(&sock_of[fd], __ATOMIC_ACQUIRE);
 }
 
 /* The socket of `fd` for a socket call: one of the table, or one this
@@ -327,12 +326,12 @@ static struct myos_sock *sock_lookup(int fd) {
     return s != NULL ? s : sock_adopt(fd);
 }
 
+/* A socket for the caller to fill in, not found by its fd yet. */
 static struct myos_sock *sock_alloc(void) {
     int i;
     for (i = 0; i < MYOS_MAX_SOCKS; i++) {
-        if (!socks[i].used) {
+        if (__atomic_exchange_n(&sock_taken[i], 1, __ATOMIC_ACQUIRE) == 0) {
             memset(&socks[i], 0, sizeof(socks[i]));
-            socks[i].used = 1;
             socks[i].data_fd = -1;
             socks[i].ctl_fd = -1;
             socks[i].hdata_fd = -1;
@@ -344,14 +343,43 @@ static struct myos_sock *sock_alloc(void) {
     return NULL;
 }
 
+/* Let go of a socket its fd does not have (any more). */
 static void sock_free(struct myos_sock *s) {
     if (s == NULL) {
         return;
     }
-    memset(s, 0, sizeof(*s));
     s->data_fd = -1;
     s->ctl_fd = -1;
     s->hdata_fd = -1;
+    __atomic_store_n(&sock_taken[s - socks], 0, __ATOMIC_RELEASE);
+}
+
+/* Give the finished socket `s` to its data_fd, just opened and so no other
+ * thread's: whatever the table still had for that number is of an fd closed
+ * behind the library's back. */
+static void sock_publish(struct myos_sock *s) {
+    sock_free(__atomic_exchange_n(&sock_of[s->data_fd], s, __ATOMIC_ACQ_REL));
+}
+
+/* The same for an fd the process had already (sock_adopt), which another
+ * thread may be adopting too: the first one's socket is the fd's, and a
+ * later one is dropped for it. The fd's O_NONBLOCK is the socket's from here
+ * on (un_adopt), so that only the first one's clears it in fdio.c's mask. */
+static struct myos_sock *sock_publish_adopted(struct myos_sock *s) {
+    struct myos_sock *had = NULL;
+    int fd = s->data_fd;
+    if (__atomic_compare_exchange_n(&sock_of[fd], &had, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        myos_fd_nonblock_clear(fd);
+        return s;
+    }
+    if (s->ctl_fd >= 0) {
+        close(s->ctl_fd);
+    }
+    if (s->hdata_fd >= 0) {
+        close(s->hdata_fd);
+    }
+    sock_free(s);
+    return had;
 }
 
 static int conv_path(char *out, size_t cap, const char *proto_path,
@@ -765,7 +793,7 @@ int myos_socket_poll_prepare(int fd, short events, short *now, short *kevents) {
     want_out = events & (POLLOUT | POLLWRNORM);
     *now = 0;
     *kevents = 0;
-    if (is_dgram(fd)) {
+    if (is_dgram(s)) {
         /* A datagram can be sent at any time; after SHUT_RD a read ends at
          * once. netfs adds POLLERR for an error to take. */
         *now = (want_out ? POLLOUT : 0) | ((s->shut & SHUT_RD_BIT) ? want_in : 0);
@@ -805,7 +833,7 @@ void myos_socket_poll_done(int fd, short events, short *revents) {
     short want_in;
     short want_out;
     short rev;
-    if (s == NULL || is_dgram(fd)) {
+    if (s == NULL || is_dgram(s)) {
         return;
     }
     want_in = events & (POLLIN | POLLPRI | POLLRDNORM);
@@ -870,8 +898,9 @@ static int hangup_sock(struct myos_sock *s) {
 }
 
 void myos_socket_on_close(int fd) {
-    struct myos_sock *s = sock_by_fd(fd);
-    if (s == NULL) {
+    struct myos_sock *s;
+    if (sock_by_fd(fd) == NULL
+        || (s = __atomic_exchange_n(&sock_of[fd], NULL, __ATOMIC_ACQ_REL)) == NULL) {
         return;
     }
     /* No ctl hangup here: the kernel fires the netfs release (hangup) when
@@ -879,16 +908,12 @@ void myos_socket_on_close(int fd) {
      * must not tear the connection down under the child). A listener
      * still holds its ctl fd: closing that tears nothing down (netfs acts
      * on the last data close only), it just stops leaking the fd. */
-    if (is_dgram(fd)) {
-        dgram_fds[fd] = 0;
-    }
     if (s->hdata_fd >= 0) {
         close(s->hdata_fd);
     }
     if (s->ctl_fd >= 0) {
         close(s->ctl_fd);
     }
-    s->data_fd = -1;
     sock_free(s);
 }
 
@@ -982,14 +1007,14 @@ int __myos_socket(int domain, int type, int protocol) {
     s->state = SOCK_OPEN;
     ep_any(s, &s->bound);
     ep_any(s, &s->local);
-    if (type == SOCK_DGRAM) {
-        if (data_fd >= MYOS_MAX_SOCKS || udp_open_hdata(s) < 0) {
-            close(data_fd);
-            errno = EMFILE;
-            return -1;
-        }
-        dgram_fds[data_fd] = 1;
+    if (type == SOCK_DGRAM && udp_open_hdata(s) < 0) {
+        close(ctl_fd);
+        close(data_fd);
+        sock_free(s);
+        errno = EMFILE;
+        return -1;
     }
+    sock_publish(s);
     return data_fd;
 }
 
@@ -1263,6 +1288,7 @@ static int un_take(struct myos_sock *s, unsigned short *id) {
 /* AF_UNIX: open conversation <id> (connected) as a socket fd of `type`. */
 static int un_open(unsigned short id, const char *name, int type) {
     char path[64];
+    int fd;
     struct myos_sock *s = sock_alloc();
     if (s == NULL) {
         errno = EMFILE;
@@ -1281,7 +1307,9 @@ static int un_open(unsigned short id, const char *name, int type) {
         errno = EIO;
         return -1;
     }
-    return s->data_fd;
+    fd = s->data_fd;
+    sock_publish(s);
+    return fd;
 }
 
 /* AF_UNIX accept: connections wait on the listener's queue in the kernel;
@@ -1600,6 +1628,7 @@ static int accept_from_status(struct myos_sock *ls, char *status,
         s->peer_set = 1;
         ep_put(s, &s->peer, addr, addrlen);
     }
+    sock_publish(s);
     return data_fd;
 }
 
@@ -1893,7 +1922,7 @@ int __myos_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
 
 ssize_t __myos_send(int sockfd, const void *buf, size_t len, int flags) {
     struct myos_sock *s = sock_lookup(sockfd);
-    if (is_dgram(sockfd)) {
+    if (is_dgram(s)) {
         return udp_send(s, buf, len, flags, NULL, 0);
     }
     (void)flags;
@@ -1945,7 +1974,7 @@ ssize_t __myos_recv(int sockfd, void *buf, size_t len, int flags) {
     ssize_t n;
     struct myos_sock *s = sock_lookup(sockfd);
     int restore = 0;
-    if (is_dgram(sockfd)) {
+    if (is_dgram(s)) {
         return udp_recv(s, buf, len, flags, NULL, NULL);
     }
     if (s != NULL && (flags & MSG_PEEK) && s->family != AF_UNIX && s->state == SOCK_CONNECTED) {
@@ -2045,12 +2074,12 @@ ssize_t __myos_sendmsg(int sockfd, const struct msghdr *msg, int flags) {
             return -1;
         }
     }
-    if (msg->msg_name != NULL && s != NULL && s->state != SOCK_CONNECTED && !is_dgram(sockfd)) {
+    if (msg->msg_name != NULL && s != NULL && s->state != SOCK_CONNECTED && !is_dgram(s)) {
         if (__myos_connect(sockfd, msg->msg_name, msg->msg_namelen) < 0) {
             return -1;
         }
     }
-    if (is_dgram(sockfd)) {
+    if (is_dgram(s)) {
         /* One datagram: the iovecs gathered (no fds on UDP). */
         size_t total = 0, off = 0, i;
         char *buf;
@@ -2142,7 +2171,7 @@ ssize_t __myos_recvmsg(int sockfd, struct msghdr *msg, int flags) {
     struct myos_sock *s = sock_lookup(sockfd);
     int restore = 0, fds[253], n = 0, kept, i;
     ssize_t r;
-    if (is_dgram(sockfd)) {
+    if (is_dgram(s)) {
         /* One datagram, scattered over the iovecs. */
         size_t total = 0, off = 0, k;
         char *buf;
@@ -2219,7 +2248,7 @@ ssize_t __myos_recvmsg(int sockfd, struct msghdr *msg, int flags) {
 ssize_t __myos_sendto(int sockfd, const void *buf, size_t len, int flags,
     const struct sockaddr *dest_addr, socklen_t addrlen) {
     struct myos_sock *s = sock_lookup(sockfd);
-    if (is_dgram(sockfd)) {
+    if (is_dgram(s)) {
         return udp_send(s, buf, len, flags, dest_addr, addrlen);
     }
     (void)flags;
@@ -2237,7 +2266,7 @@ ssize_t __myos_recvfrom(int sockfd, void *buf, size_t len, int flags,
     struct myos_sock *s;
     int restore = 0;
     s = sock_lookup(sockfd);
-    if (is_dgram(sockfd)) {
+    if (is_dgram(s)) {
         return udp_recv(s, buf, len, flags, src_addr, addrlen);
     }
     /* As __myos_recv: a peek leaves the bytes (mlibc's recv is a recvfrom
@@ -2566,30 +2595,27 @@ static ssize_t udp_recv(struct myos_sock *s, void *buf, size_t len, int flags,
 }
 
 ssize_t myos_socket_dgram_read(int fd, void *buf, size_t cnt) {
-    if (!is_dgram(fd)) {
+    struct myos_sock *s = sock_by_fd(fd);
+    if (!is_dgram(s)) {
         return -2;
     }
-    return udp_recv(sock_by_fd(fd), buf, cnt, 0, NULL, NULL);
+    return udp_recv(s, buf, cnt, 0, NULL, NULL);
 }
 
 ssize_t myos_socket_dgram_write(int fd, const void *buf, size_t cnt) {
-    if (!is_dgram(fd)) {
+    struct myos_sock *s = sock_by_fd(fd);
+    if (!is_dgram(s)) {
         return -2;
     }
-    return udp_send(sock_by_fd(fd), buf, cnt, 0, NULL, 0);
+    return udp_send(s, buf, cnt, 0, NULL, 0);
 }
 
 /* sock_adopt for a /net/unix conversation, `rest` its "N/data": a stream
  * or a record socket as its ctl says, connected or a listener as its
- * status says. Its names are not known (getsockname: unnamed). */
-/* An adopted fd's O_NONBLOCK: a duplicate made in this process has the
+ * status says. Its names are not known (getsockname: unnamed).
+ * An adopted fd's O_NONBLOCK: a duplicate made in this process has the
  * flag of the fd it was made from in fdio.c's mask (dup_nonblock, proc.c),
- * and from here on in the table, where fcntl changes it. */
-static void sock_take_nonblock(struct myos_sock *s, int fd) {
-    s->nonblock = myos_fd_nonblock_get(fd);
-    myos_fd_nonblock_clear(fd);
-}
-
+ * and once adopted in the table, where fcntl changes it. */
 static struct myos_sock *un_adopt(int fd, const char *rest) {
     char path[64];
     char buf[32];
@@ -2606,7 +2632,7 @@ static struct myos_sock *un_adopt(int fd, const char *rest) {
     s->conv = id;
     s->data_fd = fd;
     s->family = AF_UNIX;
-    sock_take_nonblock(s, fd);
+    s->nonblock = myos_fd_nonblock_get(fd);
     s->type = SOCK_STREAM;
     if (conv_path(path, sizeof path, s->proto_path, id, "ctl") >= 0 && (ctl = open(path, O_RDONLY)) >= 0) {
         n = read(ctl, buf, sizeof buf);
@@ -2624,7 +2650,7 @@ static struct myos_sock *un_adopt(int fd, const char *rest) {
             s->state = SOCK_LISTENING;
         }
     }
-    return s;
+    return sock_publish_adopted(s);
 }
 
 /* A socket fd this process got by exec (or in an SCM_RIGHTS message),
@@ -2633,7 +2659,7 @@ static struct myos_sock *un_adopt(int fd, const char *rest) {
  * TCP or unix status of "connected" or a listener's; a UDP socket's local
  * address and peer, asked of netd. What the process it came from kept to
  * itself (O_NONBLOCK, a TCP peer's address) is lost; a duplicate made in
- * this process keeps its O_NONBLOCK (sock_take_nonblock). NULL (errno
+ * this process keeps its O_NONBLOCK (un_adopt). NULL (errno
  * untouched) when the fd is no such socket. */
 static struct myos_sock *sock_adopt(int fd) {
     char link[32] = "/proc/self/fd/";
@@ -2645,7 +2671,7 @@ static struct myos_sock *sock_adopt(int fd) {
     ssize_t n;
     int saved = errno;
     int type;
-    if (fd < 0 || myos_u16_dec(link + 14, sizeof link - 14, (unsigned)fd) < 0) {
+    if (fd < 0 || fd >= MYOS_MAX_SOCKS || myos_u16_dec(link + 14, sizeof link - 14, (unsigned)fd) < 0) {
         return NULL;
     }
     n = readlink(link, path, sizeof path - 1);
@@ -2669,7 +2695,6 @@ static struct myos_sock *sock_adopt(int fd) {
     rest = path + 9;
     if (parse_clone_id(rest, strcspn(rest, "/"), &id) < 0
         || strcmp(rest + strcspn(rest, "/"), "/data") != 0
-        || (type == SOCK_DGRAM && fd >= MYOS_MAX_SOCKS)
         || (s = sock_alloc()) == NULL) {
         return NULL;
     }
@@ -2679,7 +2704,7 @@ static struct myos_sock *sock_adopt(int fd) {
     s->conv = id;
     s->data_fd = fd;
     s->type = type;
-    sock_take_nonblock(s, fd);
+    s->nonblock = myos_fd_nonblock_get(fd);
     /* A TCP one's family is not known (taken for AF_INET); a UDP one's is
      * its address's. */
     s->family = AF_INET;
@@ -2693,6 +2718,7 @@ static struct myos_sock *sock_adopt(int fd) {
                 s->state = SOCK_LISTENING;
             }
         }
+        s = sock_publish_adopted(s);
         errno = saved;
         return s;
     }
@@ -2717,7 +2743,7 @@ static struct myos_sock *sock_adopt(int fd) {
     if (s->peer_set) {
         s->state = SOCK_CONNECTED;
     }
-    dgram_fds[fd] = 1;
+    s = sock_publish_adopted(s);
     errno = saved;
     return s;
 }

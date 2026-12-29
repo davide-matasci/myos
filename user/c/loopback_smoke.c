@@ -72,6 +72,14 @@
  * becomes USER listens on a port of its own, and not, SO_REUSEPORT or
  * not, on the one this user's listener shares. Prints [ OK ] loopback
  * reuseport owner.
+ *
+ * `loopback_smoke threads`: the library's table of sockets with several
+ * threads in it (issue #824). Sockets made at the same moment are each in
+ * it: a read of one that is non-blocking and empty is EAGAIN (two threads
+ * used to take one entry, and the read of the socket that lost it was a
+ * null pointer's). A duplicate that threads use for the first time at the
+ * same moment is in it once: after its close, a file with its number is no
+ * socket. Prints [ OK ] loopback threads.
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -80,6 +88,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -114,6 +123,11 @@
 #define SIGNALS_SMALL 100
 #define SIGNALS_LARGE 4100
 #define SIGNALS_TOTAL ((long)SIGNALS_WRITES / 2 * (SIGNALS_SMALL + SIGNALS_LARGE))
+/* `threads`: so many at once, each with so many sockets a round. */
+#define THREADS 4
+#define THREAD_SOCKS 6
+#define THREAD_ROUNDS 150
+#define THREAD_DUPS 30
 
 static int fail(const char *what) {
     printf("[ FAIL ] loopback %s (errno %d)\n", what, errno);
@@ -1357,8 +1371,112 @@ static int tcp_reuseport_owner(const char *user, const char *password) {
     }
 }
 
+static pthread_barrier_t threads_at;
+static int shared_fd;
+
+/* Sockets made as the other threads make theirs, each then read. NULL, or
+ * what failed. */
+static void *make_socks(void *arg) {
+    const char *bad = NULL;
+    int round, i;
+    (void)arg;
+    /* Every round, a failed one too: the others wait at the barrier. */
+    for (round = 0; round < THREAD_ROUNDS; round++) {
+        int fds[THREAD_SOCKS];
+        pthread_barrier_wait(&threads_at);
+        for (i = 0; i < THREAD_SOCKS; i++) {
+            fds[i] = socket(AF_INET, SOCK_DGRAM, 0);
+        }
+        for (i = 0; i < THREAD_SOCKS; i++) {
+            char c;
+            if (fds[i] < 0) {
+                bad = "threads: socket";
+                continue;
+            }
+            if (fcntl(fds[i], F_SETFL, O_NONBLOCK) != 0) {
+                bad = "threads: O_NONBLOCK";
+            } else if (read(fds[i], &c, 1) != -1 || errno != EAGAIN) {
+                bad = "threads: read of an empty socket";
+            }
+            close(fds[i]);
+        }
+    }
+    return (void *)bad;
+}
+
+/* The first socket call on a duplicate, as the other threads make it. */
+static void *use_shared(void *arg) {
+    struct sockaddr_in sin;
+    (void)arg;
+    pthread_barrier_wait(&threads_at);
+    return local_of(shared_fd, &sin) == 0 ? NULL : (void *)"threads: getsockname of a duplicate";
+}
+
+/* THREADS threads in `body`: what one of them returned that is not NULL. */
+static const char *run_threads(void *(*body)(void *)) {
+    pthread_t t[THREADS];
+    const char *bad = NULL;
+    int i;
+    for (i = 0; i < THREADS; i++) {
+        if (pthread_create(&t[i], NULL, body, NULL) != 0) {
+            /* Those started wait at the barrier: main's return ends them. */
+            return "threads: pthread_create";
+        }
+    }
+    for (i = 0; i < THREADS; i++) {
+        void *r;
+        if (pthread_join(t[i], &r) != 0) {
+            r = (void *)"threads: pthread_join";
+        }
+        if (r != NULL) {
+            bad = r;
+        }
+    }
+    return bad;
+}
+
+static int sock_threads(void) {
+    const char *bad;
+    int s, i;
+    pthread_barrier_init(&threads_at, NULL, THREADS);
+    if ((bad = run_threads(make_socks)) != NULL) {
+        return fail(bad);
+    }
+    if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
+        return fail("threads: socket to duplicate");
+    }
+    for (i = 0; i < THREAD_DUPS; i++) {
+        int type, fd;
+        socklen_t len = sizeof type;
+        if ((shared_fd = dup(s)) < 0) {
+            return fail("threads: dup");
+        }
+        if ((bad = run_threads(use_shared)) != NULL) {
+            return fail(bad);
+        }
+        close(shared_fd);
+        fd = open("/dev/null", O_RDONLY);
+        if (fd != shared_fd) {
+            return fail("threads: another number than the duplicate's");
+        }
+        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != -1 || errno != ENOTSOCK) {
+            return fail("threads: a file is the closed duplicate's socket");
+        }
+        close(fd);
+    }
+    close(s);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     in_addr_t own;
+    if (argc == 2 && strcmp(argv[1], "threads") == 0) {
+        if (sock_threads()) {
+            return 1;
+        }
+        printf("[ OK ] loopback threads\n");
+        return 0;
+    }
     if (argc == 4 && strcmp(argv[1], "reuseport") == 0) {
         if (tcp_reuseport_owner(argv[2], argv[3])) {
             return 1;

@@ -55,6 +55,7 @@ t -t netfs,mlibc,ipv6 mlibc_ipv6 $MLIBC/ipv6_smoke
 t -t net,netfs,mlibc,ipv6_dns mlibc_ipv6_dns $MLIBC/ipv6_smoke dns
 t -t netfs,mlibc,loopback mlibc_loopback $MLIBC/loopback_smoke
 t -t netfs,mlibc,reuseport mlibc_loopback_reuseport $MLIBC/loopback_smoke reuseport
+t -t netfs,sched,mlibc,loopback_threads mlibc_loopback_threads $MLIBC/loopback_smoke threads
 t -t sched,mlibc,child mlibc_child $MLIBC/child_smoke
 t -t smoke,mlibc,libc mlibc_libc $MLIBC/libc_smoke
 t -t fs,mlibc,at mlibc_at $MLIBC/at_smoke

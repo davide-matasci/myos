@@ -138,6 +138,16 @@ POSIX has it reach every duplicate. `ioctl(FIONBIO)` sets the same flag
 with mlibc (newlib has no such request). The test is `unix_dup`
 (`user/c/unix_smoke.c`).
 
+The library's table of sockets is the process's, shared by its threads
+without a lock: `read`, `write` and `close` are also called from signal
+handlers and in the child of a `fork`, where a lock that another holds is
+never let go. A thread takes an entry with an atomic exchange, fills it in
+and only then puts it at the fd's place, so a socket is found whole or not
+at all; of threads that use a duplicate for the first time at once, the
+first one's entry is the fd's (`sock_publish_adopted`). The test is
+`loopback_threads` (`user/c/loopback_smoke.c`). That is the table alone:
+calls of several threads on one socket are not serialized.
+
 ### Name lookups
 
 libgloss's `getaddrinfo` (`netdb.c`) resolves `localhost` to `127.0.0.1`
