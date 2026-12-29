@@ -17,6 +17,9 @@ pub(super) struct Process {
     /// Fd `i` closes at exec (`FD_CLOEXEC`). Inherited on fork; false for
     /// a free fd (`fd::fd_close` and `fd_dup2` clear it).
     pub cloexec: [bool; MAX_FDS],
+    /// Fd `i`, free still, is an open's under way (`fd::fd_open`): no other
+    /// gets it ([`Process::free_fd`]). Not the child's on fork.
+    pub opening: [bool; MAX_FDS],
     pub user_base: u64,
     pub image_span: usize,
     pub stack_off: u64,
@@ -112,11 +115,19 @@ impl PTimer {
     pub const FREE: PTimer = PTimer { used: false, sig: 0, tid: 0, overrun: 0, at: 0, every: 0 };
 }
 
+impl Process {
+    /// The lowest fd from `min` up that is free to give out.
+    pub fn free_fd(&self, min: usize) -> Option<usize> {
+        (min..MAX_FDS).find(|&i| self.fds[i] == FdEntry::Empty && !self.opening[i])
+    }
+}
+
 /// A fresh process: no fds, cwd `/`, no chroot, its own session and group
 /// (set by the spawner).
 static EMPTY_PROC: Process = Process {
     fds: [FdEntry::Empty; MAX_FDS],
     cloexec: [false; MAX_FDS],
+    opening: [false; MAX_FDS],
     user_base: 0,
     image_span: 0,
     stack_off: 0,
@@ -178,6 +189,7 @@ pub(super) fn fork_process(src: &Process) -> Box<Process> {
     for fd in b.fds.iter_mut() {
         *fd = fd_clone(*fd);
     }
+    b.opening = [false; MAX_FDS];
     b.exec_name = [0; 32];
     b.exec_name_len = 0;
     b.execd = false;

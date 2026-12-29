@@ -259,6 +259,10 @@ int __myos_openat(int dirfd, const char *path, int flags, ...) {
         errno = ENXIO; /* FIFO: O_WRONLY|O_NONBLOCK and no reader */
         return -1;
     }
+    if (ret == (long)MYOS_EMFILE) {
+        errno = EMFILE;
+        return -1;
+    }
     if (too_long(ret)) {
         return -1;
     }

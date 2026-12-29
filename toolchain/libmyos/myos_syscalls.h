@@ -227,6 +227,8 @@ struct myos_lock_range {
 #define MYOS_ENAMETOOLONG ((unsigned long)-14)
 /* A rename from one filesystem to another. */
 #define MYOS_EXDEV ((unsigned long)-15)
+/* An open with no free fd. */
+#define MYOS_EMFILE ((unsigned long)-16)
 
 /* Sleep `ns` nanoseconds (sleep.c). 0 = slept (or an event with
  * MYOS_SLEEP_ANY_EVENT); -1 with errno = EINTR when a caught signal ran. */

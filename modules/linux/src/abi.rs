@@ -79,6 +79,7 @@ pub fn result(ret: usize, generic: usize) -> usize {
         x if x == crate::k::signal::SYSERR_EFBIG => err(EFBIG),
         x if x == crate::k::signal::SYSERR_EPIPE => err(EPIPE),
         x if x == crate::k::signal::SYSERR_ENAMETOOLONG => err(ENAMETOOLONG),
+        x if x == crate::k::signal::SYSERR_EMFILE => err(EMFILE),
         x => x,
     }
 }

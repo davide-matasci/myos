@@ -772,18 +772,16 @@ fn open_fd(path: alloc::string::String, rights: Rights, flags: usize, tree: fs::
     let Some(node) = fs::open(&path, flags as u32) else {
         return SYSERR;
     };
-    match task::fd_open(node, flags as u32, rights) {
+    // A module's door to an object (`/net/tcp/clone`): the fd is on the
+    // object's file it named, beside the door.
+    let beside = |name: &str| {
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        fs::open(&alloc::format!("{dir}/{name}"), flags as u32)
+    };
+    match task::fd_open(node, flags as u32, rights, beside) {
         Ok(fd) => fd,
-        Err(None) => SYSERR,
-        // A module's door to a new object (`/net/tcp/clone`): the fd is on
-        // the object's file it named, beside the door.
-        Err(Some(name)) => {
-            let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let Some(node) = fs::open(&alloc::format!("{dir}/{name}"), flags as u32) else {
-                return SYSERR;
-            };
-            task::fd_open(node, flags as u32, rights).unwrap_or(SYSERR)
-        }
+        Err(task::OpenErr::NoFd) => SYSERR_EMFILE,
+        Err(task::OpenErr::Refused) => SYSERR,
     }
 }
 
