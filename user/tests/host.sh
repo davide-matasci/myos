@@ -15,6 +15,9 @@
 #                 (the launcher's `usb0` drive) behind it
 #   hub-plug      push the hub back in, alone
 #   hub-disk      plug the first stick back into the hub's port 1
+#   usb-stall     have the first stick take 12 seconds for a 4 KiB request
+#                 (QEMU's I/O throttle), longer than usb_storage waits, then
+#                 give it its speed back
 #
 # `device_del` of the usb-storage also drops its `usbhot` drive backend, so a
 # re-plug must re-create the drive (`drive_add`) before `device_add`; the
@@ -81,6 +84,15 @@ cycle() (
 hub_unplug() { mon "$HUB_DEL"; echo "boot test: monitor: hub unplug" >&2; }
 hub_plug() { mon "$HUB_ADD"; echo "boot test: monitor: hub plug" >&2; }
 hub_disk() { mon "$DISK_DRV" "$DISK_ADD"; echo "boot test: monitor: hub disk plug" >&2; }
+# block_set_io_throttle DEVICE BPS BPS_RD BPS_WR IOPS IOPS_RD IOPS_WR; the
+# launcher's own limit (`add_usb_devices`) is the 400 it goes back to.
+usb_stall() {
+  mon "block_set_io_throttle usb0 340 0 0 0 0 0"
+  echo "boot test: monitor: usb stall" >&2
+  sleep 16
+  mon "block_set_io_throttle usb0 0 0 0 400 0 0"
+  echo "boot test: monitor: usb stall over" >&2
+}
 
 case "${1:-}" in
   usb-plug) plug ;;
@@ -89,5 +101,6 @@ case "${1:-}" in
   hub-unplug) hub_unplug ;;
   hub-plug) hub_plug ;;
   hub-disk) hub_disk ;;
+  usb-stall) usb_stall ;;
   *) echo "host.sh: unknown request: $*" >&2; exit 2 ;;
 esac

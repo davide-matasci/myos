@@ -1030,6 +1030,34 @@ mount_rules() {
 }
 t -t fs,sec mount_rules mount_rules
 
+# A transfer the stick does not finish in time (10 s, usb_storage's limit)
+# leaves it in the middle of a command: the driver resets it and tries the
+# command again, so the read is late, not failed, and the next ones work.
+# Without the reset every command after it timed out too (CI #2948: one
+# late read of usb_fs_parallel's files). The host slows the stick down for
+# the while; each read is of a chunk the block cache does not have, and of
+# two in a row the second is the slow one.
+usb_stall() {
+	# usb_disk's mount, as in usb_hub_replug: a disk mounts once.
+	! grep -q ' /tmp/usb ' /proc/mounts || umount /tmp/usb || return 1
+	echo "HOST tests usb-stall" >&3
+	stalled= chunk=4000 end=$(($(date +%s) + 40))
+	while [ -z "$stalled" ]; do
+		[ "$(date +%s)" -lt $end ] || { echo "the stick never stalled"; return 1; }
+		for n in 1 2; do
+			chunk=$((chunk + 1)) start=$(date +%s)
+			/bin/sbase/dd if=/dev/$USB_DISK/data of=/tmp/usb-stall.bin bs=4096 skip=$chunk count=1 2>/dev/null \
+				&& [ "$(/bin/sbase/wc -c < /tmp/usb-stall.bin)" -eq 4096 ] \
+				|| { echo "chunk $chunk: not read after $(($(date +%s) - start)) s"; return 1; }
+			[ $(($(date +%s) - start)) -lt 9 ] || stalled=1
+		done
+		sleep 1
+	done
+	mount /dev/$USB_DISK/data /mnt fat && [ "$(cat /mnt/msg)" = fat-msg ] || return 1
+	echo stalled > /mnt/stall && [ "$(cat /mnt/stall)" = stalled ] && rm /mnt/stall && umount /mnt
+}
+t -t usb,blk usb_stall usb_stall
+
 # Hot-plug: the host plugs a second stick into a root port through the
 # QEMU monitor (user/tests/host.sh); it enumerates and reads; pulled out
 # again, its /dev entry goes (nothing holds it).

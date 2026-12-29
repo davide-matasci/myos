@@ -177,8 +177,8 @@ int __myos_eventfd_write(int fd, eventfd_t value) {
 
 /* ---- timerfd ---------------------------------------------------------- */
 
-/* The timerfds on CLOCK_REALTIME, a bit per fd. */
-static unsigned long long tfd_realtime[MYOS_MAX_FDS / 64];
+/* The timerfds on CLOCK_REALTIME, a byte per fd (as fdio.c's myos_fd_nb). */
+static unsigned char tfd_realtime[MYOS_MAX_FDS];
 
 int __myos_timerfd_create(clockid_t clockid, int flags) {
     char dir[EVFD_PATH];
@@ -193,11 +193,7 @@ int __myos_timerfd_create(clockid_t clockid, int flags) {
     }
     fd = clone_open("timer", flags, dir);
     if (fd >= 0 && fd < MYOS_MAX_FDS) {
-        if (clockid == CLOCK_REALTIME) {
-            tfd_realtime[fd / 64] |= 1ull << (fd % 64);
-        } else {
-            tfd_realtime[fd / 64] &= ~(1ull << (fd % 64));
-        }
+        tfd_realtime[fd] = clockid == CLOCK_REALTIME;
     }
     return fd;
 }
@@ -260,7 +256,7 @@ int __myos_timerfd_settime(int fd, int flags, const struct itimerspec *value, st
         put_dec(cmd + strlen(cmd), timespec_ns(&value->it_interval));
         if (flags & TFD_TIMER_ABSTIME) {
             strcat(cmd, " abs");
-            if (fd < MYOS_MAX_FDS && (tfd_realtime[fd / 64] & (1ull << (fd % 64)))) {
+            if (fd < MYOS_MAX_FDS && tfd_realtime[fd]) {
                 strcat(cmd, " realtime");
             }
         }
@@ -433,8 +429,8 @@ int __myos_epoll_pwait(int epfd, struct epoll_event *events, int maxevents, int 
 
 /* ---- signalfd --------------------------------------------------------- */
 
-/* The fds signalfd() made, one bit each (myos_sigfd_kernel_count). */
-static unsigned char sig_fds[(MYOS_MAX_FDS + 7) / 8];
+/* The fds signalfd() made, a byte each (myos_sigfd_kernel_count). */
+static unsigned char sig_fds[MYOS_MAX_FDS];
 
 /* `mask N,N,...` (or `mask none`) for a sigset_t (one bit per signal). */
 static void mask_cmd(char *cmd, const sigset_t *mask) {
@@ -481,7 +477,7 @@ int __myos_signalfd(int fd, const sigset_t *mask, int flags) {
         return -1;
     }
     if (fd < MYOS_MAX_FDS) {
-        sig_fds[fd / 8] |= (unsigned char)(1 << (fd % 8));
+        sig_fds[fd] = 1;
     }
     return fd;
 }
@@ -495,7 +491,7 @@ int __myos_signalfd(int fd, const sigset_t *mask, int flags) {
 #define SIG_RECORD 16
 
 static int sig_fd_known(int fd) {
-    return fd >= 0 && fd < MYOS_MAX_FDS && ((sig_fds[fd / 8] >> (fd % 8)) & 1);
+    return fd >= 0 && fd < MYOS_MAX_FDS && sig_fds[fd];
 }
 
 int myos_sigfd_kernel_count(int fd, size_t cnt, size_t *kcnt) {
@@ -525,7 +521,7 @@ ssize_t myos_sigfd_expand(void *buf, ssize_t n) {
 
 void myos_evfd_on_close(int fd) {
     if (fd >= 0 && fd < MYOS_MAX_FDS) {
-        sig_fds[fd / 8] &= (unsigned char)~(1 << (fd % 8));
+        sig_fds[fd] = 0;
     }
 }
 

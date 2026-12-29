@@ -113,11 +113,32 @@ impl Ring {
         self.slot_phys(self.enq) | u64::from(self.cycle)
     }
 
-    /// Write `trb` at the enqueue slot with the producer cycle bit, and
-    /// advance. Reaching the Link TRB hands it the cycle bit (and the chain
-    /// bit when a TD continues past it) and toggles the cycle. The slot's
-    /// index.
-    pub fn push(&mut self, mut trb: [u32; 4]) -> usize {
+    /// Put `td`'s TRBs on the ring, all of them the controller's at once:
+    /// the first one's cycle bit is written last. A controller running the
+    /// endpoint takes a TRB as soon as it is there, without the doorbell,
+    /// and the event for a short packet needs the ones after it
+    /// (`trb_len_at`).
+    pub fn push(&mut self, td: &[[u32; 4]]) {
+        let mut first = None;
+        for &trb in td {
+            let i = self.write(trb, first.is_none());
+            first.get_or_insert((i, self.cycle));
+        }
+        let Some((i, cycle)) = first else { return };
+        dma::wmb();
+        // SAFETY: a slot of the ring's page, not the controller's yet.
+        unsafe {
+            let control = (self.trbs.add(i) as *mut u32).add(3);
+            core::ptr::write_volatile(control, (td[0][3] & !1) | u32::from(cycle));
+        }
+        dma::clean(self.dma, unsafe { self.trbs.add(i) } as *mut u8, TRB_BYTES);
+    }
+
+    /// Write `trb` at the enqueue slot with the producer cycle bit (`held`:
+    /// with the other one, not the controller's yet), and advance. Reaching
+    /// the Link TRB hands it the cycle bit (and the chain bit when a TD
+    /// continues past it) and toggles the cycle. The slot's index.
+    fn write(&mut self, mut trb: [u32; 4], held: bool) -> usize {
         if self.enq == TRBS - 1 {
             let mut link = unsafe { core::ptr::read_volatile(self.trbs.add(TRBS - 1)) };
             link[3] = (link[3] & !(1 | (1 << 4))) | u32::from(self.cycle) | (u32::from(self.last_chain) << 4);
@@ -129,7 +150,7 @@ impl Ring {
             self.cycle = !self.cycle;
         }
         let i = self.enq;
-        trb[3] = (trb[3] & !1) | u32::from(self.cycle);
+        trb[3] = (trb[3] & !1) | u32::from(self.cycle != held);
         self.last_chain = trb[3] & (1 << 4) != 0;
         unsafe {
             core::ptr::write_volatile(self.trbs.add(i), trb);
@@ -223,6 +244,11 @@ impl Pending {
         self.active.store(false, Ordering::Release);
     }
 
+    /// The record ready for the TD about to go on the ring (`Ring::push`).
+    /// Before it, not after: a controller still running the endpoint (it
+    /// just completed the TD before) takes the TD as soon as it is there,
+    /// without the doorbell, and the handler drops an event for a record
+    /// that is not `active`.
     pub fn arm(&self, td_start: usize, td_trbs: usize, total: usize) {
         self.td_start.store(td_start as u32, Ordering::Relaxed);
         self.td_trbs.store(td_trbs as u32, Ordering::Relaxed);
@@ -615,7 +641,7 @@ pub fn enqueue_isoch(ep: &mut Endpoint, phys: u64, len: usize) {
     let mut t = transfer::Isoch::new();
     t.set_data_buffer_pointer(phys).set_trb_transfer_length(len as u32).set_td_size_or_tbc(0).set_start_isoch_asap();
     t.set_interrupt_on_completion();
-    ep.ring.push(t.into_raw());
+    ep.ring.push(&[t.into_raw()]);
 }
 
 /// Wait for `done` (a command or a TD), `timeout_ms` at most: false on
@@ -646,7 +672,7 @@ pub fn wait(c: &Controller, done: &AtomicBool, timeout_ms: u32) -> bool {
 pub fn command(c: &Controller, trb: [u32; 4]) -> Result<(u8, u8), i32> {
     let mut cmd = c.cmd.lock();
     c.cmd_wait.done.store(false, Ordering::Relaxed);
-    cmd.push(trb);
+    cmd.push(&[trb]);
     dma::wmb();
     c.regs().doorbell.update_volatile_at(0, |d| {
         d.set_doorbell_target(0);
@@ -670,7 +696,7 @@ pub fn ring_doorbell(c: &Controller, slot: u8, dci: u8) {
 
 /// Enqueue a TD of Normal TRBs moving `len` bytes at `phys` (chained, every
 /// TRB below 64 KiB and inside one 64 KiB region, the last with IOC, all
-/// with ISP) and arm `pending`, the endpoint's record. The caller holds
+/// with ISP), `pending`, the endpoint's record, armed first. The caller holds
 /// the device's lock and rings the doorbell.
 pub fn enqueue_normal(ep: &mut Endpoint, pending: &Pending, phys: u64, len: usize) -> Result<(), i32> {
     let mut chunks: [(u64, usize); 8] = [(0, 0); 8];
@@ -691,6 +717,7 @@ pub fn enqueue_normal(ep: &mut Endpoint, pending: &Pending, phys: u64, len: usiz
         }
     }
     let start = if ep.ring.enq == TRBS - 1 { 0 } else { ep.ring.enq };
+    let mut td = [[0u32; 4]; 8];
     for (i, &(p, take)) in chunks[..n].iter().enumerate() {
         let mut t = transfer::Normal::new();
         t.set_data_buffer_pointer(p)
@@ -702,9 +729,10 @@ pub fn enqueue_normal(ep: &mut Endpoint, pending: &Pending, phys: u64, len: usiz
         } else {
             t.set_interrupt_on_completion();
         }
-        ep.ring.push(t.into_raw());
+        td[i] = t.into_raw();
     }
     pending.arm(start, n, len);
+    ep.ring.push(&td[..n]);
     Ok(())
 }
 
@@ -736,16 +764,12 @@ pub fn enqueue_control(
         } else {
             transfer::TransferType::Out
         });
-    ep.ring.push(setup.into_raw());
-    let mut n = 2;
+    let mut data = transfer::DataStage::new();
     if len != 0 {
-        let mut data = transfer::DataStage::new();
         data.set_data_buffer_pointer(phys)
             .set_trb_transfer_length(u32::from(len))
             .set_direction(if to_host { transfer::Direction::In } else { transfer::Direction::Out })
             .set_interrupt_on_short_packet();
-        ep.ring.push(data.into_raw());
-        n = 3;
     }
     let mut status = transfer::StatusStage::new();
     // The status stage runs against the data stage's direction (IN when
@@ -754,10 +778,12 @@ pub fn enqueue_control(
         status.set_direction();
     }
     status.set_interrupt_on_completion();
-    ep.ring.push(status.into_raw());
+    let td = [setup.into_raw(), data.into_raw(), status.into_raw()];
+    let td: &[_] = if len == 0 { &[td[0], td[2]] } else { &td };
     // Bytes counted: the data stage only (the setup TRB's 8 are immediate
     // and the event for the status stage reports 0 residual).
-    pending.arm(start, n, usize::from(len));
+    pending.arm(start, td.len(), usize::from(len));
+    ep.ring.push(td);
 }
 
 /// Bring the controller at `mmio` up: BIOS handoff, reset, the device

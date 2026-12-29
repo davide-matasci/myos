@@ -445,17 +445,42 @@ pub fn transfer_take(c: &Controller, s: &Slot, dev: &mut Device, address: u8) ->
 }
 
 /// The controller's side of recovering a stalled endpoint (the core's
-/// `clear_halt`; the core sends the CLEAR_FEATURE).
+/// `clear_halt`; the core sends the CLEAR_FEATURE, which takes the device's
+/// data toggle back to DATA0): the ring empty and the toggle at DATA0 here
+/// too. Reset Endpoint does that for a halted endpoint alone. One that is
+/// not (a mass storage reset clears both, stalled or not) refuses it, and
+/// Set TR Dequeue too while it runs: it is stopped, then dropped and added
+/// again as it is.
 pub fn clear_halt(c: &Controller, dev: &mut Device, address: u8) -> i32 {
     let slot = dev.slot;
+    let dci = dci_of(address);
     let Some(ep) = dev.endpoint_by_address(address) else {
         return USB_EIO;
     };
-    let dci = dci_of(address) as u8;
-    let _ = hc::command(c, hc::trb_reset_endpoint(slot, dci));
+    if hc::command(c, hc::trb_reset_endpoint(slot, dci as u8)).is_ok() {
+        ep.ring.reset();
+        let start = ep.ring.enqueue_pointer();
+        return hc::command(c, hc::trb_set_tr_dequeue(slot, dci as u8, start)).map_or_else(|e| e, |_| 0);
+    }
+    // Refused when it is stopped already (`abort_endpoint`).
+    let _ = hc::command(c, hc::trb_stop_endpoint(slot, dci as u8));
     ep.ring.reset();
-    let _ = hc::command(c, hc::trb_set_tr_dequeue(slot, dci, ep.ring.enqueue_pointer()));
-    0
+    let start = ep.ring.enqueue_pointer();
+    let max_dci = (2..MAX_DCI).filter(|&d| dev.eps[d].is_some()).max().unwrap_or(1) as u8;
+    dma::invalidate(c.dma, dev.out, OUT_CTX_BYTES);
+    let mut context = [0u32; 5];
+    context.copy_from_slice(&dev.out_ctx(c.csz64).endpoint(dci).as_ref()[..5]);
+    context[0] &= !0x7; // the endpoint state, the controller's to write
+    context[2] = start as u32;
+    context[3] = (start >> 32) as u32;
+    dev.clear_input();
+    dev.fill_slot_context(c.csz64, max_dci);
+    let input = dev.input_ctx(c.csz64);
+    input.control_mut().set_drop_context_flag(dci);
+    input.control_mut().set_add_context_flag(dci);
+    input.device_mut().endpoint_mut(dci).as_mut()[..5].copy_from_slice(&context);
+    dma::clean(c.dma, dev.input, INPUT_CTX_BYTES);
+    hc::command(c, hc::trb_configure_endpoint(dev.input_phys, slot)).map_or_else(|e| e, |_| 0)
 }
 
 /// A device at `path` (the core's `device_new`): a slot enabled for it,
@@ -699,8 +724,10 @@ pub fn isoch_queue(c: &Controller, s: &Slot, dev: &mut Device, address: u8, data
             core::ptr::copy_nonoverlapping(data[at..].as_ptr(), va, len);
         }
         dma::clean(c.dma, va, len.max(1));
-        hc::enqueue_isoch(ep, phys, len);
+        // Counted before it is there for the controller to send, as
+        // `Pending::arm`.
         p.iso_queued.fetch_add(1, Ordering::Release);
+        hc::enqueue_isoch(ep, phys, len);
         at += len;
     }
     hc::ring_doorbell(c, slot, dci_of(address) as u8);

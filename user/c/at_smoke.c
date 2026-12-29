@@ -167,6 +167,23 @@ int main(int argc, char **argv) {
         }
         close(h);
         check(unlinkat(dir, "h", 0) == 0, "unlinkat h");
+        /* A directory put by dup2 over one being read is listed itself. The
+         * first DIR is left as it is: its fd is the second one's now. */
+        dup_fd = openat(dir, ".", O_RDONLY);
+        h = open("/tmp/ats", O_RDONLY);
+        d = dup_fd >= 0 ? fdopendir(dup_fd) : NULL;
+        check(d != NULL && readdir(d) != NULL, "readdir before the dup2");
+        check(h >= 0 && dup2(h, dup_fd) == dup_fd, "dup2 over a directory being read");
+        d = fdopendir(dup_fd);
+        saw_sub = 0;
+        while (d != NULL && (e = readdir(d)) != NULL) {
+            saw_sub |= strcmp(e->d_name, "e") == 0;
+        }
+        check(saw_sub, "readdir lists the directory dup2 put there");
+        if (d != NULL) {
+            closedir(d);
+        }
+        close(h);
     }
     check(unlinkat(dir, "sub", AT_REMOVEDIR) == 0, "unlinkat sub");
 

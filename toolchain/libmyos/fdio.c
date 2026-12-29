@@ -124,22 +124,20 @@ int __myos_kpoll(struct pollfd *fds, unsigned long nfds, int timeout) {
 /* O_NONBLOCK is userspace-tracked: kernel reads always block. Dropbear
  * setnonblocking(signal_pipe) then drains with `while (read > 0)` — without
  * EAGAIN on empty, a forced-POLLIN wake hangs the session forever and the SSH
- * client never receives exit-status. */
-static unsigned long long myos_fd_nb_mask[MYOS_MAX_FDS / 64];
+ * client never receives exit-status.
+ * A byte per fd, not a bit: a thread that changes one fd's flag writes
+ * nothing of another's (issue #915). */
+static unsigned char myos_fd_nb[MYOS_MAX_FDS];
 
 void myos_fd_nonblock_set(int fd, int on) {
     if (fd < 0 || fd >= MYOS_MAX_FDS) {
         return;
     }
-    if (on) {
-        myos_fd_nb_mask[fd / 64] |= 1ull << (fd % 64);
-    } else {
-        myos_fd_nb_mask[fd / 64] &= ~(1ull << (fd % 64));
-    }
+    myos_fd_nb[fd] = on != 0;
 }
 
 int myos_fd_nonblock_get(int fd) {
-    return (fd >= 0 && fd < MYOS_MAX_FDS && (myos_fd_nb_mask[fd / 64] & (1ull << (fd % 64)))) ? 1 : 0;
+    return fd >= 0 && fd < MYOS_MAX_FDS && myos_fd_nb[fd];
 }
 
 void myos_fd_nonblock_clear(int fd) {
@@ -171,16 +169,18 @@ ssize_t myos_sigfd_expand(void *buf, ssize_t n) {
     return n;
 }
 
+/* What the library keeps of the fd goes before the close: once the kernel
+ * has closed it, the number may be another thread's new fd. */
 int __myos_close(int fd) {
     myos_socket_on_close(fd);
     __myos_dir_closed(fd);
     myos_evfd_on_close(fd);
+    myos_fd_nonblock_clear(fd);
     long ret = myos_syscall1(MYOS_SYS_CLOSE, fd);
     if (ret == (long)MYOS_SYSERR) {
         errno = EBADF;
         return -1;
     }
-    myos_fd_nonblock_clear(fd);
     return 0;
 }
 

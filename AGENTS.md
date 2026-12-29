@@ -279,6 +279,9 @@ for i in $(seq 10); do cargo run -q -- uefi test-mini > /tmp/boot$i.log 2>&1 \
   `enhancement` label, "**Low priority.**" first when it is). Search the
   open issues before opening one, and point to it as `issue #N` from code
   comments and docs.
+- **An agent does not open issues while fixing one**, or while doing any
+  other task: it says in its reply what else it found, and opens an issue
+  only when the maintainer asks for it. This goes before the rule above.
 - Commits: one topic each, subject `area: what changed` (imperative or
   descriptive, no trailing period), body explaining why. One branch and one
   PR per change; never force-push a shared branch.

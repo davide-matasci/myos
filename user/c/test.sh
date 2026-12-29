@@ -54,7 +54,8 @@ t -t events evfd $SMOKES/evfd_smoke
 t -t events epoll $SMOKES/epoll_smoke
 # Signal fds (docs/events.md): a blocked signal read instead of delivered,
 # one outside the mask delivered, EAGAIN, a child's kill ending a read, the
-# mask changed, the fd in a wait set (sigfd_smoke.c).
+# mask changed, the fd in a wait set, a pipe put over it by dup2
+# (sigfd_smoke.c).
 t -t events sigfd $SMOKES/sigfd_smoke
 # /dev/pci: a userspace driver for QEMU's edu device: its registers mapped
 # uncached, its interrupt (MSI on x86, a shared INTx line elsewhere), a DMA
@@ -168,6 +169,10 @@ t -t fs uio $SMOKES/uio_smoke
 # barriers, spin locks, a CLOCK_MONOTONIC condition wait, cancellation, and
 # forks while other threads keep malloc and stdio busy (pthread_smoke.c).
 t -t sched pthread $SMOKES/pthread_smoke --timing pthread
+# O_NONBLOCK, kept per fd by the library, while other threads change their
+# own fds' and close fds whose numbers come back (issue #915,
+# pthread_smoke.c).
+t -t sched,events pthread_nonblock $SMOKES/pthread_smoke nonblock
 # netfs conversations: a connect to 127.0.0.1 nobody listens on is refused
 # at once, and 200 sockets closed right after socket() leak none
 # (netconv_smoke.c).
@@ -239,8 +244,8 @@ t -t sched,signal child $SMOKES/child_smoke
 t -t smoke libc $SMOKES/libc_smoke
 # The *at calls: a directory fd and the cwd stand for their directory
 # whatever is renamed; fstat of an unlinked file; fdopendir (on mlibc,
-# readdir past the end, rewinddir, seekdir); stat follows a symlink, lstat
-# does not (at_smoke.c).
+# readdir past the end, rewinddir, seekdir), and of a directory dup2 put
+# over one being read; stat follows a symlink, lstat does not (at_smoke.c).
 t -t fs at $SMOKES/at_smoke
 # O_EXCL creates a name once, racers or not, and a symlink there is taken;
 # ftruncate; pread/pwrite leave the position, ESPIPE on a pipe; close-on-exec
