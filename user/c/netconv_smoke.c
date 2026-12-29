@@ -15,7 +15,11 @@
  * its conversation's number until its fd closes: the sockets made
  * meanwhile get others (given the same one, the close of the old fd could
  * end them), on the connecting side and on the accepting one, and a
- * listener shut down gives its port back at once. Prints
+ * listener shut down gives its port back at once. So does a connection
+ * whose `data` accept() opened, its listener shut down before netd heard
+ * of it, and one nobody opened gives its number back. An open of `data`
+ * that fails for want of an fd, or that comes as the last fd closes, does
+ * not end a conversation with an fd open on it. Prints
  * [ OK ] netconv.
  */
 #include <arpa/inet.h>
@@ -26,6 +30,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CHURN 200
@@ -40,6 +45,7 @@
 #define BATCH 16
 #define CONNS_PORT 6002
 #define SHUT_PORT 6003
+#define RACES 400
 
 static int fail(const char *what) {
     printf("[ FAIL ] netconv %s (errno %d)\n", what, errno);
@@ -194,6 +200,13 @@ static int shut_connection(int l, int *c, int *s) {
     return *c < 0 || connect(*c, (struct sockaddr *)&sin, sizeof sin) < 0 || (*s = accept(l, NULL, NULL)) < 0 ? -1 : 0;
 }
 
+/* `fd`'s peer is gone: it reads the end within 5 s. */
+static int ended(int fd) {
+    struct pollfd p = { fd, POLLIN, 0 };
+    char b;
+    return poll(&p, 1, 5000) == 1 && read(fd, &b, 1) == 0;
+}
+
 static int shut_keeps_number(void) {
     char old[3][64], now[64];
     int c, s, c2, s2, l2;
@@ -205,9 +218,12 @@ static int shut_keeps_number(void) {
         || conv_of(l, old[2], sizeof old[2]) < 0) {
         return fail("the sockets' conversations");
     }
-    shutdown(c, SHUT_RDWR);
-    shutdown(s, SHUT_RDWR);
-    shutdown(l, SHUT_RDWR);
+    if (shutdown(c, SHUT_RDWR) != 0 || !ended(s)) {
+        return fail("the end of a connection shut down, its fd open");
+    }
+    if (shutdown(s, SHUT_RDWR) != 0 || shutdown(l, SHUT_RDWR) != 0) {
+        return fail("shutdown");
+    }
     /* netd has answered the three by then. */
     usleep(500 * 1000);
     if ((l2 = shut_listener()) < 0) {
@@ -258,6 +274,195 @@ static int shut_keeps_number(void) {
     return 0;
 }
 
+/* The number of the connection listener `l` offers, or -1. */
+static int offered(int l) {
+    struct pollfd p = { l, POLLIN, 0 };
+    char path[80], st[80];
+    int fd, n = -1;
+    ssize_t len;
+    if (poll(&p, 1, 5000) != 1 || conv_of(l, path, 64) < 0) {
+        return -1;
+    }
+    strcpy(strrchr(path, '/'), "/status");
+    if ((fd = open(path, O_RDONLY)) < 0) {
+        return -1;
+    }
+    len = read(fd, st, sizeof st - 1);
+    close(fd);
+    st[len < 0 ? 0 : len] = '\0';
+    return sscanf(st, "accepted %d", &n) == 1 ? n : -1;
+}
+
+/* A connection to listener `l` that nobody accepts: its number, its
+ * connecting end into `c`; or -1. */
+static int unaccepted(int l, int *c) {
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(SHUT_PORT);
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    *c = tcp_socket();
+    return l < 0 || *c < 0 || connect(*c, (struct sockaddr *)&sin, sizeof sin) < 0 ? -1 : offered(l);
+}
+
+/* accept() opens the connection's `data`, then tells netd it did. The
+ * listener shut down in between (by a process it is shared with), netd
+ * gave the number out again under that fd. */
+static int offer_keeps_number(void) {
+    char path[64];
+    int c, c2, s2, l2, old, n;
+    int l = shut_listener();
+    int first = unaccepted(l, &c);
+    snprintf(path, sizeof path, "/net/tcp/%d/data", first);
+    if (first < 0 || (old = open(path, O_RDWR)) < 0) {
+        return fail("the data of a connection offered");
+    }
+    if (shutdown(l, SHUT_RDWR) != 0) {
+        return fail("shutdown of a listener with a connection offered");
+    }
+    /* The port is free once netd has done it. */
+    if ((l2 = shut_listener()) < 0 || shut_connection(l2, &c2, &s2) < 0) {
+        return fail("a connection after a listener shut down");
+    }
+    if (conv_of(s2, path, sizeof path) < 0 || sscanf(path, "/net/tcp/%d/", &n) != 1) {
+        return fail("an accepted socket's conversation");
+    }
+    if (n == first) {
+        printf("[ FAIL ] netconv %s accepted with an fd open on the number\n", path);
+        return 1;
+    }
+    close(old);
+    if (!carries(c2, s2) || !carries(s2, c2)) {
+        return fail("a connection beside one whose listener was shut down");
+    }
+    close(l);
+    close(c);
+    close(c2);
+    close(s2);
+    close(l2);
+    /* Those nobody opened leave nothing behind. */
+    for (int i = 0; i < HELD; i++) {
+        l = shut_listener();
+        if (unaccepted(l, &c) < 0) {
+            return fail("a connection to close unaccepted");
+        }
+        close(l);
+        close(c);
+    }
+    l = shut_listener();
+    n = unaccepted(l, &c);
+    close(l);
+    close(c);
+    if (n < 0 || n >= first + HELD) {
+        printf("[ FAIL ] netconv number %d after %d, %d closed unaccepted\n", n, first, HELD);
+        return 1;
+    }
+    return 0;
+}
+
+/* An open of the `data` of `a` that finds no free fd leaves the connection
+ * of `a` and `b` as it was, and its last close still ends it. */
+static int full_table(int a, int b, const char *what) {
+    static int fds[4096];
+    char path[64];
+    int n = 0, extra;
+    if (conv_of(a, path, sizeof path) < 0) {
+        return fail("a socket's conversation");
+    }
+    while (n < 4096 && (fds[n] = dup(0)) >= 0) {
+        n++;
+    }
+    extra = open(path, O_RDWR);
+    while (n > 0) {
+        close(fds[--n]);
+    }
+    if (extra >= 0) {
+        return fail("an open with no fd free");
+    }
+    if (!carries(a, b) || !carries(b, a)) {
+        printf("[ FAIL ] netconv %s ended by an open that failed\n", what);
+        return 1;
+    }
+    /* /net/tcp/05/data is not another file of conversation 5. */
+    extra = (int)(strrchr(path, '/') - path);
+    while (path[extra - 1] != '/') {
+        extra--;
+    }
+    memmove(path + extra + 1, path + extra, strlen(path + extra) + 1);
+    path[extra] = '0';
+    close(open(path, O_RDWR));
+    if (!carries(a, b) || !carries(b, a)) {
+        printf("[ FAIL ] netconv %s ended by a close of %s\n", what, path);
+        return 1;
+    }
+    close(a);
+    if (!ended(b)) {
+        printf("[ FAIL ] netconv %s outlived its last close\n", what);
+        return 1;
+    }
+    close(b);
+    return 0;
+}
+
+static int failed_open_ends_nothing(void) {
+    int c, s, u[2];
+    int l = shut_listener();
+    if (l < 0 || shut_connection(l, &c, &s) < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, u) < 0) {
+        return fail("connections to open again");
+    }
+    close(l);
+    /* Both, whichever fails. */
+    return full_table(c, s, "a TCP connection") | full_table(u[0], u[1], "a unix connection");
+}
+
+/* A child opens the `data` of a socket as this process closes its only fd:
+ * the open fails, or the connection lives on under the child's fd. */
+static int open_beside_last_close(void) {
+    int go[2], done[2];
+    char path[64], r;
+    pid_t pid;
+    if (pipe(go) < 0 || pipe(done) < 0 || (pid = fork()) < 0) {
+        return fail("a child to open sockets");
+    }
+    if (pid == 0) {
+        close(go[1]);
+        while (read(go[0], path, sizeof path) == sizeof path) {
+            int fd = open(path, O_RDWR);
+            r = fd < 0 ? 'n' : write(fd, "x", 1) == 1 ? 'y' : 'e';
+            close(fd);
+            (void)write(done[1], &r, 1);
+        }
+        _exit(0);
+    }
+    close(go[0]);
+    close(done[1]);
+    int ends[3] = { 0, 0, 0 };
+    for (int i = 0; i < RACES; i++) {
+        int u[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, u) < 0 || conv_of(u[0], path, sizeof path) < 0) {
+            return fail("a socket to close");
+        }
+        (void)write(go[1], path, sizeof path);
+        for (volatile int spin = 0; spin < i % 64 * 500; spin++) {
+        }
+        close(u[0]);
+        if (read(done[0], &r, 1) != 1) {
+            return fail("the child that opens sockets");
+        }
+        ends[r == 'n' ? 0 : r == 'y' ? 1 : 2]++;
+        close(u[1]);
+    }
+    close(go[1]);
+    close(done[0]);
+    waitpid(pid, NULL, 0);
+    if (ends[2] != 0) {
+        printf("[ FAIL ] netconv %d of %d opens beside the last close got a dead fd (%d refused)\n",
+            ends[2], RACES, ends[0]);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     struct sockaddr_in sin;
     int fds[HELD];
@@ -296,6 +501,10 @@ int main(void) {
         close(fds[i]);
     }
     if (burst() != 0 || accept_beside_clones() != 0 || shut_keeps_number() != 0) {
+        return 1;
+    }
+    /* All, whichever fails. */
+    if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number()) {
         return 1;
     }
     printf("[ OK ] netconv\n");

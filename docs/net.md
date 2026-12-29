@@ -257,6 +257,10 @@ process makes it: an fd may have been passed to another's.
   its unaccepted connections are reset, so a restarted server does not
   share its port with its old listener (one that shared its port on
   purpose, with `SO_REUSEPORT`: "Listening" below).
+- A connection that is gone before anyone took it (its listener closed)
+  leaves such a tombstone too: `accept` may have opened its `data`
+  already, netd not told yet. netfs gives the index back at once when no
+  fd is open on it, and refuses to open it from then on.
 
 ### Listening
 
@@ -405,7 +409,10 @@ multi-NIC and loopback tests are in `user/c/test.sh` (tag `netfs`).
   got the index of a socket shut down with its fd still open. When that
   close was the last, the peer never read the end and the index was lost.
   Now the index of an open fd is not given out again, and the last close
-  counts whoever makes it.
+  counts whoever makes it. An open that failed for want of an fd, or that
+  came beside the last close, is told from that close: it ended a
+  conversation with an fd open on it. So did the close of an fd opened as
+  `/net/tcp/05/data`, which is not a name of conversation 5 any more.
 - **Closing connections freed their index** (issue #483). One kept at its
   index while closing pinned it, and was lost when a new clone took it
   (issue #473), leaking netd's memory.

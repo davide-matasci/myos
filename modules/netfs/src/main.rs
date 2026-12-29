@@ -81,6 +81,9 @@ const REP_PEER: u8 = 9;
 const REP_CONVS: u8 = 10;
 /// In a `REP_CONVS` status (the piece's offset): the table's last piece.
 const CONVS_LAST: i32 = 1 << 30;
+/// In a `REP_STATUS` status: an accepted connection nobody took is gone,
+/// and netd keeps its index until the REQ_CLOSE.
+const ORPHANED: i32 = 1;
 
 /// The header of a udp conv's datagrams to and from netd: remote address,
 /// local address (16 bytes each, an IPv4 one as `::ffff:a.b.c.d`), remote
@@ -1029,9 +1032,7 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
     // Do NOT wipe a live (!closing) client clone — that races HTTPS/curl.
     // A conversation netd accepted (its CLONE_OK names the protocol) always
     // reinstalls: its index is netd's to give out, never a `clone`'s, and
-    // netd frees one a process took only on that process's REQ_CLOSE, so a
-    // used slot it names again is one nobody opened, left with the hangup
-    // of a connection that died before anyone accepted it.
+    // netd frees one only on its REQ_CLOSE, so no fd is open on it.
     if typ == REP_CLONE_OK {
         if conv as usize >= MAX_CONV {
             return;
@@ -1099,6 +1100,13 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
     };
     // Not this client clone's yet (see `cloning`).
     if c.cloning {
+        return;
+    }
+    // No fd is open on it, and from here on none will be (`net_open`
+    // refuses one that is closing): the index is netd's again. With one
+    // open, its last close gives it back.
+    if typ == REP_STATUS && status == ORPHANED && !c.opened {
+        teardown_conv(st, conv);
         return;
     }
     // Its holder hung it up: the status stays `hangup`.

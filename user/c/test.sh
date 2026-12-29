@@ -171,8 +171,9 @@ t -t sched pthread $SMOKES/pthread_smoke --timing pthread
 # netfs conversations: a connect to 127.0.0.1 nobody listens on is refused
 # at once, 200 sockets closed right after socket() leak none, and a
 # connection accepted while other sockets are opened is not mixed up with
-# one of them, nor a new socket with one shut down whose fd is still open
-# (netconv_smoke.c).
+# one of them, nor a new socket with one whose fd is still open but which
+# was shut down, or whose listener was. An open that fails or comes beside
+# the last close ends no connection (netconv_smoke.c).
 t -t netfs netconv $SMOKES/netconv_smoke
 # netd's loopback interface: getifaddrs and if_nametoindex; UDP over
 # 127.0.0.1 (bind, sendto/recvfrom with addresses, EADDRINUSE, connect and

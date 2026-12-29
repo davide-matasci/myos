@@ -62,6 +62,10 @@ const REP_PEER: u8 = 9;
 /// netd's conversation table as `/net/convs` text, see [`convs_text`].
 /// In a `REP_CONVS` status (the piece's offset): the table's last piece.
 const CONVS_LAST: i32 = 1 << 30;
+/// In a `REP_STATUS` status: the connection, which nobody took, is gone
+/// ([`force_free_orphan`]), and netfs is to send its REQ_CLOSE when no fd
+/// is open on it.
+const ORPHANED: i32 = 1;
 /// How often the table goes to netfs when it did not change.
 const CONVS_RESEND: Duration = Duration::from_secs(5);
 const REP_CONVS: u8 = 10;
@@ -246,7 +250,8 @@ struct Conv {
     /// connect() (aarch64 socket_smoke connect fail on tip 0b4444e).
     from_accept: bool,
     /// A process holds the conversation's files (a client clone, or an
-    /// accepted connection the library took): the index is that process's
+    /// accepted connection the library took), or may (one gone untaken,
+    /// [`force_free_orphan`]): the index is that process's
     /// until its REQ_CLOSE, whatever the socket does meanwhile. Freeing it
     /// at the peer's hangup let pump_accepts hand the same index to the
     /// next connection while the old holder still read and wrote it: an
@@ -1734,6 +1739,10 @@ fn drain_tcp_rx_into_rep(
 
 /// Free a never-connected accepted TCP slot (failed handshake / peer abort).
 /// Clears any listener `accepted` pointer at this id and notifies netfs.
+/// Its user may be about to take it, an fd open on it but its `taken` not
+/// here yet: the index stays a tombstone until netfs's REQ_CLOSE, at once
+/// when no fd is open on it. Freed here, it was the next connection's with
+/// that fd still open.
 fn force_free_orphan(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
@@ -1756,16 +1765,15 @@ fn force_free_orphan(
     if let Some(h) = convs[i].handle.take() {
         reset_socket(sockets, lingering, h);
     }
-    if !matches!(convs[i].kind, Kind::Empty) {
-        reply(chan, REP_STATUS, i as u16, 0, b"hangup");
-    }
-    convs[i] = Conv::EMPTY;
+    convs[i].held = true;
+    retire(convs, i);
+    reply(chan, REP_STATUS, i as u16, ORPHANED, b"hangup");
 }
 
 /// Move a connection whose handshake is done, socket `h` of listener `l`,
 /// to a free conv and tell the listener's user; the caller checks first
 /// that the listener's queue has room ([`queue_full`]). False when every
-/// index for accepted connections is a live session; the caller resets the
+/// index for accepted connections is taken; the caller resets the
 /// connection and the port stays answerable (keeping it on the listener
 /// instead left no Listen socket and dropped every later SYN, CI #1164).
 fn hand_off(
@@ -1790,37 +1798,8 @@ fn hand_off(
     if queue_full(convs, l) {
         return false;
     }
-    let slot = (CLONE_CONVS..MAX_CONV).find(|&n| matches!(convs[n].kind, Kind::Empty));
-    let n = match slot {
-        Some(n) => n,
-        None => {
-            // No free index: reclaim the oldest accepted connection nobody
-            // took that is not a live session; if every index is one, this
-            // connection is the one reset.
-            let victim = (CLONE_CONVS..MAX_CONV).find(|&n| {
-                convs[n].from_accept
-                    && !convs[n].held
-                    && !convs[n].connected
-                    && !convs[n].hungup
-                    && !convs[n].closing
-                    && !convs[n].closing_after_flush
-            });
-            match victim {
-                Some(v) => {
-                    force_free_orphan(convs, sockets, lingering, chan, v);
-                    // Drop any queue pointer that named the freed slot; the
-                    // handoff below re-queues the fresh conv instead.
-                    if convs[l].accepted == Some(v as u16) {
-                        convs[l].accepted = convs[l].accepted_pending.take();
-                    }
-                    if convs[l].accepted_pending == Some(v as u16) {
-                        convs[l].accepted_pending = None;
-                    }
-                    v
-                }
-                None => return false,
-            }
-        }
+    let Some(n) = (CLONE_CONVS..MAX_CONV).find(|&n| matches!(convs[n].kind, Kind::Empty)) else {
+        return false;
     };
     convs[n] = Conv {
         kind: Kind::Tcp,
