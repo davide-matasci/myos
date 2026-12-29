@@ -3,7 +3,8 @@
 //! subclass 6, protocol 0x50), as `/dev/sdX/` through
 //! `KernelApi::blk_register`. One request at a time per disk: a command
 //! block (CBW) out, the data, a status block (CSW) in; a stall is cleared
-//! with the host's `clear_halt`. The disk goes away with its device
+//! with the host's `clear_halt`, and a transfer lost on the way resets the
+//! transport (`reset_recovery`) before the retry. The disk goes away with its device
 //! (`blk_unregister`), unless a filesystem is mounted from it: then it stays
 //! in `/dev`, failing its I/O, until the mount is gone.
 //!
@@ -21,8 +22,9 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use myos_abi::{
-    ABI_VERSION, ApiCell, DiskInfo, KernelApi, ModuleBlkOps, SleepLock, StrRef, USB_ESTALL, USB_HOST_VERSION,
-    USB_SERVICE, UsbDeviceInfo, UsbDriverOps, UsbHostOps, UsbInterfaceInfo, status_fail, status_ok,
+    ABI_VERSION, ApiCell, DiskInfo, KernelApi, ModuleBlkOps, SleepLock, StrRef, USB_EGONE, USB_EIO, USB_ESTALL,
+    USB_ETIMEDOUT, USB_HOST_VERSION, USB_SERVICE, UsbDeviceInfo, UsbDriverOps, UsbHostOps, UsbInterfaceInfo, status_fail,
+    status_ok, status_warn,
 };
 
 const MAX_DISKS: usize = 8;
@@ -114,9 +116,26 @@ impl Data<'_> {
     }
 }
 
-/// One SCSI command: the CBW, `data` and the CSW. The bytes moved, or
-/// negative (a failed command, a transport error).
+/// What [`transport`] returns for a command the disk took and failed
+/// (REQUEST SENSE says why): no `USB_E*` error, the two are in step.
+const FAILED: i32 = -1;
+
+/// One SCSI command: the bytes moved, or negative (a failed command, a
+/// transport error). After a transport error the disk may be anywhere in
+/// the command (its data or its status still to be fetched, or lost), and
+/// takes the next CBW only once it is reset: without that, one transfer
+/// that timed out failed every command after it.
 fn scsi(d: &mut Disk, cb: &[u8], data: Data<'_>) -> i32 {
+    let r = transport(d, cb, data);
+    if r < 0 && r != FAILED && r != USB_EGONE {
+        reset_recovery(d, r);
+    }
+    r
+}
+
+/// The CBW, `data` and the CSW of one command: the bytes moved, [`FAILED`],
+/// or the `USB_E*` error of the transport.
+fn transport(d: &mut Disk, cb: &[u8], data: Data<'_>) -> i32 {
     let len = data.len();
     let to_host = matches!(data, Data::In(_));
     d.tag = d.tag.wrapping_add(1);
@@ -156,18 +175,29 @@ fn scsi(d: &mut Disk, cb: &[u8], data: Data<'_>) -> i32 {
     if r < 0 {
         return r;
     }
-    if r != 13 || &csw[..4] != b"USBS" || csw[12] != 0 {
-        if csw[12] == 2 {
-            // Phase error: the transport needs a reset.
-            reset_recovery(d);
-        }
-        return -1;
+    // Not a status, or that of an earlier command (its tag): out of step.
+    if r != 13 || &csw[..4] != b"USBS" || csw[4..8] != d.tag.to_le_bytes() {
+        return USB_EIO;
     }
-    moved as i32
+    match csw[12] {
+        0 => moved as i32,
+        1 => FAILED,
+        _ => USB_EIO, // a phase error: the disk asks for the reset
+    }
 }
 
-/// Bulk-only mass storage reset, then both endpoints cleared.
-fn reset_recovery(d: &Disk) {
+/// Bulk-only mass storage reset, then both endpoints cleared: the disk
+/// waits for a CBW again. Said on the console with what it is for, since
+/// the retry hides it from whoever reads or writes the disk.
+fn reset_recovery(d: &Disk, error: i32) {
+    status_warn(
+        api(),
+        match error {
+            USB_ETIMEDOUT => "usb_storage: transfer timed out, disk reset",
+            USB_ESTALL => "usb_storage: command refused, disk reset",
+            _ => "usb_storage: transport error, disk reset",
+        },
+    );
     host().control(d.dev, 0x21, 0xFF, 0, u16::from(d.intf), &mut []);
     host().clear_halt(d.dev, d.ep_in);
     host().clear_halt(d.dev, d.ep_out);
