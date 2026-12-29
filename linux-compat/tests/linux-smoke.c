@@ -2106,11 +2106,63 @@ static int tcp_client(in_port_t port) {
     return fd;
 }
 
+/* Two processes accept from one listener: each of its connections is one
+ * process's, and both accepts end with EINVAL when it is shut down. */
+static void tcp_shared_listener(void) {
+    struct sockaddr_in me = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof me;
+    int ls = socket(AF_INET, SOCK_STREAM, 0), got[2], served = 0, once = 0, ended = 0;
+    pid_t pids[2];
+    char b;
+    check(ls >= 0 && bind(ls, (struct sockaddr *)&me, sizeof me) == 0 && listen(ls, 8) == 0
+              && getsockname(ls, (struct sockaddr *)&me, &len) == 0 && pipe(got) == 0,
+          "TCP a listener to share");
+    for (int i = 0; i < 2; i++) {
+        pids[i] = fork();
+        if (pids[i] == 0) {
+            int a;
+            while ((a = accept(ls, NULL, NULL)) >= 0) {
+                b = read(a, &b, 1) == 1 ? 'y' : 'n';
+                if (write(got[1], &b, 1) != 1 || write(a, "x", 1) != 1) {
+                    _exit(1);
+                }
+                close(a);
+            }
+            _exit(errno != EINVAL);
+        }
+    }
+    close(got[1]);
+    for (int i = 0; i < 30; i++) {
+        struct pollfd p = { .fd = tcp_client(me.sin_port), .events = POLLIN };
+        served += p.fd >= 0 && write(p.fd, "x", 1) == 1 && poll(&p, 1, 5000) == 1 && read(p.fd, &b, 1) == 1;
+        close(p.fd);
+    }
+    shutdown(ls, SHUT_RDWR);
+    for (int i = 0; i < 2; i++) {
+        int st = -1, tries = 0;
+        while (waitpid(pids[i], &st, WNOHANG) == 0 && tries++ < 100) {
+            usleep(100 * 1000);
+        }
+        if (tries > 100) {
+            kill(pids[i], SIGKILL);
+            waitpid(pids[i], &st, 0);
+        }
+        ended += st == 0;
+    }
+    while (read(got[0], &b, 1) == 1) {
+        once += b == 'y' ? 1 : 100;
+    }
+    check(served == 30 && once == 30, "TCP listener two processes share: each connection one's");
+    check(ended == 2, "TCP accept on a listener another process shut down: EINVAL");
+    close(got[0]);
+    close(ls);
+}
+
 /* `tcp`: a TCP server over loopback, set up as Bun's HTTP server does
  * (Claude Code's sign-in listener): non-blocking, SO_REUSEADDR, bound to
  * 127.0.0.1 port 0, TCP_DEFER_ACCEPT, the port from getsockname;
  * connections accepted after epoll and after poll; an IPv6 listener on ::
- * takes IPv4 connections too. */
+ * takes IPv4 connections too; two processes share one. */
 static int tcp_server(void) {
     struct sockaddr_in me = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, got, peer;
     struct sockaddr_in6 me6 = { .sin6_family = AF_INET6 }, peer6;
@@ -2230,6 +2282,7 @@ static int tcp_server(void) {
     close(a);
     close(c);
     close(ls);
+    tcp_shared_listener();
     out(failures ? "LINUX-TCP FAIL\n" : "LINUX-TCP OK\n");
     return failures != 0;
 }

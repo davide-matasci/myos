@@ -16,8 +16,9 @@ library and curl. Local `AF_UNIX` sockets are in `docs/sockets-unix.md`.
    its address, mask, gateway and DNS servers from DHCP.
 3. **Programs.** They dial `/net/tcp|udp|icmp/{clone,ctl,data,status}`
    (and a TCP conversation's `peek`). A conversation's files belong to the
-   user whose process opened `clone`; for an accepted connection, to the
-   listener's user. No other user can open them (`docs/security.md`).
+   user whose process opened `clone`; an accepted connection's, to the
+   user of the listener that accepted it, and until then to nobody. No
+   other user can open them (`docs/security.md`).
 
 ## Addresses and interfaces
 
@@ -270,9 +271,7 @@ process makes it: an fd may have been passed to another's.
 - A connection that is gone before anyone took it (its listener closed)
   leaves such a tombstone too: `accept` may have opened its `data`
   already, netd not told yet. netfs gives the index back at once when no
-  fd is open on it, and refuses to open it from then on. An `accept` that
-  opens the index later still, another connection's by then, finds that
-  its listener does not offer it any more: `ECONNABORTED`.
+  fd is open on it, and refuses to open it from then on.
 
 ### Listening
 
@@ -318,6 +317,18 @@ the clone; the option travels as `announce ... reuseport`.
 - A port netd picks for port 0 is never a shared one.
 - TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`
   command, above), not with `SO_REUSEPORT`.
+
+netd offers a connection on the listener's `status`, `accepted N
+ADDR!PORT SEQ`, until `taken SEQ` on its `ctl`; the offers are numbered.
+`accept` opens `/net/tcp/L.SEQ` (`L` the listener's number), which puts
+the fd on `/net/tcp/N/data`, as opening `clone` does for a new
+conversation. netfs checks and accepts in one step: the open fails when the
+listener no longer offers `SEQ` (it was shut down, and `N` may be another
+listener's connection by now) or another process has accepted it. Nothing
+else opens a connection that waits to be accepted, and `taken` is refused
+until it is. When its offer went to another process, `accept` waits for
+the next one (`EAGAIN` when non-blocking); once the listener is shut down
+it is `EINVAL`, as on Linux.
 
 A connection reaches the listener only once its handshake is done, as
 Linux's accept returns only completed handshakes. Until then netd holds
@@ -425,6 +436,11 @@ multi-NIC and loopback tests are in `user/c/test.sh` (tag `netfs`).
   came beside the last close, is told from that close: it ended a
   conversation with an fd open on it. So did the close of an fd opened as
   `/net/tcp/05/data`, which is not a name of conversation 5 any more.
+- **An offer is accepted once.** `accept` read `N` from the listener's
+  status and opened `/net/tcp/N/data`. With the listener shut down in
+  between it opened, and so could end, the connection another listener was
+  offered as `N`; two processes accepting from one listener could both get
+  the same connection.
 - **Closing connections freed their index** (issue #483). One kept at its
   index while closing pinned it, and was lost when a new clone took it
   (issue #473), leaking netd's memory.

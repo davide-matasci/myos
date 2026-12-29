@@ -314,7 +314,7 @@ pub fn stat(node: Node) -> Option<(u32, u32, u32)> {
             Node::Rights(_, id) => (id, 5),
             Node::From(_, id) => (id, 6),
             Node::Peer(_, id) => (id, 7),
-            Node::Root | Node::Ndb | Node::Ifaddrs | Node::Convs | Node::Slots | Node::Hdata(_) | Node::Peek(_, _) => {
+            Node::Root | Node::Ndb | Node::Ifaddrs | Node::Convs | Node::Slots | Node::Hdata(_) | Node::Peek(_, _) | Node::Offer(_, _) => {
                 return None
             }
         };

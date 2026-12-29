@@ -402,6 +402,17 @@ static int conv_path(char *out, size_t cap, const char *proto_path,
     return (int)pos;
 }
 
+static int myos_u32_dec(char *dst, size_t cap, unsigned v);
+
+/* The file that accepts the connection listener `ls` is offered as `seq`:
+ * /net/tcp/<conv>.<seq>. */
+static int offer_path(char *out, size_t cap, const struct myos_sock *ls, unsigned seq) {
+    int pos = conv_path(out, cap, ls->proto_path, ls->conv, "");
+    if (pos < 0) return -1;
+    out[pos - 1] = '.';
+    return myos_u32_dec(out + pos, cap - (size_t)pos, seq);
+}
+
 static int parse_clone_id(const char *buf, size_t n, unsigned short *out);
 
 /* The number of the conversation of `proto_path` (/net/tcp) whose data
@@ -1470,6 +1481,23 @@ int __myos_listen(int sockfd, int backlog) {
     return 0;
 }
 
+/* Ask netd for the listener's next connection, once. Refused with EINVAL
+ * when a process it is shared with has shut it down. */
+static int listener_arm(struct myos_sock *ls) {
+    char st[STATUS_LINE];
+    if (ls->accept_armed) {
+        return 0;
+    }
+    if (listener_ctl(ls, "accept") < 0) {
+        int err = errno;
+        int gone = listener_status(ls, st, sizeof st) == 0 && strcmp(st, "hangup") == 0;
+        errno = gone ? EINVAL : err;
+        return -1;
+    }
+    ls->accept_armed = 1;
+    return 0;
+}
+
 static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     struct myos_sock *ls = sock_lookup(sockfd);
     struct timeval start;
@@ -1489,20 +1517,18 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
         return un_accept(ls, addr, addrlen);
     }
     if (ls->nonblock) {
-        /* Nonblocking accept: one check, EAGAIN when nothing is pending. */
+        /* Nonblocking accept: one check, EAGAIN when nothing is pending or
+         * another process took it. */
         char stbuf[STATUS_LINE];
-        if (!ls->accept_armed) {
-            if (listener_ctl(ls, "accept") != 0) {
-                return -1;
-            }
-            ls->accept_armed = 1;
+        if (listener_arm(ls) < 0) {
+            return -1;
         }
         if (listener_status(ls, stbuf, sizeof stbuf) < 0) {
             errno = EAGAIN;
             return -1;
         }
         if (strncmp(stbuf, "accepted", 8) != 0) {
-            errno = EAGAIN;
+            errno = strcmp(stbuf, "hangup") == 0 ? EINVAL : EAGAIN;
             return -1;
         }
         if (status_accept_seq(stbuf) == ls->last_accept_seq) {
@@ -1511,7 +1537,11 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
             return -1;
         }
         ls->accept_armed = 0;
-        return accept_from_status(ls, stbuf, addr, addrlen);
+        int fd = accept_from_status(ls, stbuf, addr, addrlen);
+        if (fd < 0 && errno == ECONNABORTED) {
+            errno = EAGAIN;
+        }
+        return fd;
     }
     if (gettimeofday(&start, NULL) != 0) {
         errno = EIO;
@@ -1520,19 +1550,26 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     /* Blocking accept: arm netd once, then wait for the listener status to
      * report "accepted <N>" (REP_STATUS lands asynchronously from netd;
      * netfs reports POLLIN for an accept not yet taken). */
-    if (!ls->accept_armed) {
-        if (listener_ctl(ls, "accept") < 0) {
-            return -1;
-        }
-        ls->accept_armed = 1;
+    if (listener_arm(ls) < 0) {
+        return -1;
     }
     for (;;) {
         char stbuf[STATUS_LINE];
-        if (listener_status(ls, stbuf, sizeof stbuf) == 0
-            && strncmp(stbuf, "accepted", 8) == 0) {
+        stbuf[0] = '\0';
+        (void)listener_status(ls, stbuf, sizeof stbuf);
+        if (strcmp(stbuf, "hangup") == 0) {
+            /* Shut down, by a process it is shared with. */
+            errno = EINVAL;
+            return -1;
+        }
+        if (strncmp(stbuf, "accepted", 8) == 0) {
             if (status_accept_seq(stbuf) != ls->last_accept_seq) {
                 ls->accept_armed = 0;
-                return accept_from_status(ls, stbuf, addr, addrlen);
+                int fd = accept_from_status(ls, stbuf, addr, addrlen);
+                if (fd >= 0 || errno != ECONNABORTED) {
+                    return fd;
+                }
+                continue; /* another process took it: wait for the next */
             }
             listener_retry_taken(ls, ls->last_accept_seq);
         }
@@ -1546,11 +1583,11 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     }
 }
 
-/* Parse "accepted <N>[ <ip>!<port>][ <seq>]" and open the new conv as a socket fd. */
+/* Parse "accepted <N>[ <ip>!<port>][ <seq>]" and open the new conv as a socket fd.
+ * ECONNABORTED: the listener does not offer it any more. */
 static int accept_from_status(struct myos_sock *ls, char *status,
     struct sockaddr *addr, socklen_t *addrlen) {
     char path[64];
-    char now[STATUS_LINE];
     int data_fd;
     unsigned int n = 0;
     unsigned int seq = 0;
@@ -1589,10 +1626,9 @@ static int accept_from_status(struct myos_sock *ls, char *status,
             }
         }
     }
-    ls->last_accept_seq = (int)seq;
     struct myos_sock *s = sock_alloc();
     if (s == NULL) {
-        errno = EMFILE;
+        errno = EMFILE; /* still offered */
         return -1;
     }
     strncpy(s->proto_path, ls->proto_path, sizeof s->proto_path - 1);
@@ -1604,25 +1640,23 @@ static int accept_from_status(struct myos_sock *ls, char *status,
     s->v6only = ls->v6only;
     s->state = SOCK_CONNECTED;
     s->bound = ls->bound;
-    if (conv_path(path, sizeof path, s->proto_path, s->conv, "data") < 0) {
+    if (offer_path(path, sizeof path, ls, seq) < 0) {
         sock_free(s);
         errno = EIO;
         return -1;
     }
+    /* By the offer, not as <N>: netfs refuses one that is gone (the
+     * listener shut down by a process it is shared with, <N> another
+     * listener's connection by now) or that another process accepted. */
     data_fd = open(path, O_RDWR);
+    /* Not before the open: another thread would say "taken" for it. */
+    ls->last_accept_seq = (int)seq;
     if (data_fd < 0) {
+        /* Or no fd was free: then neither is one for the status. */
+        char st[STATUS_LINE];
+        int full = listener_status(ls, st, sizeof st) < 0;
         sock_free(s);
-        errno = EIO;
-        return -1;
-    }
-    /* Still what the listener offers, now that the open holds the number:
-     * with the listener shut down in between (by a process it is shared
-     * with), <N> may have gone to another listener's connection by then. */
-    if (listener_status(ls, now, sizeof now) == 0
-        && (strncmp(now, "accepted", 8) != 0 || status_accept_seq(now) != (int)seq)) {
-        close(data_fd);
-        sock_free(s);
-        errno = ECONNABORTED;
+        errno = full ? EMFILE : ECONNABORTED;
         return -1;
     }
     s->data_fd = data_fd;

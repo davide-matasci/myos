@@ -65,7 +65,6 @@ const EOPNOTSUPP: usize = 95;
 const EAFNOSUPPORT: usize = 97;
 const ECONNRESET: usize = 104;
 const ENOTCONN: usize = 107;
-const ECONNABORTED: usize = 103;
 const ECONNREFUSED: usize = 111;
 const EINPROGRESS: usize = 115;
 
@@ -1246,42 +1245,51 @@ const TAKEN_TIMEOUT_NS: u64 = 5_000_000_000;
 /// listener's `status` (`accepted <N> ...`, numbered) until told `taken
 /// <seq>`, after which it offers the next (`docs/net.md`).
 fn tcp_accept(fd: usize, conv: &str, s: &Sock, addr: usize, alen: usize, flags: usize) -> R {
-    if state(conv) != State::Listening {
-        return Err(EINVAL);
-    }
-    let mut offer = None;
-    let ready = |offer: &mut Option<_>| {
-        *offer = tcp_offer(conv, s.taken);
-        offer.is_some()
+    let mut taken = s.taken;
+    let (new, peer) = loop {
+        let mut offer = None;
+        // Or shut down, by a process it is shared with.
+        let mut ready = || {
+            offer = tcp_offer(conv, taken);
+            offer.is_some() || state(conv) != State::Listening
+        };
+        if !ready() {
+            if s.nonblock {
+                return Err(EAGAIN);
+            }
+            wait(ready, 0)?;
+        }
+        let (id, peer, seq) = offer.ok_or(EINVAL)?;
+        // By the offer, not as `id`: netfs refuses one that is gone or
+        // that another process accepted (libmyos's accept_from_status).
+        let new = user::open_path(&format!("/net/tcp/{}.{seq}", conv.rsplit('/').next().unwrap_or("")), 2);
+        let opened = new < signal::SYSERR_LOWEST;
+        // No fd was free, if neither is one for another file.
+        let refused = !opened && {
+            let probe = user::open_path("/net/ndb", 0);
+            probe < signal::SYSERR_LOWEST && task::fd_close(probe)
+        };
+        // Taken, opened or not (one without an fd was hung up): netd
+        // offers the next one. Its request ring may be full for a while.
+        taken = seq;
+        files::with_sock(fd, |s| s.taken = seq);
+        let cmd = format!("taken {seq}");
+        let deadline = time::monotonic_ns() + TAKEN_TIMEOUT_NS;
+        while state(conv) == State::Listening
+            && fs::write(&format!("{conv}/ctl"), 0, cmd.as_bytes()).is_none()
+            && time::monotonic_ns() < deadline
+        {
+            let wseq = task::wait_seq();
+            task::block_until(task::WAIT_ANY, wseq, time::monotonic_ns() + RETRY_NS);
+        }
+        if opened {
+            let sock = Sock { peer, bound: s.bound, taken: NO_SEQ, ..*s };
+            break (as_sock(new, "tcp", &id, flags, sock)?, peer);
+        }
+        if !refused {
+            return Err(EMFILE);
+        }
     };
-    if s.nonblock {
-        if !ready(&mut offer) {
-            return Err(EAGAIN);
-        }
-    } else {
-        wait(|| ready(&mut offer), 0)?;
-    }
-    let (id, peer, seq) = offer.ok_or(EAGAIN)?;
-    let sock = Sock { peer, bound: s.bound, taken: NO_SEQ, ..*s };
-    let new = open_conv("tcp", &id, flags, sock);
-    // Still what the listener offers, now that the open holds the number
-    // (libmyos's accept_from_status).
-    if let Ok(new) = new {
-        if tcp_offer(conv, s.taken).is_none_or(|(_, _, now)| now != seq) {
-            super::sys::close(new).ok();
-            return Err(ECONNABORTED);
-        }
-    }
-    // Taken, opened or not (a failed open hung it up): netd offers the
-    // next one. Its request ring may be full for a while.
-    files::with_sock(fd, |s| s.taken = seq);
-    let cmd = format!("taken {seq}");
-    let deadline = time::monotonic_ns() + TAKEN_TIMEOUT_NS;
-    while fs::write(&format!("{conv}/ctl"), 0, cmd.as_bytes()).is_none() && time::monotonic_ns() < deadline {
-        let wseq = task::wait_seq();
-        task::block_until(task::WAIT_ANY, wseq, time::monotonic_ns() + RETRY_NS);
-    }
-    let new = new?;
     let any = if s.inet6 { Addr::ANY6 } else { Addr::ANY4 };
     put_addr(addr, alen, peer.unwrap_or(any), s.inet6)?;
     Ok(new)

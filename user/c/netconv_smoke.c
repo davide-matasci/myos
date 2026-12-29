@@ -16,8 +16,11 @@
  * meanwhile get others (given the same one, the close of the old fd could
  * end them), on the connecting side and on the accepting one, and a
  * listener shut down gives its port back at once. So does a connection
- * whose `data` accept() opened, its listener shut down before netd heard
- * of it, and one nobody opened gives its number back. An open of `data`
+ * accept() opened, its listener shut down before netd heard of it, and one
+ * nobody opened gives its number back. An accept() late for its offer
+ * neither gets nor ends the connection that has the number by then, and of
+ * two processes that accept from one listener only one gets each
+ * connection. An open of `data`
  * that fails for want of an fd, or that comes as the last fd closes, does
  * not end a conversation with an fd open on it. Prints
  * [ OK ] netconv.
@@ -27,7 +30,9 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -46,6 +51,8 @@
 #define CONNS_PORT 6002
 #define SHUT_PORT 6003
 #define RACES 400
+/* Connections to a listener two processes accept from. */
+#define SHARED 60
 
 static int fail(const char *what) {
     printf("[ FAIL ] netconv %s (errno %d)\n", what, errno);
@@ -274,10 +281,12 @@ static int shut_keeps_number(void) {
     return 0;
 }
 
-/* The number of the connection listener `l` offers, or -1. */
-static int offered(int l) {
+/* The number of the connection listener `l` offers, or -1; the file that
+ * accepts it, /net/tcp/<listener>.<offer>, into `door` (64 bytes). */
+static int offered(int l, char *door) {
     struct pollfd p = { l, POLLIN, 0 };
     char path[80], st[80];
+    unsigned seq;
     int fd, n = -1;
     ssize_t len;
     if (poll(&p, 1, 5000) != 1 || conv_of(l, path, 64) < 0) {
@@ -290,32 +299,36 @@ static int offered(int l) {
     len = read(fd, st, sizeof st - 1);
     close(fd);
     st[len < 0 ? 0 : len] = '\0';
-    return sscanf(st, "accepted %d", &n) == 1 ? n : -1;
+    if (sscanf(st, "accepted %d %*s %u", &n, &seq) != 2) {
+        return -1;
+    }
+    *strrchr(path, '/') = '\0';
+    snprintf(door, 64, "%.48s.%u", path, seq);
+    return n;
 }
 
 /* A connection to listener `l` that nobody accepts: its number, its
- * connecting end into `c`; or -1. */
-static int unaccepted(int l, int *c) {
+ * connecting end into `c` and its `door` (offered); or -1. */
+static int unaccepted(int l, int *c, char *door) {
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof sin);
     sin.sin_family = AF_INET;
     sin.sin_port = htons(SHUT_PORT);
     sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     *c = tcp_socket();
-    return l < 0 || *c < 0 || connect(*c, (struct sockaddr *)&sin, sizeof sin) < 0 ? -1 : offered(l);
+    return l < 0 || *c < 0 || connect(*c, (struct sockaddr *)&sin, sizeof sin) < 0 ? -1 : offered(l, door);
 }
 
-/* accept() opens the connection's `data`, then tells netd it did. The
+/* accept() opens the connection offered, then tells netd it did. The
  * listener shut down in between (by a process it is shared with), netd
  * gave the number out again under that fd. */
 static int offer_keeps_number(void) {
-    char path[64];
+    char path[64], door[64];
     int c, c2, s2, l2, old, n;
     int l = shut_listener();
-    int first = unaccepted(l, &c);
-    snprintf(path, sizeof path, "/net/tcp/%d/data", first);
-    if (first < 0 || (old = open(path, O_RDWR)) < 0) {
-        return fail("the data of a connection offered");
+    int first = unaccepted(l, &c, door);
+    if (first < 0 || (old = open(door, O_RDWR)) < 0) {
+        return fail("an open of a connection offered");
     }
     if (shutdown(l, SHUT_RDWR) != 0) {
         return fail("shutdown of a listener with a connection offered");
@@ -343,14 +356,14 @@ static int offer_keeps_number(void) {
     /* Those nobody opened leave nothing behind. */
     for (int i = 0; i < HELD; i++) {
         l = shut_listener();
-        if (unaccepted(l, &c) < 0) {
+        if (unaccepted(l, &c, door) < 0) {
             return fail("a connection to close unaccepted");
         }
         close(l);
         close(c);
     }
     l = shut_listener();
-    n = unaccepted(l, &c);
+    n = unaccepted(l, &c, door);
     close(l);
     close(c);
     if (n < 0 || n >= first + HELD) {
@@ -358,6 +371,160 @@ static int offer_keeps_number(void) {
         return 1;
     }
     return 0;
+}
+
+/* An accept() that read its listener's offer and opens it only once the
+ * listener is shut down and the number another listener's connection: it
+ * gets nothing, whether it has fds to spare or one, and the other listener
+ * its connection, once. */
+static int stale_offer(void) {
+    static int fds[4096];
+    char door[64], door2[64], path[64], now[64];
+    int l, l2, c, c2, s2, n, n2, bad = 0;
+    struct pollfd p = { -1, POLLIN, 0 };
+    /* The lowest free number is given out: the first one's, unless
+     * another process got in between. */
+    for (int tries = 0;; tries++) {
+        l = shut_listener();
+        n = unaccepted(l, &c, door);
+        if (n < 0 || shutdown(l, SHUT_RDWR) != 0) {
+            return fail("a listener shut down with a connection offered");
+        }
+        l2 = shut_listener();
+        n2 = unaccepted(l2, &c2, door2);
+        close(c);
+        if (n2 == n) {
+            break;
+        }
+        if (n2 < 0 || tries == 20) {
+            return fail("a second connection on the number of the first");
+        }
+        close(l);
+        close(l2);
+        close(c2);
+    }
+    snprintf(path, sizeof path, "/net/tcp/%d/data", n);
+    for (int spare = 0; spare < 2; spare++) {
+        int k = 0;
+        while (!spare && k < 4096 && (fds[k] = dup(0)) >= 0) {
+            k++;
+        }
+        if (k > 0) {
+            close(fds[--k]);
+        }
+        int byoffer = open(door, O_RDWR);
+        close(byoffer);
+        int byname = open(path, O_RDWR);
+        close(byname);
+        while (k > 0) {
+            close(fds[--k]);
+        }
+        if (byoffer >= 0 || byname >= 0) {
+            printf("[ FAIL ] netconv %s opened, another listener's to accept (%s)\n",
+                byoffer >= 0 ? door : path, spare ? "fds to spare" : "one fd free");
+            bad = 1;
+        }
+    }
+    /* Nor is it anybody's to call taken before it is accepted. */
+    snprintf(now, sizeof now, "/net/tcp/%d/ctl", atoi(door2 + strlen("/net/tcp/")));
+    char taken[32];
+    snprintf(taken, sizeof taken, "taken %s", strchr(door2, '.') + 1);
+    int ctl = open(now, O_WRONLY);
+    if (ctl < 0 || write(ctl, taken, strlen(taken)) >= 0) {
+        printf("[ FAIL ] netconv \"%s\" to %s before the connection is accepted\n", taken, now);
+        bad = 1;
+    }
+    close(ctl);
+    p.fd = l2;
+    if (poll(&p, 1, 5000) != 1 || (s2 = accept(l2, NULL, NULL)) < 0) {
+        return fail("accept of a connection a stale accept tried to open");
+    }
+    if (conv_of(s2, now, sizeof now) < 0 || strcmp(now, path) != 0 || !carries(c2, s2) || !carries(s2, c2)) {
+        return fail("a connection a stale accept tried to open");
+    }
+    /* Accepted, it is not another accept()'s as well. */
+    int again = open(door2, O_RDWR);
+    close(again);
+    if (again >= 0 || !carries(c2, s2) || !carries(s2, c2)) {
+        printf("[ FAIL ] netconv %s opened twice\n", door2);
+        bad = 1;
+    }
+    close(l);
+    close(l2);
+    close(c2);
+    close(s2);
+    return bad;
+}
+
+/* The connections of a listener two processes accept from: each is one
+ * process's, and both accepts end with EINVAL when it is shut down. */
+static int shared_listener(void) {
+    int l = shut_listener(), got[2], c, bad = 0, n = 0;
+    struct sockaddr_in sin;
+    pid_t pids[2];
+    char r;
+    memset(&sin, 0, sizeof sin);
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(SHUT_PORT);
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (l < 0 || pipe(got) < 0) {
+        return fail("a listener to share");
+    }
+    for (int i = 0; i < 2; i++) {
+        if ((pids[i] = fork()) < 0) {
+            return fail("a process to accept");
+        }
+        if (pids[i] == 0) {
+            int s;
+            while ((s = accept(l, NULL, NULL)) >= 0) {
+                struct pollfd p = { s, POLLIN, 0 };
+                r = poll(&p, 1, 5000) == 1 && read(s, &r, 1) == 1 ? 'y' : 'n';
+                (void)write(got[1], &r, 1);
+                (void)write(s, "x", 1);
+                close(s);
+            }
+            _exit(errno == EINVAL ? 0 : 1);
+        }
+    }
+    close(got[1]);
+    for (int i = 0; i < SHARED; i++) {
+        struct pollfd p = { -1, POLLIN, 0 };
+        c = p.fd = tcp_socket();
+        if (c < 0 || connect(c, (struct sockaddr *)&sin, sizeof sin) < 0 || write(c, "x", 1) != 1
+            || poll(&p, 1, 5000) != 1 || read(c, &r, 1) != 1) {
+            printf("[ FAIL ] netconv connection %d to a listener two processes share (errno %d)\n", i, errno);
+            bad = 1;
+            i = SHARED;
+        }
+        close(c);
+    }
+    if (shutdown(l, SHUT_RDWR) != 0) {
+        return fail("shutdown of a listener two processes share");
+    }
+    for (int i = 0; i < 2; i++) {
+        int st = -1, tries = 0;
+        while (waitpid(pids[i], &st, WNOHANG) == 0 && tries++ < 100) {
+            usleep(100 * 1000);
+        }
+        if (tries > 100) {
+            kill(pids[i], SIGKILL);
+            waitpid(pids[i], &st, 0);
+        }
+        if (st != 0) {
+            printf("[ FAIL ] netconv accept on a listener shut down: status %#x\n", st);
+            bad = 1;
+        }
+    }
+    while (read(got[0], &r, 1) == 1) {
+        n += r == 'y' ? 1 : SHARED;
+    }
+    if (n != SHARED) {
+        printf("[ FAIL ] netconv connections accepted twice (%d for %d)\n", n, SHARED);
+        bad = 1;
+    }
+    close(got[0]);
+    close(l);
+    return bad;
 }
 
 /* An open of the `data` of `a` that finds no free fd leaves the connection
@@ -504,7 +671,8 @@ int main(void) {
         return 1;
     }
     /* All, whichever fails. */
-    if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number()) {
+    if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number() | stale_offer()
+        | shared_listener()) {
         return 1;
     }
     printf("[ OK ] netconv\n");
