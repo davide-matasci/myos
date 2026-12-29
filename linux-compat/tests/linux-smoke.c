@@ -2106,6 +2106,140 @@ static int tcp_client(in_port_t port) {
     return fd;
 }
 
+/* A TCP listener on a free port of 127.0.0.1, `me` its address. */
+static int tcp_listener(struct sockaddr_in *me) {
+    socklen_t len = sizeof *me;
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    *me = (struct sockaddr_in){ .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    check(ls >= 0 && bind(ls, (struct sockaddr *)me, sizeof *me) == 0 && listen(ls, 8) == 0
+              && getsockname(ls, (struct sockaddr *)me, &len) == 0,
+          "TCP listener on a free port");
+    return ls;
+}
+
+/* The connection from `c` accepted as `a` carries a byte each way. */
+static int tcp_carries(int c, int a) {
+    char b = 0;
+    return a >= 0 && write(c, "x", 1) == 1 && read(a, &b, 1) == 1 && b == 'x' && write(a, "y", 1) == 1
+        && read(c, &b, 1) == 1 && b == 'y';
+}
+
+/* An accept with no fd free is EMFILE, and the connection waits for the
+ * next, TCP and AF_UNIX. */
+static void accept_without_fd(void) {
+    static int fds[4096];
+    struct sockaddr_in me;
+    for (int i = 0; i < 2; i++) {
+        int ls = i ? un_listener("@linux-emfile") : tcp_listener(&me);
+        int c = i ? un_connect("@linux-emfile") : tcp_client(me.sin_port);
+        struct pollfd p = { .fd = ls, .events = POLLIN };
+        int n = 0, a, err;
+        check(c >= 0 && poll(&p, 1, 5000) == 1, "a connection to accept with no fd free");
+        while (n < 4096 && (fds[n] = dup(0)) >= 0) {
+            n++;
+        }
+        a = accept(ls, NULL, NULL);
+        err = errno;
+        while (n > 0) {
+            close(fds[--n]);
+        }
+        check(a < 0 && err == EMFILE, "accept with no fd free: EMFILE");
+        check(poll(&p, 1, 5000) == 1 && tcp_carries(c, a = accept(ls, NULL, NULL)),
+              "accept with no fd free leaves the connection to the next");
+        close(a);
+        close(c);
+        close(ls);
+    }
+}
+
+static volatile int accepting;
+
+static void *accept_on(void *arg) {
+    accepting = 1;
+    return (void *)(long)accept(*(int *)arg, NULL, NULL);
+}
+
+/* A listener closed under another thread's accept lives until that
+ * returns, and the next listener's connections are its own. */
+static void tcp_closed_under_accept(void) {
+    struct sockaddr_in first, second;
+    int l = tcp_listener(&first), closed = l;
+    pthread_t t;
+    void *r;
+    check(pthread_create(&t, NULL, accept_on, &closed) == 0, "a thread to accept");
+    while (!accepting) {
+        usleep(1000);
+    }
+    usleep(500 * 1000);
+    close(l);
+    usleep(300 * 1000);
+    l = tcp_listener(&second);
+    int c = tcp_client(second.sin_port);
+    struct pollfd p = { .fd = l, .events = POLLIN };
+    int a = c >= 0 && poll(&p, 1, 5000) == 1 ? accept(l, NULL, NULL) : -1;
+    check(tcp_carries(c, a), "TCP the connection of a listener after one closed under an accept");
+    int c1 = tcp_client(first.sin_port);
+    check(c1 >= 0, "TCP a listener closed under an accept takes that one's connection");
+    if (c1 >= 0) {
+        pthread_join(t, &r);
+        check(tcp_carries(c1, (int)(long)r), "TCP accept on a listener closed under it");
+        close((int)(long)r);
+    }
+    close(a);
+    close(c);
+    close(c1);
+    close(l);
+}
+
+static void on_tick(int sig) {
+    (void)sig;
+}
+
+/* accepts interrupted by signals while netd's request ring is full of
+ * another process's datagrams: EINTR, and no connection is lost to it. */
+static void tcp_accept_signalled(void) {
+    struct sockaddr_in me, sink = { .sin_family = AF_INET, .sin_port = htons(6001),
+                                    .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sigaction sa = { .sa_handler = on_tick }, was;
+    struct itimerval tick = { { 0, 1000 }, { 0, 1000 } }, off = { { 0, 0 }, { 0, 0 } };
+    int ls = tcp_listener(&me), got = 0, tries;
+    pid_t flood[2];
+    for (int i = 0; i < 2; i++) {
+        if ((flood[i] = fork()) == 0) {
+            int u = socket(AF_INET, SOCK_DGRAM, 0);
+            for (;;) {
+                sendto(u, "x", 1, 0, (struct sockaddr *)&sink, sizeof sink);
+            }
+        }
+    }
+    sigaction(SIGALRM, &sa, &was);
+    for (int i = 0; i < 20 && got == i; i++) {
+        struct pollfd p = { .fd = ls, .events = POLLIN };
+        int c = tcp_client(me.sin_port), a = -1;
+        if (c < 0 || poll(&p, 1, 5000) != 1) {
+            break;
+        }
+        setitimer(ITIMER_REAL, &tick, NULL);
+        for (tries = 0; (a = accept(ls, NULL, NULL)) < 0 && errno == EINTR; tries++) {
+            /* A slow machine may give it no time between two signals. */
+            if (tries == 200) {
+                setitimer(ITIMER_REAL, &off, NULL);
+            }
+        }
+        setitimer(ITIMER_REAL, &off, NULL);
+        got += tcp_carries(c, a);
+        close(a);
+        close(c);
+    }
+    for (int i = 0; i < 2; i++) {
+        kill(flood[i], SIGKILL);
+        waitpid(flood[i], NULL, 0);
+    }
+    sigaction(SIGALRM, &was, NULL);
+    check(got == 20, "TCP accept interrupted by signals loses no connection");
+    close(ls);
+}
+
 /* Two processes accept from one listener: each of its connections is one
  * process's, and both accepts end with EINVAL when it is shut down. */
 static void tcp_shared_listener(void) {
@@ -2283,6 +2417,9 @@ static int tcp_server(void) {
     close(c);
     close(ls);
     tcp_shared_listener();
+    accept_without_fd();
+    tcp_closed_under_accept();
+    tcp_accept_signalled();
     out(failures ? "LINUX-TCP FAIL\n" : "LINUX-TCP OK\n");
     return failures != 0;
 }

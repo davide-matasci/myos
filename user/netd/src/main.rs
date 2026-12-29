@@ -11,6 +11,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use myos_net::smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use myos_net::smoltcp::socket::{dhcpv4, icmp, tcp, udp};
@@ -217,9 +218,7 @@ struct Conv {
     pending: Vec<u8>,
     /// TCP listener (Plan 9 "announce"): nonzero = advertised port.
     listen_port: u16,
-    /// A ctl "accept" arrived and is parked until a connection lands.
-    accept_wait: bool,
-    /// Head of the parked accept queue (next ctl "accept" / status read).
+    /// Head of the parked accept queue (the status names it).
     accepted: Option<u16>,
     /// Second parked accept. Prefer queueing over holding a SYN on the listen
     /// handle (which leaves no Listen socket). Always re-arm Listen when the
@@ -230,10 +229,7 @@ struct Conv {
     /// back what the reader drained. While it is 0 the data waits in the
     /// smoltcp socket and the TCP window throttles the peer.
     rx_room: u16,
-    /// Monotonic per-listener handoff counter. Letting libgloss tell a fresh
-    /// "accepted <N> <seq>" from a stale one (the status file keeps the last
-    /// accepted string until netd replies again) prevents the app's blocking
-    /// accept() from returning the same connection several times.
+    /// The number of the head's handoff ([`ACCEPT_SEQ`]).
     accept_seq: u32,
     /// Graceful close in flight: close() sent, socket removed once Closed.
     closing: bool,
@@ -305,7 +301,6 @@ impl Conv {
         hungup: false,
         pending: Vec::new(),
         listen_port: 0,
-        accept_wait: false,
         accepted: None,
         accepted_pending: None,
         accept_seq: 0,
@@ -853,20 +848,23 @@ fn handle_clone(
 
 
 
+/// The next handoff's number, over all listeners: an accept() whose listener
+/// was closed under it by another thread must not take the connection of the
+/// one that has the listener's index since.
+static ACCEPT_SEQ: AtomicU32 = AtomicU32::new(1);
+
 /// Install `head` as listener `l`'s advertised handoff and publish it.
 ///
-/// Every head change bumps `accept_seq` and replies with the new status, so
-/// libgloss (which only accepts a seq it has not consumed yet) can never miss
-/// a parked connection: a head promoted by `taken`, by orphan reclaim or by the
-/// stale-pointer cleanup used to be installed silently, and with no fresh
+/// Every head change takes a new `accept_seq` and replies with the new status,
+/// so an accept() can never miss a parked connection: a head promoted by
+/// `taken`, by orphan reclaim or by the stale-pointer cleanup used to be installed silently, and with no fresh
 /// "accepted <N> <seq>" the listener looked idle while clients hung (riscv64
 /// SSH smoke: 5 minutes without a `Child connection`).
 fn publish_head(convs: &mut [Conv; MAX_CONV], chan: usize, l: usize, head: Option<u16>) {
     convs[l].accepted = head;
     match head {
         Some(n) => {
-            convs[l].accept_seq = convs[l].accept_seq.wrapping_add(1);
-            convs[l].accept_wait = false;
+            convs[l].accept_seq = ACCEPT_SEQ.fetch_add(1, Ordering::Relaxed);
             let seq = convs[l].accept_seq;
             let rep = accept_reply(convs, n, seq);
             reply(chan, REP_STATUS, l as u16, 0, &rep);
@@ -1208,6 +1206,16 @@ fn handle_ctl(
     // nothing done: passed over, a misspelt `v6only` would listen for IPv4
     // too.
     if let Some(rest) = cmd.strip_prefix(b"announce") {
+        // A listener already (a process that has it since before the other's
+        // listen): it stays as it is, and so does what it offers.
+        if matches!(convs[i].kind, Kind::Tcp) && convs[i].listen_port != 0 {
+            let rep = match convs[i].accepted {
+                Some(n) => accept_reply(convs, n, convs[i].accept_seq),
+                None => alloc::format!("listening {}", convs[i].listen_port).into_bytes(),
+            };
+            reply(chan, REP_STATUS, conv, 0, &rep);
+            return;
+        }
         let mut words = rest.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
         let ep = words.next().unwrap_or(b"");
         let (mut reuseport, mut v6only) = (false, false);
@@ -1302,17 +1310,10 @@ fn handle_ctl(
         }
         return;
     }
-    // Userspace finished open() on the advertised head handoff. Drop that
-    // head without re-advertising it (ctl "accept" used to take+reply the
-    // same <N>, and with accepted_pending a seq bump made the next accept()
-    // re-open the live Child — dropbear "bad packet size 0x53534831" / SSH1).
-    // Promote pending to head and advertise it; otherwise status=listening.
-    //
-    // "taken <seq>" names the handoff it consumed, which makes it idempotent:
-    // libgloss re-sends it while the status still shows that seq (the first
-    // write can fail when the netfs request ring is full), and a late
-    // duplicate must not drop the *next* head. A bare "taken" is accepted
-    // for older userspace.
+    // An accept() opened the advertised head handoff (netfs's `accept_offer`
+    // sends this, in the same step). Promote pending to head and advertise
+    // it; otherwise status=listening. The seq names the handoff: the head may
+    // have changed meanwhile (`force_free_orphan`).
     if let Some(rest) = cmd.strip_prefix(b"taken") {
         match convs[i].kind {
             Kind::Tcp if convs[i].listen_port != 0 => {}
@@ -1321,18 +1322,7 @@ fn handle_ctl(
                 return;
             }
         }
-        let want = parse_seq(trim(rest));
-        let stale = convs[i].accepted.is_none()
-            || want.is_some_and(|s| s != convs[i].accept_seq);
-        if stale {
-            // Already consumed: re-publish the current state unchanged.
-            match convs[i].accepted {
-                Some(n) => {
-                    let rep = accept_reply(convs, n, convs[i].accept_seq);
-                    reply(chan, REP_STATUS, conv, 0, &rep);
-                }
-                None => reply(chan, REP_STATUS, conv, 0, b"listening"),
-            }
+        if convs[i].accepted.is_none() || parse_seq(trim(rest)) != Some(convs[i].accept_seq) {
             return;
         }
         if let Some(n) = convs[i].accepted {
@@ -1342,31 +1332,6 @@ fn handle_ctl(
         }
         let next = convs[i].accepted_pending.take();
         publish_head(convs, chan, i, next);
-        return;
-    }
-    // Arm accept-wait (or re-advertise a parked head). Never *take* the
-    // head here — that used to re-hand the live Child to the next accept()
-    // (dropbear Integrity / bad packet size 0x53534831). Only ctl "taken"
-    // (libgloss after open) removes the head / promotes pending.
-    if cmd == b"accept" {
-        match convs[i].kind {
-            Kind::Tcp if convs[i].listen_port != 0 => {}
-            _ => {
-                reply(chan, REP_ERR, conv, -1, b"not listening");
-                return;
-            }
-        }
-        if let Some(n) = convs[i].accepted {
-            let seq = convs[i].accept_seq;
-            let rep = accept_reply(convs, n, seq);
-            reply(chan, REP_STATUS, conv, 0, &rep);
-            return;
-        }
-        // Idempotent: a repeated arm used to answer REP_ERR "accept busy",
-        // which overwrote the listener status. pump_accepts publishes every
-        // new head whether or not an accept is parked.
-        reply(chan, REP_STATUS, conv, 0, b"listening");
-        convs[i].accept_wait = true;
         return;
     }
     let Some((addr, port)) = parse_connect(cmd) else {
@@ -1684,7 +1649,7 @@ fn udp_disconnect(convs: &mut [Conv; MAX_CONV], sockets: &mut SocketSet<'_>, i: 
 
 /// Poll TCP listeners: when smoltcp moved a listening socket out of the
 /// Listen state, an incoming connection landed. Hand it to a fresh conv,
-/// re-arm a listener on the same port, and complete any parked "accept".
+/// and re-arm a listener on the same port.
 fn rearm_listener(convs: &mut [Conv; MAX_CONV], sockets: &mut SocketSet<'_>, i: usize) {
     if let Some(h) = convs[i].handle.take() {
         {
@@ -1818,9 +1783,6 @@ fn hand_off(
     // the client's open of /net/tcp/<n>/data fails.
     reply(chan, REP_CLONE_OK, n as u16, 0, b"tcp");
     if convs[l].accepted.is_none() {
-        // Publish even when no accept is parked: libgloss arms only once
-        // per consumed handoff, and a lost/late arm must not hide this
-        // connection behind a stale "listening".
         publish_head(convs, chan, l, Some(n as u16));
     } else {
         // Head still parked; queue second without bumping head seq/status.

@@ -262,10 +262,6 @@ struct Conv {
     credit: u16,
     status_len: u16,
     status: [u8; STATUS_CAP],
-    /// Listener: the accept seq named by the socket library's last
-    /// `taken <seq>` ([`NO_SEQ`] before any); a newer "accepted ... <seq>"
-    /// status is a connection to accept (`poll`).
-    taken: u32,
     /// TCP: `SO_REUSEPORT`, set by `reuseport` and `noreuseport` on `ctl`
     /// ([`set_reuseport`]) and nothing else, and read there. Kept here, for
     /// whoever has the socket (dup, fork, exec, an fd sent over a unix
@@ -297,9 +293,6 @@ fn uid() -> u32 {
     API.get().current_uid()
 }
 
-/// [`Conv::taken`] before the first `taken`.
-const NO_SEQ: u32 = u32::MAX;
-
 impl Conv {
     const EMPTY: Self = Self {
         used: false,
@@ -316,7 +309,6 @@ impl Conv {
         credit: 0,
         status_len: 0,
         status: [0; STATUS_CAP],
-        taken: NO_SEQ,
         reuseport: false,
         tx_room: TX_CAP,
         owner: NO_OWNER,
@@ -483,9 +475,9 @@ enum Node {
     Slots,
     Proto(u8),
     Clone(u8),
-    /// `/net/tcp/N.SEQ`: the connection listener N was offered as SEQ, to
-    /// accept (`accept_offer`).
-    Offer(u16, u32),
+    /// `/net/tcp/N.SEQ`, `/net/unix/N.SEQ`: the connection listener N is
+    /// offered as SEQ, to accept (`accept_offer`).
+    Offer(u8, u16, u32),
     ConvDir(u8, u16),
     Ctl(u8, u16),
     Data(u8, u16),
@@ -519,9 +511,9 @@ impl Node {
             | Node::Rights(p, _)
             | Node::From(p, _)
             | Node::Peer(p, _)
-            | Node::Peek(p, _) => Some(p),
+            | Node::Peek(p, _)
+            | Node::Offer(p, _, _) => Some(p),
             Node::Hdata(_) => Some(PROTO_UDP),
-            Node::Offer(_, _) => Some(PROTO_TCP),
         }
     }
 }
@@ -555,8 +547,8 @@ fn parse_path(path: &str) -> Option<Node> {
             }
         }
         Some(id) => {
-            if let Some((conv, seq)) = id.split_once('.').filter(|_| proto == PROTO_TCP) {
-                let offer = Node::Offer(parse_u16(conv)?, parse_u32(seq.as_bytes())?);
+            if let Some((conv, seq)) = id.split_once('.').filter(|_| matches!(proto, PROTO_TCP | PROTO_UNIX)) {
+                let offer = Node::Offer(proto, parse_u16(conv)?, parse_u32(seq.as_bytes())?);
                 return it.next().is_none().then_some(offer);
             }
             let conv = parse_u16(id)?;
@@ -734,40 +726,39 @@ fn parse_u32(s: &[u8]) -> Option<u32> {
     Some(n)
 }
 
-/// The connection a listener's status offers ("accepted <N> ... <seq>"):
-/// its index and the offer's number.
-fn offer(c: &Conv) -> Option<(u16, u32)> {
-    let s = &c.status[..c.status_len as usize];
-    Some((accepted_id(s)?, s.rsplit(|&b| b == b' ').next().and_then(parse_u32)?))
-}
-
-/// A listener whose status offers a connection the socket library has not
-/// taken yet.
-fn accept_ready(c: &Conv) -> bool {
-    offer(c).is_some_and(|(_, seq)| seq != c.taken)
-}
-
-/// The connection the caller's listener `id` offers as `seq`, if that is
-/// what it offers and nobody has accepted it.
-fn offered(convs: &[Conv; MAX_CONV], id: u16, seq: u32) -> Option<u16> {
+/// The connection the caller's listener `id` offers (`accepted <N> ...
+/// <SEQ>` on its `status`) and the offer's number, if nobody has accepted it.
+fn offered(convs: &[Conv; MAX_CONV], id: u16) -> Option<(u16, u32)> {
     if !conv_ok(convs, id, PROTO_TCP) {
         return None;
     }
-    let (n, _) = offer(&convs[id as usize]).filter(|&(_, now)| now == seq)?;
+    let l = &convs[id as usize];
+    let status = &l.status[..l.status_len as usize];
+    let n = accepted_id(status)?;
+    let seq = status.rsplit(|&b| b == b' ').next().and_then(parse_u32)?;
     let c = convs.get(n as usize)?;
-    (c.used && c.proto == PROTO_TCP && c.owner == NO_OWNER && !c.closing && !c.close_pending).then_some(n)
+    (c.used && c.proto == PROTO_TCP && c.owner == NO_OWNER && !c.closing && !c.close_pending).then_some((n, seq))
 }
 
-/// Accept that connection: its listener's user's from now on, and held for
-/// the fd that is about to be on its `data`. In one step with the check: an
+/// Accept that connection, if the offer is number `seq` still: its
+/// listener's user's from now on, held for the fd that is about to be on
+/// its `data`, and netd told to offer the next. All in one step: an
 /// `accept` that read the offer, and came to open the connection once its
 /// listener was shut down, opened the one of another listener that had the
 /// index by then, and two processes that accept from one listener could
 /// both open the same.
-fn accept_offer(convs: &mut [Conv; MAX_CONV], id: u16, seq: u32) -> Option<u16> {
-    let n = offered(convs, id, seq)?;
-    convs[n as usize].owner = convs[id as usize].owner;
-    convs[n as usize].opened = true;
+fn accept_offer(st: &mut State, id: u16, seq: u32) -> Option<u16> {
+    let (n, _) = offered(&st.convs, id).filter(|&(_, now)| now == seq)?;
+    if !enqueue_req(&mut st.req, REQ_CTL, id, PROTO_TCP, alloc::format!("taken {seq}").as_bytes()) {
+        return None;
+    }
+    let owner = st.convs[id as usize].owner;
+    let c = &mut st.convs[n as usize];
+    c.owner = owner;
+    c.opened = true;
+    // Until netd says so.
+    set_status(&mut st.convs[id as usize], b"listening");
+    changed(st, id);
     Some(n)
 }
 
@@ -792,7 +783,6 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
@@ -829,7 +819,6 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
@@ -875,7 +864,6 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
@@ -1114,7 +1102,6 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner,
@@ -1280,8 +1267,8 @@ unsafe extern "C" fn net_stat(path: *const u8, path_len: usize, out: *mut VfsSta
         Node::Slots => (S_IFREG | 0o444, slots_text(st).len() as u32, 5),
         Node::Proto(p) => (S_IFDIR | 0o755, 0, 10 + p as u32),
         Node::Clone(p) => (S_IFCHR | 0o666, 0, 20 + p as u32),
-        Node::Offer(id, seq) => {
-            let Some(n) = offered(&st.convs, id, seq) else {
+        Node::Offer(_, id, seq) => {
+            let Some((n, _)) = offered(&st.convs, id).filter(|&(_, now)| now == seq) else {
                 return -1;
             };
             (S_IFCHR | 0o666, 0, 200 + (n as u32) * 4)
@@ -1419,7 +1406,16 @@ unsafe extern "C" fn net_open(path: *const u8, path_len: usize, out: *mut u8, ou
             }
             id
         }
-        Some(Node::Offer(id, seq)) => accept_offer(&mut lock().convs, id, seq),
+        Some(Node::Offer(PROTO_UNIX, id, seq)) => unix::accept(id, seq),
+        Some(Node::Offer(_, id, seq)) => {
+            let Some((n, wake)) = with_ring_room(|st| accept_offer(st, id, seq)) else {
+                return -1;
+            };
+            if wake {
+                wake_any();
+            }
+            n
+        }
         // Refused on a conversation that ended since the path was looked
         // up, or whose last close is on its way to netd: the slot is free
         // soon, and would be the next one's with this fd on it.
@@ -1775,23 +1771,13 @@ fn write_locked(st: &mut State, node: Node, src: &[u8]) -> i32 {
                 let c = &mut st.convs[id as usize];
                 c.hung = opened;
                 c.closing = !opened;
-            } else if st.convs[id as usize].hung {
+            } else if st.convs[id as usize].hung
+                // netfs's own word to netd (`accept_offer`): from anyone else
+                // it would name a connection nobody has.
+                || cmd.starts_with(b"taken")
+                || !enqueue_req(&mut st.req, REQ_CTL, id, p, cmd)
+            {
                 return -1;
-            } else {
-                let taken = cmd.strip_prefix(b"taken ").and_then(parse_u32);
-                // Not of a connection nobody has accepted: netd would keep
-                // its index for a holder there is not.
-                if taken.is_some_and(|seq| offered(&st.convs, id, seq).is_some()) {
-                    return -1;
-                }
-                if !enqueue_req(&mut st.req, REQ_CTL, id, p, cmd) {
-                    return -1;
-                }
-                // The library consumed that accept: no longer pollable.
-                if let Some(seq) = taken {
-                    st.convs[id as usize].taken = seq;
-                    changed(st, id);
-                }
             }
             src.len() as i32
         }
@@ -1877,7 +1863,7 @@ fn poll_locked(st: &mut State, node: Node, changes: &mut u64) -> u32 {
     return_credit(st, id, p);
     let c = &st.convs[id as usize];
     let mut bits = 0;
-    if c.data_len != 0 || accept_ready(c) {
+    if c.data_len != 0 || offered(&st.convs, id).is_some() {
         bits |= MYOS_POLLIN;
     }
     if status_is(c, b"hangup") {

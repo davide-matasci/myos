@@ -31,7 +31,6 @@ fn path<'a>(out: &'a mut [u8; 48], n: u32, file: &[u8]) -> &'a [u8] {
         }
     }
     push(&d[i..], out);
-    push(b"/", out);
     push(file, out);
     &out[..len]
 }
@@ -54,23 +53,12 @@ pub fn current_uid() -> Option<u32> {
 }
 
 impl Conv {
-    /// Conversation `n`'s files.
-    pub fn open(n: u32) -> Option<Conv> {
-        let mut p = [0u8; 48];
-        let ctl = open_flags(path(&mut p, n, b"ctl"), O_RDWR)?;
-        let Some(data) = open_flags(path(&mut p, n, b"data"), O_RDWR) else {
-            close(ctl);
-            return None;
-        };
-        Some(Conv { n, ctl, data })
-    }
-
     /// A new conversation, `cmd` written to its `ctl` (`announce NAME`,
     /// `connect NAME`). Opening `clone` makes it: that fd is its `data`.
     pub fn new(cmd: &[u8]) -> Option<Conv> {
         let (data, n) = myos_user::clone_conv(b"/net/unix")?;
         let mut p = [0u8; 48];
-        let Some(ctl) = open_flags(path(&mut p, u32::from(n), b"ctl"), O_RDWR) else {
+        let Some(ctl) = open_flags(path(&mut p, u32::from(n), b"/ctl"), O_RDWR) else {
             close(data);
             return None;
         };
@@ -82,20 +70,29 @@ impl Conv {
         Some(conv)
     }
 
-    /// A listener's next queued connection, if one waits.
+    /// A listener's next queued connection, if one waits: `listen` names it
+    /// and the offer to open for its `data`.
     pub fn accept(&self) -> Option<Conv> {
         let mut p = [0u8; 48];
-        let fd = open_flags(path(&mut p, self.n, b"listen"), O_RDWR)?;
-        let mut buf = [0u8; 16];
+        let fd = open_flags(path(&mut p, self.n, b"/listen"), O_RDWR)?;
+        let mut buf = [0u8; 24];
         let k = read(fd, &mut buf);
         close(fd);
-        buf.get(..k).and_then(number).and_then(Conv::open)
+        let mut words = buf.get(..k)?.trim_ascii().split(|&b| b == b' ');
+        let (n, seq) = (number(words.next()?)?, words.next()?);
+        let ctl = open_flags(path(&mut p, n, b"/ctl"), O_RDWR)?;
+        let offer = [b".", seq].concat();
+        let Some(data) = open_flags(path(&mut p, self.n, &offer), O_RDWR) else {
+            close(ctl);
+            return None;
+        };
+        Some(Conv { n, ctl, data })
     }
 
     /// The uid that owns the other endpoint, authenticated by netfs.
     pub fn peer_uid(&self) -> Option<u32> {
         let mut p = [0u8; 48];
-        let fd = open(path(&mut p, self.n, b"peer"))?;
+        let fd = open(path(&mut p, self.n, b"/peer"))?;
         let mut buf = [0u8; 16];
         let n = read(fd, &mut buf);
         close(fd);

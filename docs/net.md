@@ -111,7 +111,8 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 | `read`/`write`/`send`/`recv` | plain I/O on `data`. An empty read blocks unless `O_NONBLOCK`; a hangup is EOF; a write to a hung-up peer is `EPIPE`. A TCP write may be short (see "Flow control") |
 | `recv(MSG_PEEK)` (TCP) | a read of the conversation's `peek` (UDP: issue #454) |
 | `close` | writes `hangup` to `ctl`, then closes `data` |
-| `poll`/`select` | the kernel's `SYS_POLL` over netfs's `poll` hook; the library arms a listener's accept and finishes a connect around it |
+| `poll`/`select` | the kernel's `SYS_POLL` over netfs's `poll` hook; the library finishes a connect around it |
+| `accept` | open `/net/tcp/L.SEQ`, the connection the listener's `status` offers ("Listening" below) |
 | `AF_INET6` | a socket on `::` takes IPv4 peers too, as `::ffff:a.b.c.d`, unless `IPV6_V6ONLY`. `inet_pton`/`inet_ntop`, `getnameinfo` (numeric) and `getifaddrs` take both families |
 
 Most `SO_*`/`TCP_*` options are ignored: smoltcp's sockets keep their own
@@ -269,8 +270,8 @@ process makes it: an fd may have been passed to another's.
   share its port with its old listener (one that shared its port on
   purpose, with `SO_REUSEPORT`: "Listening" below).
 - A connection that is gone before anyone took it (its listener closed)
-  leaves such a tombstone too: `accept` may have opened its `data`
-  already, netd not told yet. netfs gives the index back at once when no
+  leaves such a tombstone too: `accept` may have opened it already, the
+  word of it on its way to netd. netfs gives the index back at once when no
   fd is open on it, and refuses to open it from then on.
 
 ### Listening
@@ -319,16 +320,22 @@ the clone; the option travels as `announce ... reuseport`.
   command, above), not with `SO_REUSEPORT`.
 
 netd offers a connection on the listener's `status`, `accepted N
-ADDR!PORT SEQ`, until `taken SEQ` on its `ctl`; the offers are numbered.
+ADDR!PORT SEQ`; no two offers of any listeners have the same number.
 `accept` opens `/net/tcp/L.SEQ` (`L` the listener's number), which puts
 the fd on `/net/tcp/N/data`, as opening `clone` does for a new
-conversation. netfs checks and accepts in one step: the open fails when the
-listener no longer offers `SEQ` (it was shut down, and `N` may be another
-listener's connection by now) or another process has accepted it. Nothing
-else opens a connection that waits to be accepted, and `taken` is refused
-until it is. When its offer went to another process, `accept` waits for
-the next one (`EAGAIN` when non-blocking); once the listener is shut down
-it is `EINVAL`, as on Linux.
+conversation. That one open is the whole accept. netfs checks the offer,
+gives the connection to the opener and tells netd to offer the next one
+(`taken SEQ`, which it takes from nobody else) in one step: the open fails
+when the listener no longer offers `SEQ` (it was shut down, and `N` may be
+another listener's connection by now) or another process has accepted it.
+Nothing else opens a connection that waits to be accepted. The kernel has
+an fd for the open before netfs hears of it: with none free `accept` is
+`EMFILE` and the connection waits for the next one. When its offer went to
+another process, `accept` waits for the next one (`EAGAIN` when
+non-blocking); once the listener is shut down it is `EINVAL`, as on Linux.
+Closing the listener in another thread ends the `accept` with `EBADF`,
+where Linux goes on waiting for a connection (the Linux layer too); if its
+fd is another file's by then, once that one is ready.
 
 A connection reaches the listener only once its handshake is done, as
 Linux's accept returns only completed handshakes. Until then netd holds
@@ -440,7 +447,9 @@ multi-NIC and loopback tests are in `user/c/test.sh` (tag `netfs`).
   status and opened `/net/tcp/N/data`. With the listener shut down in
   between it opened, and so could end, the connection another listener was
   offered as `N`; two processes accepting from one listener could both get
-  the same connection.
+  the same connection. With no fd free the connection was lost, and
+  `taken`, a second step then, could fail or be interrupted after the
+  first.
 - **Closing connections freed their index** (issue #483). One kept at its
   index while closing pinned it, and was lost when a new clone took it
   (issue #473), leaking netd's memory.

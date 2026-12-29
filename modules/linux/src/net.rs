@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use super::abi::*;
 use super::files;
 use super::sys::{get_bytes, get_u64, native, put, R};
-use crate::k::{fs, signal, task, time, user};
+use crate::k::{api, fs, signal, task, time, user};
 
 const AF_UNIX: usize = 1;
 const AF_INET: usize = 2;
@@ -152,12 +152,7 @@ pub struct Sock {
     /// A TCP socket's own address: what `bind` gave, a listener's port
     /// once netd chose it, an accepted socket's listener's.
     pub bound: Option<Addr>,
-    /// A TCP listener: the handoff (`accepted ... <seq>`) it took last.
-    pub taken: u32,
 }
-
-/// No handoff taken yet.
-const NO_SEQ: u32 = u32::MAX;
 
 /// The names of an `AF_UNIX` socket in `/net/unix`: its own (`bind`; an
 /// accepted socket has its listener's) and the one it connected to.
@@ -400,12 +395,13 @@ fn net_dir(proto: &str) -> Result<String, usize> {
     user::resolve_copied_path(&format!("/net/{proto}")).map_err(|_| EAFNOSUPPORT)
 }
 
-/// The conversation number read from `file` (a `listen`).
-fn conv_id(file: &str) -> Result<String, usize> {
-    let mut b = [0u8; 8];
-    let n = fs::read(file, 0, &mut b).unwrap_or(0);
-    let id = core::str::from_utf8(&b[..n]).ok().map(str::trim).filter(|s| !s.is_empty());
-    id.map(String::from).ok_or(EMFILE)
+/// The connection offered next on unix conversation `conv`'s `listen`: its
+/// number and the offer's.
+fn unix_offer(conv: &str) -> Option<(String, u32)> {
+    let mut b = [0u8; 24];
+    let n = fs::read(&format!("{conv}/listen"), 0, &mut b)?;
+    let (id, seq) = core::str::from_utf8(&b[..n]).ok()?.trim().split_once(' ')?;
+    Some((String::from(id), seq.parse().ok()?))
 }
 
 /// A new unix socket's state (an `AF_INET` one's but for its kind, family
@@ -419,7 +415,6 @@ const UNIX_SOCK: Sock = Sock {
     passcred: false,
     records: false,
     bound: None,
-    taken: NO_SEQ,
 };
 
 /// The largest record: what the kernel hands a file in one write (a larger
@@ -532,15 +527,27 @@ fn new_conv(proto: &str, ty: usize, sock: Sock) -> R {
     as_sock(fd, proto, &id, ty, sock)
 }
 
-/// Conversation `id` of `/net/{proto}` (one a `listen` handed out) as
-/// socket `sock`: its `data` open.
-fn open_conv(proto: &str, id: &str, ty: usize, sock: Sock) -> R {
-    let fd = user::open_path(&format!("/net/{proto}/{id}/data"), 2);
-    if fd >= signal::SYSERR_LOWEST {
-        let _ = fs::write(&format!("{}/{id}/ctl", net_dir(proto)?), 0, b"hangup");
-        return Err(EMFILE);
+/// Accept connection `id` of `/net/{proto}`, which listener `conv` offers
+/// as `seq`, as socket `sock`. The one open accepts it: netfs refuses an
+/// offer that is gone, or that another process accepted (`None`), and with
+/// no fd free or a signal there (`Err`) it is still offered.
+fn accept_offer(proto: &str, conv: &str, id: &str, seq: u32, ty: usize, sock: Sock) -> Result<Option<usize>, usize> {
+    let listener = conv.rsplit('/').next().unwrap_or("");
+    match user::open_path(&format!("/net/{proto}/{listener}.{seq}"), 2) {
+        signal::SYSERR_EMFILE => Err(EMFILE),
+        // netfs may have waited for room in netd's request ring.
+        fd if fd >= signal::SYSERR_LOWEST => {
+            if signal::interrupt_wait() {
+                Err(EINTR)
+            } else if fs::stat(&format!("{conv}.{seq}")).is_some() {
+                // That room never came, or the policy refused the open.
+                Err(ENOBUFS)
+            } else {
+                Ok(None)
+            }
+        }
+        fd => as_sock(fd, proto, id, ty, sock).map(Some),
     }
-    as_sock(fd, proto, id, ty, sock)
 }
 
 /// `fd`, open on conversation `id`'s `data`, as socket `sock`, non-blocking
@@ -1190,68 +1197,55 @@ fn status_text(conv: &str) -> String {
     String::from(text.lines().next().unwrap_or("").trim())
 }
 
-/// The connection TCP listener `conv` offers, not the one it took last
-/// (`taken`): its index, peer and handoff number, from `accepted <N>
-/// [<addr>!<port>] <seq>`.
-fn tcp_offer(conv: &str, taken: u32) -> Option<(String, Option<Addr>, u32)> {
+/// The connection TCP listener `conv` offers: its index, peer and offer
+/// number, from `accepted <N> [<addr>!<port>] <seq>`.
+fn tcp_offer(conv: &str) -> Option<(String, Option<Addr>, u32)> {
     let st = status_text(conv);
     let rest = st.strip_prefix("accepted ")?;
     let mut words = rest.split(' ');
     let id = words.next()?;
     let mut words: Vec<&str> = words.collect();
     let seq: u32 = words.pop()?.parse().ok()?;
-    if seq == taken || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    // netfs's word on whether nobody has accepted it.
+    fs::stat(&format!("{conv}.{seq}"))?;
     let peer = words.first().and_then(|w| Addr::parse(w));
     Some((String::from(id), peer, seq))
 }
 
-/// `accept` / `accept4`: the next connection queued on a listener, waited
+/// `accept` / `accept4`: the next connection offered on a listener, waited
 /// for unless the listener is non-blocking; `flags` as `socket`'s type
 /// flags. A unix one has the listener's name, its peer none; a TCP one
 /// the listener's address and its peer's.
 pub fn accept(fd: usize, addr: usize, alen: usize, flags: usize) -> R {
-    let (conv, s) = sock(fd)?;
-    let Some(u) = s.unix else {
-        if !s.stream {
-            return Err(EOPNOTSUPP);
-        }
-        return tcp_accept(fd, &conv, &s, addr, alen, flags);
+    // Held, as Linux holds its file, for another thread's close: the
+    // listener's number would be the next one's under this call.
+    let (conv, _) = sock(fd)?;
+    let held = api().fd_hold(fd).ok_or(EBADF)?;
+    let r = match sock(fd) {
+        Ok((now, s)) if now == conv => accept_held(conv, s, addr, alen, flags),
+        _ => Err(EBADF),
     };
-    if state(&conv) != State::Listening {
-        return Err(EINVAL);
-    }
-    let listen = format!("{conv}/listen");
-    let id = loop {
-        if let Ok(id) = conv_id(&listen) {
-            break id;
-        }
-        if s.nonblock {
-            return Err(EAGAIN);
-        }
-        wait(|| queued(&conv), 0)?;
-    };
-    let names = UnixNames { name: u.name, peer: Name::NONE };
-    let new = open_conv("unix", &id, flags, Sock { unix: Some(names), records: s.records, ..UNIX_SOCK })?;
-    put_name(addr, alen, &Name::NONE)?;
-    Ok(new)
+    api().fd_release(held);
+    r
 }
 
-/// How long `taken` waits for room in netd's request ring.
-const TAKEN_TIMEOUT_NS: u64 = 5_000_000_000;
-
-/// A TCP listener's `accept`: netd offers each connection on the
-/// listener's `status` (`accepted <N> ...`, numbered) until told `taken
-/// <seq>`, after which it offers the next (`docs/net.md`).
-fn tcp_accept(fd: usize, conv: &str, s: &Sock, addr: usize, alen: usize, flags: usize) -> R {
-    let mut taken = s.taken;
-    let (new, peer) = loop {
+fn accept_held(conv: String, s: Sock, addr: usize, alen: usize, flags: usize) -> R {
+    if !s.stream {
+        return Err(EOPNOTSUPP);
+    }
+    loop {
         let mut offer = None;
-        // Or shut down, by a process it is shared with.
+        // Or no listener, shut down perhaps by a process it is shared with.
         let mut ready = || {
-            offer = tcp_offer(conv, taken);
-            offer.is_some() || state(conv) != State::Listening
+            offer = if s.unix.is_some() {
+                unix_offer(&conv).map(|(id, seq)| (id, None, seq))
+            } else {
+                tcp_offer(&conv)
+            };
+            offer.is_some() || state(&conv) != State::Listening
         };
         if !ready() {
             if s.nonblock {
@@ -1260,39 +1254,29 @@ fn tcp_accept(fd: usize, conv: &str, s: &Sock, addr: usize, alen: usize, flags: 
             wait(ready, 0)?;
         }
         let (id, peer, seq) = offer.ok_or(EINVAL)?;
-        // By the offer, not as `id`: netfs refuses one that is gone or
-        // that another process accepted (libmyos's accept_from_status).
-        let new = user::open_path(&format!("/net/tcp/{}.{seq}", conv.rsplit('/').next().unwrap_or("")), 2);
-        let opened = new < signal::SYSERR_LOWEST;
-        // No fd was free, if neither is one for another file.
-        let refused = !opened && {
-            let probe = user::open_path("/net/ndb", 0);
-            probe < signal::SYSERR_LOWEST && task::fd_close(probe)
+        let new = if let Some(u) = s.unix {
+            let names = UnixNames { name: u.name, peer: Name::NONE };
+            accept_offer("unix", &conv, &id, seq, flags, Sock { unix: Some(names), records: s.records, ..UNIX_SOCK })?
+        } else {
+            accept_offer("tcp", &conv, &id, seq, flags, Sock { peer, ..s })?
         };
-        // Taken, opened or not (one without an fd was hung up): netd
-        // offers the next one. Its request ring may be full for a while.
-        taken = seq;
-        files::with_sock(fd, |s| s.taken = seq);
-        let cmd = format!("taken {seq}");
-        let deadline = time::monotonic_ns() + TAKEN_TIMEOUT_NS;
-        while state(conv) == State::Listening
-            && fs::write(&format!("{conv}/ctl"), 0, cmd.as_bytes()).is_none()
-            && time::monotonic_ns() < deadline
-        {
-            let wseq = task::wait_seq();
-            task::block_until(task::WAIT_ANY, wseq, time::monotonic_ns() + RETRY_NS);
-        }
-        if opened {
-            let sock = Sock { peer, bound: s.bound, taken: NO_SEQ, ..*s };
-            break (as_sock(new, "tcp", &id, flags, sock)?, peer);
-        }
-        if !refused {
-            return Err(EMFILE);
-        }
-    };
-    let any = if s.inet6 { Addr::ANY6 } else { Addr::ANY4 };
-    put_addr(addr, alen, peer.unwrap_or(any), s.inet6)?;
-    Ok(new)
+        let Some(new) = new else {
+            continue;
+        };
+        let named = if s.unix.is_some() {
+            put_name(addr, alen, &Name::NONE)
+        } else {
+            let any = if s.inet6 { Addr::ANY6 } else { Addr::ANY4 };
+            put_addr(addr, alen, peer.unwrap_or(any), s.inet6)
+        };
+        return match named {
+            Ok(_) => Ok(new),
+            Err(e) => {
+                super::sys::close(new).ok();
+                Err(e)
+            }
+        };
+    }
 }
 
 /// `socketpair(AF_UNIX, ...)`: a `/net/unix` conversation and the one its
@@ -1306,8 +1290,9 @@ pub fn socketpair(domain: usize, ty: usize, sv: usize) -> R {
     let (conv, s) = sock(a)?;
     let b = fs::write(&format!("{conv}/ctl"), 0, b"pair")
         .ok_or(EMFILE)
-        .and_then(|_| conv_id(&format!("{conv}/listen")))
-        .and_then(|id| open_conv("unix", &id, ty, Sock { records: s.records, ..UNIX_SOCK }));
+        .and_then(|_| unix_offer(&conv).ok_or(EMFILE))
+        .and_then(|(id, seq)| accept_offer("unix", &conv, &id, seq, ty, Sock { records: s.records, ..UNIX_SOCK }))
+        .and_then(|fd| fd.ok_or(EMFILE));
     let b = match b {
         Ok(b) => b,
         Err(e) => {
@@ -1334,9 +1319,9 @@ pub fn poll_events(fd: usize) -> Option<u16> {
         State::Connected => input | POLLOUT,
         State::Pending if !s.stream && s.peer.is_some() => input | POLLOUT,
         State::Pending => input,
-        // A TCP listener: a connection offered that it has not taken.
+        // A TCP listener: a connection offered.
         State::Listening if s.unix.is_none() => {
-            if tcp_offer(&conv, s.taken).is_some() { POLLIN } else { 0 }
+            if tcp_offer(&conv).is_some() { POLLIN } else { 0 }
         }
         State::Listening if queued(&conv) => POLLIN,
         State::Listening => 0,

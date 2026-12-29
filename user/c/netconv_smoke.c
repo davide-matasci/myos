@@ -20,7 +20,11 @@
  * nobody opened gives its number back. An accept() late for its offer
  * neither gets nor ends the connection that has the number by then, and of
  * two processes that accept from one listener only one gets each
- * connection. An open of `data`
+ * connection. With no fd free an accept() fails with EMFILE at once and
+ * the connection waits for the next one, TCP or unix, also when another
+ * thread takes the fd that was free; a listener closed under an accept()
+ * ends it with EBADF, and the next listener on its number keeps its
+ * connections. An open of `data`
  * that fails for want of an fd, or that comes as the last fd closes, does
  * not end a conversation with an fd open on it. Prints
  * [ OK ] netconv.
@@ -30,12 +34,15 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHURN 200
@@ -53,6 +60,8 @@
 #define RACES 400
 /* Connections to a listener two processes accept from. */
 #define SHARED 60
+/* Connections accepted while another thread takes the one fd free. */
+#define HOGGED 20
 
 static int fail(const char *what) {
     printf("[ FAIL ] netconv %s (errno %d)\n", what, errno);
@@ -319,7 +328,7 @@ static int unaccepted(int l, int *c, char *door) {
     return l < 0 || *c < 0 || connect(*c, (struct sockaddr *)&sin, sizeof sin) < 0 ? -1 : offered(l, door);
 }
 
-/* accept() opens the connection offered, then tells netd it did. The
+/* accept() reads what is offered, then opens it. The
  * listener shut down in between (by a process it is shared with), netd
  * gave the number out again under that fd. */
 static int offer_keeps_number(void) {
@@ -425,13 +434,13 @@ static int stale_offer(void) {
             bad = 1;
         }
     }
-    /* Nor is it anybody's to call taken before it is accepted. */
+    /* Nor is it anybody's to call taken: that is netfs's to say. */
     snprintf(now, sizeof now, "/net/tcp/%d/ctl", atoi(door2 + strlen("/net/tcp/")));
     char taken[32];
     snprintf(taken, sizeof taken, "taken %s", strchr(door2, '.') + 1);
     int ctl = open(now, O_WRONLY);
     if (ctl < 0 || write(ctl, taken, strlen(taken)) >= 0) {
-        printf("[ FAIL ] netconv \"%s\" to %s before the connection is accepted\n", taken, now);
+        printf("[ FAIL ] netconv \"%s\" to %s was let through\n", taken, now);
         bad = 1;
     }
     close(ctl);
@@ -525,6 +534,190 @@ static int shared_listener(void) {
     close(got[0]);
     close(l);
     return bad;
+}
+
+/* A listener of the family, on SHUT_PORT or a name, or -1. */
+static int family_listener(int family) {
+    struct sockaddr_un sun = { .sun_family = AF_UNIX, .sun_path = "/tmp/netconv" };
+    int l;
+    if (family == AF_INET) {
+        return shut_listener();
+    }
+    l = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (l >= 0 && (bind(l, (struct sockaddr *)&sun, sizeof sun) < 0 || listen(l, 4) < 0)) {
+        close(l);
+        return -1;
+    }
+    return l;
+}
+
+/* A connection to that listener `l`, offered to it: the connecting end, or -1. */
+static int family_connect(int family, int l) {
+    struct sockaddr_un sun = { .sun_family = AF_UNIX, .sun_path = "/tmp/netconv" };
+    struct pollfd p = { l, POLLIN, 0 };
+    char door[64];
+    int c;
+    if (family == AF_INET) {
+        return unaccepted(l, &c, door) < 0 ? -1 : c;
+    }
+    c = socket(AF_UNIX, SOCK_STREAM, 0);
+    return c < 0 || connect(c, (struct sockaddr *)&sun, sizeof sun) < 0 || poll(&p, 1, 5000) != 1 ? -1 : c;
+}
+
+static int all_fds[4096];
+static volatile int hogging;
+
+/* Take every free fd but `spare`: how many. */
+static int take_fds(int spare) {
+    int n = 0;
+    while (n < 4096 && (all_fds[n] = dup(0)) >= 0) {
+        n++;
+    }
+    while (spare-- > 0 && n > 0) {
+        close(all_fds[--n]);
+    }
+    return n;
+}
+
+static void give_fds(int n) {
+    while (n > 0) {
+        close(all_fds[--n]);
+    }
+}
+
+static void *hog(void *arg) {
+    while (hogging) {
+        close(dup(0));
+    }
+    return arg;
+}
+
+/* An accept() that finds no fd free leaves the connection to the next. */
+static int accept_without_fd(int family) {
+    const char *what = family == AF_INET ? "TCP" : "unix";
+    int l = family_listener(family), c = family_connect(family, l), s, n;
+    time_t start = time(NULL);
+    if (c < 0) {
+        return fail("a connection to accept with no fd free");
+    }
+    n = take_fds(0);
+    errno = 0;
+    s = accept(l, NULL, NULL);
+    int err = errno;
+    give_fds(n);
+    if (s >= 0 || err != EMFILE || time(NULL) - start > 5) {
+        printf("[ FAIL ] netconv %s accept with no fd free: %d, errno %d, after %ld s\n",
+            what, s, err, (long)(time(NULL) - start));
+        return 1;
+    }
+    for (int i = 0; i <= HOGGED; i++) {
+        struct pollfd p = { l, POLLIN, 0 };
+        pthread_t t;
+        /* The first is the one of the accept that failed. */
+        if (i > 0) {
+            if ((c = family_connect(family, l)) < 0) {
+                return fail("a connection to accept beside a thread that takes the fd");
+            }
+            n = take_fds(1);
+            hogging = 1;
+            if (pthread_create(&t, NULL, hog, NULL) != 0) {
+                return fail("a thread that takes the fd");
+            }
+        }
+        start = time(NULL);
+        while ((s = poll(&p, 1, 1000) == 1 ? accept(l, NULL, NULL) : -1) < 0 && time(NULL) - start < 5) {
+        }
+        if (i > 0) {
+            hogging = 0;
+            pthread_join(t, NULL);
+            give_fds(n);
+        }
+        if (s < 0 || !carries(c, s) || !carries(s, c)) {
+            printf("[ FAIL ] netconv %s connection %d lost by an accept with no fd free\n", what, i);
+            return 1;
+        }
+        close(s);
+        close(c);
+    }
+    close(l);
+    return 0;
+}
+
+/* A listen() on a listener with a connection to accept (by a process that
+ * shares it: its library does not know) leaves the connection offered. */
+static int listened_twice(void) {
+    char door[64], cmd[32];
+    int l = shut_listener(), c, s, ctl;
+    struct pollfd p = { l, POLLIN, 0 };
+    if (unaccepted(l, &c, door) < 0) {
+        return fail("a connection before the second listen");
+    }
+    strcpy(strrchr(door, '.'), "/ctl");
+    snprintf(cmd, sizeof cmd, "announce 127.0.0.1!%d", SHUT_PORT);
+    if ((ctl = open(door, O_RDWR)) < 0 || write(ctl, cmd, strlen(cmd)) != (ssize_t)strlen(cmd)) {
+        return fail("the second listen");
+    }
+    close(ctl);
+    usleep(300 * 1000);
+    if (poll(&p, 1, 5000) != 1 || (s = accept(l, NULL, NULL)) < 0 || !carries(c, s) || !carries(s, c)) {
+        return fail("the connection a second listen came after");
+    }
+    close(s);
+    close(c);
+    close(l);
+    return 0;
+}
+
+static struct {
+    int l, s, err;
+    volatile int in, done;
+} late;
+
+static void *accept_late(void *arg) {
+    late.in = 1;
+    late.s = accept(late.l, NULL, NULL);
+    late.err = errno;
+    late.done = 1;
+    return arg;
+}
+
+/* A listener closed while another thread waits in accept() on it: the
+ * accept ends, and does not take the connection of the next listener,
+ * which has the number and the fd. */
+static int closed_under_accept(int family) {
+    const char *what = family == AF_INET ? "TCP" : "unix";
+    pthread_t t;
+    int l, c, s;
+    late.in = late.done = 0;
+    late.l = family_listener(family);
+    if (late.l < 0 || pthread_create(&t, NULL, accept_late, NULL) != 0) {
+        return fail("a thread to accept");
+    }
+    while (!late.in) {
+        usleep(1000);
+    }
+    usleep(500 * 1000);
+    close(late.l);
+    /* netd gives a number back once it has done the close. */
+    usleep(300 * 1000);
+    l = family_listener(family);
+    c = family_connect(family, l);
+    for (int i = 0; i < 50 && !late.done; i++) {
+        usleep(100 * 1000);
+    }
+    if (c < 0 || !late.done || late.s >= 0 || late.err != EBADF) {
+        printf("[ FAIL ] netconv %s accept on a listener closed under it: %s %d, errno %d\n",
+            what, late.done ? "got" : "waits", late.s, late.err);
+        return 1;
+    }
+    pthread_join(t, NULL);
+    if ((s = accept(l, NULL, NULL)) < 0 || !carries(c, s) || !carries(s, c)) {
+        return fail("a connection to the listener after one closed under an accept");
+    }
+    close(s);
+    close(c);
+    close(l);
+    return 0;
 }
 
 /* An open of the `data` of `a` that finds no free fd leaves the connection
@@ -672,7 +865,8 @@ int main(void) {
     }
     /* All, whichever fails. */
     if (failed_open_ends_nothing() | open_beside_last_close() | offer_keeps_number() | stale_offer()
-        | shared_listener()) {
+        | shared_listener() | accept_without_fd(AF_INET) | accept_without_fd(AF_UNIX)
+        | listened_twice() | closed_under_accept(AF_INET) | closed_under_accept(AF_UNIX)) {
         return 1;
     }
     printf("[ OK ] netconv\n");

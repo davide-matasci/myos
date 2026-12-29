@@ -174,7 +174,8 @@ t -t sched pthread $SMOKES/pthread_smoke --timing pthread
 # one of them, nor a new socket with one whose fd is still open but which
 # was shut down, or whose listener was. An open that fails or comes beside
 # the last close ends no connection, nor does an accept late for its offer,
-# and each connection of a listener two processes share is one's
+# and each connection of a listener two processes share is one's. An accept
+# with no fd free, or whose listener another thread closes, loses none
 # (netconv_smoke.c).
 t -t netfs netconv $SMOKES/netconv_smoke
 # netd's loopback interface: getifaddrs and if_nametoindex; UDP over
