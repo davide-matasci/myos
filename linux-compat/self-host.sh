@@ -6,10 +6,9 @@
 # take several GiB):
 #
 #     mkfs.ext2 /dev/nvme1n1/data && mount /dev/nvme1n1/data /mnt ext2
-#     MYOS_MIRROR=https://github.com/my2791/myos-packages/releases/download/TAG sh /lib/self-host.sh /mnt
+#     sh /lib/self-host.sh /mnt
 #
-# Replace TAG with a packages release tag. Omit MYOS_MIRROR if the app
-# root already uses that release.
+# Set MYOS_MIRROR to pin a package release (docs/packages.md).
 #
 # Each step is skipped when its result is already there, so a second run
 # goes on where the first stopped. REV is the branch to build (master).
@@ -42,7 +41,7 @@ say() {
 # them here).
 if [ ! -x $R/usr/bin/cargo ]; then
 	say "installing the toolchain into $R"
-	# Refresh a cached index (possibly rolling) when selecting a release.
+	# Refresh the cached index when selecting a release.
 	# -l stops -u before it upgrades unrelated installed apps.
 	if [ -n "$MYOS_MIRROR" ]; then
 		get-myos -u -l > /dev/null || exit 1

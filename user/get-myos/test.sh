@@ -15,6 +15,50 @@ release_file() {
 }
 t -t smoke release release_file
 
+# Exercise both defaults without the network. A URL in place of a boot
+# file list makes --upgrade and --install stop before touching a disk.
+get_myos_mirrors() (
+	R=/tmp/get-myos-mirrors
+	db=$R/.get-myos
+	apps=https://github.com/my2791/myos-packages/releases/latest/download
+	os=https://github.com/davide-matasci/myos/releases/download/rolling
+	rm -rf "$R"
+	mkdir "$R" || exit 1
+	cat > "$R/curl" <<-'EOF'
+	#!/bin/sh
+	while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
+	case $3 in
+	*-index.txt) echo '# myos release=42 abi=1' > "$2" ;;
+	*-packages.txt) : > "$2" ;;
+	*-boot.txt) echo "$3" > "$2" ;;
+	*) exit 22 ;;
+	esac
+	EOF
+	chmod +x "$R/curl" || exit 1
+	export PATH="$R:$PATH" MYOS_APPS="$R"
+	unset MYOS_MIRROR
+	get-myos -l || exit 1
+	[ "$(cat "$db/mirror")" = "$apps" ] || exit 1
+
+	# A cached OS index must be replaced even without -u.
+	echo "$os" > "$db/mirror"
+	echo '# myos release=1 abi=1' > "$db/index"
+	get-myos -l > "$R/log" || exit 1
+	grep -q '^mirror: release 42 ' "$R/log" || exit 1
+	[ "$(cat "$db/mirror")" = "$apps" ] || exit 1
+
+	MYOS_MIRROR=custom get-myos -m pinned -l || exit 1
+	get-myos -u -l || exit 1
+	[ "$(cat "$db/mirror")" = pinned ] || exit 1
+	if get-myos --upgrade; then exit 1; fi
+	case $(cat "$db/boot") in "$os"/*-boot.txt) ;; *) exit 1 ;; esac
+	if MYOS_MIRROR=custom get-myos --install missing; then exit 1; fi
+	case $(cat "$db/boot") in custom/*-boot.txt) ;; *) exit 1 ;; esac
+	[ "$(cat "$db/mirror")" = pinned ] || exit 1
+	rm -rf "$R"
+)
+t -t smoke get_myos_mirrors get_myos_mirrors
+
 # A mixed mirror can serve one application even when another requires
 # newer syscalls. Check dependencies too, including already cached apps.
 get_myos_abi() {

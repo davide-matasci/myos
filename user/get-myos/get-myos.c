@@ -57,8 +57,8 @@
  * version's directory and recorded (ROOT/.get-myos/pkgs/<name> holds the
  * current version). What an install, -u or --sync downloads goes four
  * packages at a time, each in a worker process (fetch_all); the recording
- * stays here, in order, after them. MYOS_MIRROR or -m overrides the default, the
- * project's rolling GitHub release; the full boot test uses the host-served
+ * stays here, in order, after them. MYOS_MIRROR or -m overrides the app
+ * or system mirror. The full boot test uses the host-served
  * mirror of the build's own packages (http://10.0.2.2:8765).
  *
  * --upgrade and --install put the release's kernel and initramfs
@@ -96,7 +96,8 @@
 #error "no packages for this architecture"
 #endif
 
-#define DEFAULT_MIRROR "https://github.com/davide-matasci/myos/releases/download/rolling"
+#define APP_MIRROR "https://github.com/my2791/myos-packages/releases/latest/download"
+#define SYSTEM_MIRROR "https://github.com/davide-matasci/myos/releases/download/rolling"
 
 /* The running system's release (src/release.rs), written by the image build. */
 #ifndef MYOS_RELEASE_FILE
@@ -2238,6 +2239,37 @@ static const char *default_root(void) {
     return data_mounted() ? "/data/apps" : "/tmp/apps";
 }
 
+/* Return whether the cached app index belongs to a different mirror.
+ * Before the split, app roots saved the OS rolling release. Move those
+ * roots on the next index use, without turning an install into -u. */
+static int select_mirror(const char *m, int boot_op) {
+    char path[PATH_MAX_GV], saved[sizeof mirror] = "";
+    if (m == NULL) {
+        m = getenv("MYOS_MIRROR");
+    }
+    if (!boot_op && db_path(path, "mirror") == 0) {
+        FILE *f = fopen(path, "r");
+        if (f != NULL) {
+            if (fgets(saved, sizeof saved, f) != NULL) {
+                saved[strcspn(saved, "\n")] = '\0';
+            }
+            fclose(f);
+        }
+    }
+    if (m == NULL || m[0] == '\0') {
+        m = boot_op ? SYSTEM_MIRROR : APP_MIRROR;
+        if (saved[0] != '\0' && strcmp(saved, SYSTEM_MIRROR) != 0) {
+            m = saved;
+        }
+    }
+    copy_field(mirror, sizeof mirror, m, strlen(m));
+    size_t ml = strlen(mirror);
+    while (ml > 1 && mirror[ml - 1] == '/') {
+        mirror[--ml] = '\0';
+    }
+    return saved[0] != '\0' && strcmp(saved, mirror) != 0;
+}
+
 int main(int argc, char **argv) {
     int update = 0, list = 0, upgrade = 0, force = 0, local = 0, root = 0, back = 0, i = 1;
     int remove = 0, gc = 0, sync = 0, gens = 0, to = 0, global = 0, unglobal = 0;
@@ -2301,8 +2333,9 @@ int main(int argc, char **argv) {
               "  ROOT/NAME-VERSION, ROOT/NAME the current one (ROOT: $MYOS_APPS, else\n"
               "  /data/apps with /data mounted, else /tmp/apps; --root prints it), and add\n"
               "  them to ROOT/apps.list; `run-myos NAME` runs one\n"
-              "  -m  the mirror (default $MYOS_MIRROR, else the saved app mirror for apps,\n"
-              "      else " DEFAULT_MIRROR ")\n"
+              "  -m  override $MYOS_MIRROR or the default mirror:\n"
+              "      apps: saved mirror, else " APP_MIRROR "\n"
+              "      --upgrade and --install: " SYSTEM_MIRROR "\n"
               "  -u  refresh the index and upgrade the installed packages it changed\n"
               "  -l  list the mirror's packages: version, dependencies, installed or not,\n"
               "      the installed versions (the current one marked *)\n"
@@ -2329,30 +2362,10 @@ int main(int argc, char **argv) {
     if (pkg_root[0] != '/' || strlen(pkg_root) > 100) {
         return die("ROOT must be an absolute path of at most 100 bytes: ", pkg_root);
     }
-    /* The mirror: -m, else $MYOS_MIRROR, else the saved app mirror for apps,
-     * else the project's. */
-    char path[PATH_MAX_GV], line[256];
-    if (m == NULL) {
-        m = getenv("MYOS_MIRROR");
-    }
-    /* Versioned application mirrors have no boot files. */
-    if (!upgrade && install_disk == NULL && (m == NULL || m[0] == '\0') && db_path(path, "mirror") == 0) {
-        FILE *f = fopen(path, "r");
-        if (f != NULL) {
-            if (fgets(line, sizeof line, f) != NULL && line[0] != '\n') {
-                line[strcspn(line, "\n")] = '\0';
-                m = line;
-            }
-            fclose(f);
-        }
-    }
-    copy_field(mirror, sizeof mirror, m != NULL && m[0] != '\0' ? m : DEFAULT_MIRROR, sizeof mirror);
-    size_t ml = strlen(mirror);
-    while (ml > 1 && mirror[ml - 1] == '/') {
-        mirror[--ml] = '\0';
-    }
+    int boot_op = upgrade || install_disk != NULL;
+    int mirror_changed = select_mirror(m, boot_op);
     mkdirs(pkg_root, 1);
-    if (upgrade || install_disk != NULL) {
+    if (boot_op) {
         return boot(install_disk, force, local);
     }
     if (gens) {
@@ -2394,7 +2407,7 @@ int main(int argc, char **argv) {
     if (db_path(index, "index") != 0) {
         return die("root path too long", NULL);
     }
-    if ((update || sync || access(index, F_OK) != 0) && update_index() != 0) {
+    if ((update || sync || mirror_changed || access(index, F_OK) != 0) && update_index() != 0) {
         return 1;
     }
     if (list) {
