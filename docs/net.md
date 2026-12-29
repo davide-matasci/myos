@@ -110,7 +110,8 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 | `connect` | write `connect a.b.c.d!port` (or `fec0::2!port`) to `ctl`. `O_NONBLOCK` gives `EINPROGRESS`, then `POLLOUT` and `SO_ERROR`. Local addresses go over `lo`, so a port nobody listens on is `ECONNREFUSED` at once |
 | `read`/`write`/`send`/`recv` | plain I/O on `data`. An empty read blocks unless `O_NONBLOCK`; a hangup is EOF; a write to a hung-up peer is `EPIPE`. A TCP write may be short (see "Flow control") |
 | `recv(MSG_PEEK)` (TCP) | a read of the conversation's `peek` (UDP: issue #454) |
-| `close` | writes `hangup` to `ctl`, then closes `data` |
+| `shutdown` | writes `hangup` to `ctl` |
+| `close` | closes `data`; the last close of it, by any process, ends the conversation |
 | `poll`/`select` | the kernel's `SYS_POLL` over netfs's `poll` hook; the library finishes a connect around it |
 | `accept` | open `/net/tcp/L.SEQ`, the connection the listener's `status` offers ("Listening" below) |
 | `AF_INET6` | a socket on `::` takes IPv4 peers too, as `::ffff:a.b.c.d`, unless `IPV6_V6ONLY`. `inet_pton`/`inet_ntop`, `getnameinfo` (numeric) and `getifaddrs` take both families |
