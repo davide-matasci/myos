@@ -6,7 +6,8 @@
  * instead of its delivery; a signal outside the mask does not; an empty
  * nonblocking read is EAGAIN; a child's kill after a delay ends a blocked
  * read (not before); the mask changes with signalfd(fd, ...); the fd in a
- * wait set is reported; the status lists the mask. Prints [ OK ] sigfd.
+ * wait set is reported; the status lists the mask; what dup2 puts over the
+ * fd is read as itself. Prints [ OK ] sigfd.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -78,6 +79,7 @@ int main(void) {
     long t0;
     pid_t pid;
     int fd, ep, st = 0;
+    int p[2];
 
     sigemptyset(&set);
     sigaddset(&set, SIGUSR1);
@@ -156,6 +158,15 @@ int main(void) {
         return fail("the read takes SIGUSR2 instead of its handler");
     }
     close(ep);
+    /* dup2 puts a pipe there: its bytes, not signal records. */
+    if (pipe(p) != 0 || write(p[1], "pipe", 4) != 4 || dup2(p[0], fd) != fd) {
+        return fail("a pipe over the fd");
+    }
+    if (read(fd, status, 4) != 4 || memcmp(status, "pipe", 4) != 0) {
+        return fail("the pipe put over the fd is read as a pipe");
+    }
+    close(p[0]);
+    close(p[1]);
     close(fd);
     printf("[ OK ] sigfd\n");
     return 0;

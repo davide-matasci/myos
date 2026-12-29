@@ -292,6 +292,8 @@ void myos_socket_on_close(int fd);
 int myos_sigfd_kernel_count(int fd, size_t cnt, size_t *kcnt);
 ssize_t myos_sigfd_expand(void *buf, ssize_t n);
 void myos_evfd_on_close(int fd);
+/* mlibc's sysdeps' hook: the directory listing kept for the fd. */
+void __myos_dir_closed(int fd);
 int myos_socket_empty_read(int fd);
 int myos_socket_fcntl(int fd, int cmd, int arg);
 int myos_socket_write_failed(int fd);

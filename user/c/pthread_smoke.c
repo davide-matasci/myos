@@ -30,9 +30,18 @@
  *     exec (which packs its arguments in a block from malloc); the same
  *     with stdio busy too.
  * Prints [ OK ] pthread.
+ *
+ * `pthread_smoke nonblock`: O_NONBLOCK, which the library keeps per fd
+ * (issue #915), while other threads set, clear and close theirs. A thread
+ * that changes its own pipe's flag finds it as it left it (the flags of 64
+ * fds shared a word, and a change of one could undo another's); one set on
+ * a new pipe stays, whichever thread had its number before (a close used
+ * to clear the flag once the number was free, so perhaps the next one's).
+ * Prints [ OK ] pthread nonblock.
  */
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -1072,9 +1081,100 @@ static int many_threads(void) {
     return bad ? fail("joining 100 threads", bad) : 0;
 }
 
+#define NONBLOCK_THREADS 4
+#define NONBLOCK_FLIPS 100000
+#define NONBLOCK_ROUNDS 1500
+#define NONBLOCK_PIPES 4
+
+static pthread_barrier_t nonblock_at;
+
+static int is_nonblock(int fd) {
+    return (fcntl(fd, F_GETFL) & O_NONBLOCK) != 0;
+}
+
+/* One pipe's flag set and cleared as the other threads do theirs. */
+static void *nonblock_flip(void *arg) {
+    int p[2], i;
+    int rc = pipe(p);
+    (void)arg;
+    pthread_barrier_wait(&nonblock_at);
+    if (rc != 0) {
+        return "pipe";
+    }
+    for (i = 0; i < NONBLOCK_FLIPS; i++) {
+        int on = i % 2 == 0;
+        fcntl(p[0], F_SETFL, on ? O_NONBLOCK : 0);
+        if (is_nonblock(p[0]) != on) {
+            return on ? "another fd's change cleared the flag" : "another fd's change set the flag";
+        }
+    }
+    close(p[0]);
+    close(p[1]);
+    return NULL;
+}
+
+/* Pipes made with the numbers other threads just closed. */
+static void *nonblock_reuse(void *arg) {
+    int round, i;
+    (void)arg;
+    pthread_barrier_wait(&nonblock_at);
+    for (round = 0; round < NONBLOCK_ROUNDS; round++) {
+        int p[NONBLOCK_PIPES][2];
+        for (i = 0; i < NONBLOCK_PIPES; i++) {
+            if (pipe(p[i]) != 0) {
+                return "pipe";
+            }
+            fcntl(p[i][0], F_SETFL, O_NONBLOCK);
+        }
+        sched_yield();
+        for (i = 0; i < NONBLOCK_PIPES; i++) {
+            if (!is_nonblock(p[i][0])) {
+                return "the close of the number's last fd cleared the flag";
+            }
+            close(p[i][0]);
+            close(p[i][1]);
+        }
+    }
+    return NULL;
+}
+
+static int nonblock_threads(void *(*body)(void *)) {
+    pthread_t t[NONBLOCK_THREADS];
+    int i, rc, bad = 0;
+    for (i = 0; i < NONBLOCK_THREADS; i++) {
+        if ((rc = pthread_create(&t[i], NULL, body, NULL)) != 0) {
+            return fail("nonblock create", rc);
+        }
+    }
+    for (i = 0; i < NONBLOCK_THREADS; i++) {
+        void *what;
+        if ((rc = pthread_join(t[i], &what)) != 0) {
+            bad = fail("nonblock join", rc);
+        } else if (what != NULL) {
+            printf("[ FAIL ] pthread nonblock: %s\n", (const char *)what);
+            bad = 1;
+        }
+    }
+    return bad;
+}
+
+static int nonblock(void) {
+    int bad;
+    pthread_barrier_init(&nonblock_at, NULL, NONBLOCK_THREADS);
+    bad = nonblock_threads(nonblock_flip);
+    return nonblock_threads(nonblock_reuse) || bad;
+}
+
 int main(int argc, char **argv) {
     /* `exec-ok`: the image exec_threads execs into. */
     if (argc > 1 && strcmp(argv[1], "exec-ok") == 0) {
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "nonblock") == 0) {
+        if (nonblock()) {
+            return 1;
+        }
+        printf("[ OK ] pthread nonblock\n");
         return 0;
     }
     if (argc == 3 && strcmp(argv[1], "--timing") == 0) {

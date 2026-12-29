@@ -37,7 +37,7 @@ static int myos_nosys(void) {
  * a socket non-blocking and reads a duplicate of it until EAGAIN waits
  * forever (tokio's signal pipe). A change after the dup still reaches one
  * fd only. A duplicate of a socket is not in the table yet: its flag waits
- * in fdio.c's mask, where a plain read finds it, and goes into the table
+ * in fdio.c's flags, where a plain read finds it, and goes into the table
  * with the fd (sock_adopt). */
 static void dup_nonblock(int from, int to) {
     int fl = myos_socket_fcntl(from, F_GETFL, 0);
@@ -47,9 +47,12 @@ static void dup_nonblock(int from, int to) {
 int __myos_dup2(int oldfd, int newfd) {
     long ret;
     if (oldfd != newfd && myos_syscall3(MYOS_SYS_FDFLAGS, oldfd, MYOS_FD_GET, 0) != (long)MYOS_SYSERR) {
-        /* What newfd was is closed: a socket of the table goes first, as in
-         * close(), for an accept() of another thread to know (socket.c). */
+        /* What newfd was is closed, and what the library keeps of it goes
+         * first, as in __myos_close: an accept() of another thread on it
+         * must know (socket.c). */
         myos_socket_on_close(newfd);
+        __myos_dir_closed(newfd);
+        myos_evfd_on_close(newfd);
     }
     ret = myos_syscall3(MYOS_SYS_DUPFD, oldfd, newfd, MYOS_DUP_EXACT);
     if (ret == (long)MYOS_SYSERR) {

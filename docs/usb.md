@@ -18,7 +18,10 @@ the devices:
 - `usb_storage` turns memory sticks and disk enclosures into `/dev/sdX/`:
   `data` is the whole disk, `p<N>` a GPT partition, and `info` gives the
   disk's size, its `/proc/usb` device and vendor:product, and the vendor
-  and model from its INQUIRY answer.
+  and model from its INQUIRY answer. A transfer that does not complete in
+  10 seconds, or any other transport error, resets the disk (the bulk-only
+  reset recovery, a `[ WARN ] usb_storage` line on the console) and the
+  command is tried once more.
 - `usbdev` hands whatever none of them takes to programs, as `/dev/usb`.
   A USB Wi-Fi adapter's driver runs this way, in the wifi daemon
   (`docs/wifi.md`).
