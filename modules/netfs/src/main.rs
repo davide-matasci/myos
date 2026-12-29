@@ -450,8 +450,10 @@ fn parse_proto(s: &str) -> Option<u8> {
     }
 }
 
+/// A conversation's number in a path or a status. Not with a leading zero:
+/// `05` would be a second name of 5's files, whose last close is not 5's.
 fn parse_u16(s: &str) -> Option<u16> {
-    if s.is_empty() || s.len() > 5 {
+    if s.is_empty() || s.len() > 5 || (s.len() > 1 && s.starts_with('0')) {
         return None;
     }
     let mut n = 0u32;

@@ -40,9 +40,12 @@ struct Node {
     dead: bool,
     /// The [`Vnode`]s on it.
     refs: u32,
-    /// The open file descriptions on it (`open_ref`): its module's
+    /// The open file descriptions on it (`open_hook`): its module's
     /// `release` hook runs when the last one closes.
     opens: u32,
+    /// Its module's `open` or `release` hook runs: another open or close of
+    /// it waits, so that `opens` is what the hooks were told.
+    hooked: bool,
     /// The page cache holds one of the `refs` (it has pages of the file).
     cached: bool,
 }
@@ -182,7 +185,17 @@ pub(super) fn get(mount: usize, rel: &str, file: Option<u64>) -> Vnode {
         nodes[id].as_mut().unwrap().refs += 1;
         return Vnode { id: id as u32 };
     }
-    let node = Node { mount: mount as u16, rel: Arc::from(rel), file, hidden: false, dead: false, refs: 1, opens: 0, cached: false };
+    let node = Node {
+        mount: mount as u16,
+        rel: Arc::from(rel),
+        file,
+        hidden: false,
+        dead: false,
+        refs: 1,
+        opens: 0,
+        hooked: false,
+        cached: false,
+    };
     Vnode { id: insert(&mut nodes, node) as u32 }
 }
 
@@ -203,7 +216,17 @@ fn insert(nodes: &mut Vec<Option<Node>>, node: Node) -> usize {
 /// reaches (`vfs::anon_file`): kept, as an unlinked file is, while it is
 /// referenced.
 pub(super) fn kept(mount: usize, file: u64) -> Vnode {
-    let node = Node { mount: mount as u16, rel: Arc::from(""), file: Some(file), hidden: true, dead: false, refs: 1, opens: 0, cached: false };
+    let node = Node {
+        mount: mount as u16,
+        rel: Arc::from(""),
+        file: Some(file),
+        hidden: true,
+        dead: false,
+        refs: 1,
+        opens: 0,
+        hooked: false,
+        cached: false,
+    };
     Vnode { id: insert(&mut lock(&NODES), node) as u32 }
 }
 
@@ -335,21 +358,36 @@ pub(super) fn kill(mount: usize, rel: &str) {
     }
 }
 
-/// One more open file description on `node`.
-pub(super) fn opened(node: &Vnode) {
-    if let Some(Some(n)) = lock(&NODES).get_mut(node.id as usize) {
-        n.opens += 1;
+/// Take `node` for its module's `open` hook, until [`hooked`]; false while
+/// another hook of it runs.
+pub(super) fn opening(node: &Vnode) -> bool {
+    match lock(&NODES).get_mut(node.id as usize) {
+        Some(Some(n)) => !core::mem::replace(&mut n.hooked, true),
+        _ => true,
     }
 }
 
-/// One open file description on `node` fewer: true for the last.
-pub(super) fn closed(node: &Vnode) -> bool {
+/// One open file description on `node` fewer: whether it was the last, its
+/// `release` hook to run then, until [`hooked`]. `None`, and none fewer,
+/// while another hook of it runs.
+pub(super) fn closed(node: &Vnode) -> Option<bool> {
     match lock(&NODES).get_mut(node.id as usize) {
+        Some(Some(n)) if n.hooked => None,
         Some(Some(n)) if n.opens > 0 => {
             n.opens -= 1;
-            n.opens == 0
+            n.hooked = n.opens == 0;
+            Some(n.hooked)
         }
-        _ => false,
+        _ => Some(false),
+    }
+}
+
+/// The hook of `node` has run, and let an open through when `opened`: one
+/// more open file description on it.
+pub(super) fn hooked(node: &Vnode, opened: bool) {
+    if let Some(Some(n)) = lock(&NODES).get_mut(node.id as usize) {
+        n.hooked = false;
+        n.opens += u32::from(opened);
     }
 }
 

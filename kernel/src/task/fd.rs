@@ -415,7 +415,7 @@ pub fn fd_open(
         OpenHook::Instead(name) => return Err(Some(name)),
     }
     let Some(id) = open_file_alloc(node.clone(), readable, writable, append, rights) else {
-        crate::fs::vfs::open_hook_undo(&node);
+        crate::fs::vfs::close_ref(&node);
         return Err(None);
     };
     let fd = with_process_mut(|t| {
@@ -427,11 +427,9 @@ pub fn fd_open(
         }
         None
     });
-    if fd.is_some() {
-        crate::fs::vfs::open_ref(&node);
-    } else {
+    if fd.is_none() {
         open_file_unref(id);
-        crate::fs::vfs::open_hook_undo(&node);
+        crate::fs::vfs::close_ref(&node);
     }
     fd.ok_or(None)
 }
