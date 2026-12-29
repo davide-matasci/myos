@@ -1550,6 +1550,7 @@ static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
 static int accept_from_status(struct myos_sock *ls, char *status,
     struct sockaddr *addr, socklen_t *addrlen) {
     char path[64];
+    char now[STATUS_LINE];
     int data_fd;
     unsigned int n = 0;
     unsigned int seq = 0;
@@ -1612,6 +1613,16 @@ static int accept_from_status(struct myos_sock *ls, char *status,
     if (data_fd < 0) {
         sock_free(s);
         errno = EIO;
+        return -1;
+    }
+    /* Still what the listener offers, now that the open holds the number:
+     * with the listener shut down in between (by a process it is shared
+     * with), <N> may have gone to another listener's connection by then. */
+    if (listener_status(ls, now, sizeof now) == 0
+        && (strncmp(now, "accepted", 8) != 0 || status_accept_seq(now) != (int)seq)) {
+        close(data_fd);
+        sock_free(s);
+        errno = ECONNABORTED;
         return -1;
     }
     s->data_fd = data_fd;

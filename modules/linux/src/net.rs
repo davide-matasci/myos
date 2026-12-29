@@ -65,6 +65,7 @@ const EOPNOTSUPP: usize = 95;
 const EAFNOSUPPORT: usize = 97;
 const ECONNRESET: usize = 104;
 const ENOTCONN: usize = 107;
+const ECONNABORTED: usize = 103;
 const ECONNREFUSED: usize = 111;
 const EINPROGRESS: usize = 115;
 
@@ -1263,6 +1264,14 @@ fn tcp_accept(fd: usize, conv: &str, s: &Sock, addr: usize, alen: usize, flags: 
     let (id, peer, seq) = offer.ok_or(EAGAIN)?;
     let sock = Sock { peer, bound: s.bound, taken: NO_SEQ, ..*s };
     let new = open_conv("tcp", &id, flags, sock);
+    // Still what the listener offers, now that the open holds the number
+    // (libmyos's accept_from_status).
+    if let Ok(new) = new {
+        if tcp_offer(conv, s.taken).is_none_or(|(_, _, now)| now != seq) {
+            super::sys::close(new).ok();
+            return Err(ECONNABORTED);
+        }
+    }
     // Taken, opened or not (a failed open hung it up): netd offers the
     // next one. Its request ring may be full for a while.
     files::with_sock(fd, |s| s.taken = seq);

@@ -270,7 +270,9 @@ process makes it: an fd may have been passed to another's.
 - A connection that is gone before anyone took it (its listener closed)
   leaves such a tombstone too: `accept` may have opened its `data`
   already, netd not told yet. netfs gives the index back at once when no
-  fd is open on it, and refuses to open it from then on.
+  fd is open on it, and refuses to open it from then on. An `accept` that
+  opens the index later still, another connection's by then, finds that
+  its listener does not offer it any more: `ECONNABORTED`.
 
 ### Listening
 
