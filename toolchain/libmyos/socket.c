@@ -95,10 +95,7 @@ struct myos_sock {
     struct ep peer;
     int peer_set;
     struct ep bound; /* TCP: the address and port __myos_bind() named */
-    int accept_armed;  /* listener: "accept" ctl written, waiting for status */
-    int last_accept_seq; /* listener: seq of the last accepted handoff */
-    int taken_seq;     /* listener: seq named by the last "taken <seq>" sent */
-    struct timeval taken_tv; /* listener: when that "taken" was sent */
+    unsigned serial; /* this socket's alone, over all the table's had */
     int family;     /* AF_INET, AF_INET6 or AF_UNIX */
     int v6only;     /* AF_INET6: IPV6_V6ONLY, no IPv4 peers */
     int reuseport;  /* SO_REUSEPORT (kept for getsockopt; not TCP's, get_reuseport) */
@@ -328,6 +325,7 @@ static struct myos_sock *sock_lookup(int fd) {
 
 /* A socket for the caller to fill in, not found by its fd yet. */
 static struct myos_sock *sock_alloc(void) {
+    static unsigned serial;
     int i;
     for (i = 0; i < MYOS_MAX_SOCKS; i++) {
         if (__atomic_exchange_n(&sock_taken[i], 1, __ATOMIC_ACQUIRE) == 0) {
@@ -335,8 +333,7 @@ static struct myos_sock *sock_alloc(void) {
             socks[i].data_fd = -1;
             socks[i].ctl_fd = -1;
             socks[i].hdata_fd = -1;
-            socks[i].last_accept_seq = -1;
-            socks[i].taken_seq = -1;
+            socks[i].serial = __atomic_add_fetch(&serial, 1, __ATOMIC_RELAXED);
             return &socks[i];
         }
     }
@@ -400,6 +397,17 @@ static int conv_path(char *out, size_t cap, const char *proto_path,
     if (n < 0) return -1;
     pos += (size_t)n;
     return (int)pos;
+}
+
+static int myos_u32_dec(char *dst, size_t cap, unsigned v);
+
+/* The file that accepts the connection listener `ls` is offered as `seq`:
+ * /net/tcp/<conv>.<seq>, or in /net/unix. */
+static int offer_path(char *out, size_t cap, const struct myos_sock *ls, unsigned seq) {
+    int pos = conv_path(out, cap, ls->proto_path, ls->conv, "");
+    if (pos < 0) return -1;
+    out[pos - 1] = '.';
+    return myos_u32_dec(out + pos, cap - (size_t)pos, seq);
 }
 
 static int parse_clone_id(const char *buf, size_t n, unsigned short *out);
@@ -740,35 +748,6 @@ int myos_socket_fcntl(int fd, int cmd, int arg) {
 static int listener_ctl(struct myos_sock *s, const char *cmd);
 static int listener_status(struct myos_sock *s, char *out, size_t cap);
 static int netd_errno(const char *why);
-static void listener_retry_taken(struct myos_sock *ls, int seq);
-/* Last whitespace-separated decimal in an "accepted ..." status = the
- * per-listener handoff seq; -1 when absent. */
-static int status_accept_seq(const char *status) {
-    int L = (int)strlen(status);
-    int j = L - 1;
-    const char *t;
-    while (j >= 0 && status[j] != ' ') {
-        j--;
-    }
-    if (j < 0) {
-        return -1;
-    }
-    t = status + j + 1;
-    if (*t < '0' || *t > '9') {
-        return -1;
-    }
-    {
-        unsigned int v = 0;
-        while (*t >= '0' && *t <= '9') {
-            v = v * 10 + (unsigned)(*t - '0');
-            t++;
-        }
-        if (*t != '\0') {
-            return -1;
-        }
-        return (int)v;
-    }
-}
 
 /*
  * poll() of a tracked socket, around the kernel call (pollselect.c). The
@@ -778,9 +757,7 @@ static int status_accept_seq(const char *status) {
  *
  * prepare: returns -1 for a non-socket. Sets *now to what is ready without
  * asking (a connected UDP socket is always writable) and *kevents to what
- * the kernel should wait for (a stream is writable while it has room). A listener
- * arms netd's accept first: select-driven servers like dropbear select()
- * before accept(), and netd only announces a connection once armed.
+ * the kernel should wait for (a stream is writable while it has room).
  */
 int myos_socket_poll_prepare(int fd, short events, short *now, short *kevents) {
     struct myos_sock *s = sock_by_fd(fd);
@@ -802,10 +779,6 @@ int myos_socket_poll_prepare(int fd, short events, short *now, short *kevents) {
     }
     switch (s->state) {
     case SOCK_LISTENING:
-        if (want_in && s->family != AF_UNIX && !s->accept_armed
-            && listener_ctl(s, "accept") == 0) {
-            s->accept_armed = 1;
-        }
         *kevents = want_in ? POLLIN : 0;
         break;
     case SOCK_CONNECTING:
@@ -839,24 +812,7 @@ void myos_socket_poll_done(int fd, short events, short *revents) {
     want_in = events & (POLLIN | POLLPRI | POLLRDNORM);
     want_out = events & (POLLOUT | POLLWRNORM);
     rev = *revents;
-    if (s->state == SOCK_LISTENING && s->family != AF_UNIX && (rev & POLLIN)) {
-        /* Stale-status guard: the status file keeps the last "accepted <N>
-         * ... <seq>" until netd replies again; only a seq we have not
-         * accepted yet is a new connection. Otherwise netd has not processed
-         * our "taken <seq>" (or it was lost when the netfs ring was full):
-         * re-send it, rate-limited, never "accept" (that flooded the ring
-         * and failed dropbear's session writes with EIO). */
-        char stbuf[80];
-        int seq = -1;
-        if (listener_status(s, stbuf, sizeof stbuf) == 0
-            && strncmp(stbuf, "accepted", 8) == 0) {
-            seq = status_accept_seq(stbuf);
-        }
-        if (seq < 0 || seq == s->last_accept_seq) {
-            listener_retry_taken(s, seq);
-            rev &= ~POLLIN;
-        }
-    } else if (s->state == SOCK_CONNECTING) {
+    if (s->state == SOCK_CONNECTING) {
         if (rev & (POLLHUP | POLLERR)) {
             /* Refused or failed: curl reads SO_ERROR after POLLOUT. */
             s->so_error = ECONNREFUSED;
@@ -965,8 +921,9 @@ int __myos_socket(int domain, int type, int protocol) {
      * socket. Its last close hangs the conversation up. */
     data_fd = open(clone_path, O_RDWR);
     if (data_fd < 0) {
+        int err = errno == EMFILE || errno == EINTR ? errno : EIO;
         sock_free(s);
-        errno = EIO;
+        errno = err;
         return -1;
     }
     if (fd_conv(data_fd, proto, &id) < 0 || conv_path(path, sizeof path, proto, id, "ctl") < 0) {
@@ -1174,36 +1131,6 @@ static int myos_u32_dec(char *dst, size_t cap, unsigned v) {
     return n;
 }
 
-/* Tell netd the handoff <seq> was consumed (see listener_retry_taken). */
-static void listener_send_taken(struct myos_sock *ls, int seq) {
-    char cmd[24];
-    const char pfx[] = "taken ";
-    memcpy(cmd, pfx, sizeof pfx - 1);
-    if (myos_u32_dec(cmd + sizeof pfx - 1, sizeof cmd - (sizeof pfx - 1),
-            (unsigned)seq) < 0) {
-        return;
-    }
-    ls->taken_seq = seq;
-    (void)gettimeofday(&ls->taken_tv, NULL);
-    (void)listener_ctl(ls, cmd);
-}
-
-/* The listener status still advertises handoff <seq>, which we consumed:
- * netd has not processed our "taken <seq>" yet, or the write failed (netfs
- * request ring full) and it never will. netd ignores a "taken" whose seq is
- * no longer the head, so re-sending is safe; limit it to every 100ms so a
- * select() spin cannot flood the ring. Without the retry a lost "taken" left
- * the consumed head parked and every later connection unannounced. */
-static void listener_retry_taken(struct myos_sock *ls, int seq) {
-    if (seq < 0 || seq != ls->last_accept_seq) {
-        return;
-    }
-    if (ls->taken_seq == seq && elapsed_ms(&ls->taken_tv) < 100) {
-        return;
-    }
-    listener_send_taken(ls, seq);
-}
-
 /* Read the listener conv's status text ("listening" / "accepted <N> <ip>!<p>"). */
 static int listener_status(struct myos_sock *s, char *out, size_t cap) {
     char path[64];
@@ -1220,6 +1147,9 @@ static int listener_status(struct myos_sock *s, char *out, size_t cap) {
     nr = read(st, sbuf, sizeof sbuf - 1);
     close(st);
     if (nr <= 0) {
+        if (nr == 0) {
+            errno = EIO; /* it says something always */
+        }
         return -1;
     }
     sbuf[nr] = '\0';
@@ -1234,9 +1164,6 @@ static int listener_status(struct myos_sock *s, char *out, size_t cap) {
     out[o] = '\0';
     return 0;
 }
-
-static int accept_from_status(struct myos_sock *ls, char *status,
-    struct sockaddr *addr, socklen_t *addrlen);
 
 static int is_tcp(const struct myos_sock *s) {
     return s->type == SOCK_STREAM && s->family != AF_UNIX;
@@ -1261,11 +1188,39 @@ static int get_reuseport(struct myos_sock *s) {
     return n == 9 && memcmp(buf, "reuseport", 9) == 0;
 }
 
-/* AF_UNIX: take the next connection queued on `s` (its listen file).
- * 1 = *id is it, 0 = none waiting, -1 = error. */
-static int un_take(struct myos_sock *s, unsigned short *id) {
+/* The listener of an accept() under way, as it was when the call began: a
+ * copy, as another thread may close `fd` meanwhile, and the table and netfs
+ * give its place and its number to the next socket. */
+struct listener {
+    int fd;
+    struct myos_sock *at;
+    struct myos_sock s;
+};
+
+/* Whether it is still open. What was read of it before that, an offer's
+ * number, is of this listener and no later one, and nothing else has that
+ * number. */
+static int listener_open(const struct listener *l) {
+    if (sock_by_fd(l->fd) == l->at && __atomic_load_n(&l->at->serial, __ATOMIC_ACQUIRE) == l->s.serial) {
+        return 1;
+    }
+    errno = EBADF;
+    return 0;
+}
+
+/* Whether accept() must give up when a file of netfs did not open: no fd is
+ * free (what is offered stays so), a signal came, the policy says no. Only an
+ * offer that is gone is no reason. */
+static int accept_must_end(void) {
+    return errno != ENOENT;
+}
+
+/* AF_UNIX: the next connection offered to `s` (its listen file, "<M> <seq>").
+ * 1 = these are it, 0 = none waiting, -1 = error. */
+static int un_offer(struct myos_sock *s, unsigned short *id, unsigned *seq) {
     char path[64];
-    char buf[16];
+    char buf[24];
+    const char *sp;
     ssize_t n;
     int fd;
     if (conv_path(path, sizeof path, s->proto_path, s->conv, "listen") < 0) {
@@ -1274,39 +1229,58 @@ static int un_take(struct myos_sock *s, unsigned short *id) {
     }
     fd = open(path, O_RDONLY);
     if (fd < 0) {
-        errno = EIO;
         return -1;
     }
-    n = read(fd, buf, sizeof buf);
+    n = read(fd, buf, sizeof buf - 1);
     close(fd);
     if (n <= 0) {
         return 0;
     }
-    return parse_clone_id(buf, (size_t)n, id) == 0 ? 1 : (errno = EIO, -1);
-}
-
-/* AF_UNIX: open conversation <id> (connected) as a socket fd of `type`. */
-static int un_open(unsigned short id, const char *name, int type) {
-    char path[64];
-    int fd;
-    struct myos_sock *s = sock_alloc();
-    if (s == NULL) {
-        errno = EMFILE;
-        return -1;
-    }
-    strcpy(s->proto_path, "/net/unix");
-    s->conv = id;
-    s->type = type;
-    s->family = AF_UNIX;
-    s->state = SOCK_CONNECTED;
-    s->peer_set = 1;
-    strcpy(s->un_name, name);
-    if (conv_path(path, sizeof path, s->proto_path, id, "data") < 0
-        || (s->data_fd = open(path, O_RDWR)) < 0) {
-        sock_free(s);
+    buf[n] = '\0';
+    sp = strchr(buf, ' ');
+    if (sp == NULL || parse_clone_id(buf, (size_t)n, id) < 0) {
         errno = EIO;
         return -1;
     }
+    *seq = (unsigned)strtoul(sp + 1, NULL, 10);
+    return 1;
+}
+
+/* Accept the connection `id` that `ls` is offered as `seq`: a socket like
+ * `ls`, connected, not published yet, or NULL with errno set. The one open
+ * accepts it: netfs refuses an offer that is gone (the listener shut down by
+ * a process it is shared with, `id` another listener's connection by now) or
+ * that another accept() took. */
+static struct myos_sock *accept_offer(const struct myos_sock *ls, unsigned short id, unsigned seq) {
+    char path[64];
+    struct myos_sock *s = sock_alloc();
+    if (s == NULL) {
+        errno = EMFILE;
+        return NULL;
+    }
+    strcpy(s->proto_path, ls->proto_path);
+    s->conv = id;
+    s->type = ls->type;
+    s->family = ls->family;
+    s->state = SOCK_CONNECTED;
+    if (offer_path(path, sizeof path, ls, seq) < 0 || (s->data_fd = open(path, O_RDWR)) < 0) {
+        int err = errno;
+        sock_free(s);
+        errno = err;
+        return NULL;
+    }
+    return s;
+}
+
+/* AF_UNIX: the same as a socket fd named `name`. */
+static int un_accept_offer(const struct myos_sock *ls, unsigned short id, unsigned seq, const char *name) {
+    struct myos_sock *s = accept_offer(ls, id, seq);
+    int fd;
+    if (s == NULL) {
+        return -1;
+    }
+    s->peer_set = 1;
+    strcpy(s->un_name, name);
     fd = s->data_fd;
     sock_publish(s);
     return fd;
@@ -1314,36 +1288,50 @@ static int un_open(unsigned short id, const char *name, int type) {
 
 /* AF_UNIX accept: connections wait on the listener's queue in the kernel;
  * a blocking accept sleeps between looks. The peer is unnamed. */
-static int un_accept(struct myos_sock *ls, struct sockaddr *addr, socklen_t *addrlen) {
-    unsigned short id;
-    int fd;
+static int un_accept(struct listener *l, struct sockaddr *addr, socklen_t *addrlen) {
     for (;;) {
-        int r = un_take(ls, &id);
+        unsigned short id;
+        unsigned seq;
+        char status[STATUS_LINE];
+        /* Shut down, by a process it is shared with? Asked first: what is
+         * queued by then is handed out still, and nothing comes after. */
+        int shut = listener_status(&l->s, status, sizeof status) == 0 && strcmp(status, "announced") != 0;
+        int r = un_offer(&l->s, &id, &seq);
+        if (!listener_open(l)) {
+            return -1;
+        }
         if (r < 0) {
             return -1;
         }
         if (r > 0) {
-            break;
+            int fd = un_accept_offer(&l->s, id, seq, l->s.un_name);
+            if (fd >= 0) {
+                un_put_name("", addr, addrlen);
+            }
+            if (fd >= 0 || accept_must_end()) {
+                return fd;
+            }
+            continue; /* another accept() took it: the next one */
         }
-        if (ls->nonblock) {
+        if (shut) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (l->s.nonblock) {
             errno = EAGAIN;
             return -1;
         }
         /* netfs reports POLLIN once a connection is queued. */
-        if (sock_wait(ls->data_fd, POLLIN, -1) < 0) {
+        if (sock_wait(l->s.data_fd, POLLIN, -1) < 0) {
             return -1;
         }
     }
-    fd = un_open(id, ls->un_name, ls->type);
-    if (fd >= 0) {
-        un_put_name("", addr, addrlen);
-    }
-    return fd;
 }
 
 int __myos_socketpair(int domain, int type, int protocol, int sv[2]) {
     struct myos_sock *s;
     unsigned short id;
+    unsigned seq;
     int a;
     int b;
     if (domain != AF_UNIX) {
@@ -1359,17 +1347,18 @@ int __myos_socketpair(int domain, int type, int protocol, int sv[2]) {
         return -1;
     }
     s = sock_by_fd(a);
-    /* "pair" connects a new conversation to this one and queues it on our
-     * listen file, where un_take picks it up like an accepted connection. */
-    if (write(s->ctl_fd, "pair", 4) < 0 || un_take(s, &id) <= 0) {
+    /* "pair" connects a new conversation to this one and offers it on our
+     * listen file, to accept like a listener's. */
+    if (write(s->ctl_fd, "pair", 4) < 0 || un_offer(s, &id, &seq) <= 0) {
         close(a);
         errno = EMFILE;
         return -1;
     }
     finish_connect(s);
-    b = un_open(id, "", type);
+    b = un_accept_offer(s, id, seq, "");
     if (b < 0) {
         close(a);
+        errno = EMFILE;
         return -1;
     }
     sv[0] = a;
@@ -1470,166 +1459,100 @@ int __myos_listen(int sockfd, int backlog) {
     return 0;
 }
 
+/* Accept the connection a listener's status offers, "accepted <N>
+ * [<ip>!<port> ]<seq>", as a socket fd; -1 with errno set. */
+static int accept_from_status(const struct myos_sock *ls, const char *status,
+    struct sockaddr *addr, socklen_t *addrlen) {
+    const char *p = status + strlen("accepted ");
+    const char *peer = strchr(p, ' ');
+    const char *seq = strrchr(p, ' ');
+    struct myos_sock *s;
+    unsigned short id;
+    int fd;
+    if (seq == NULL || parse_clone_id(p, strlen(p), &id) < 0) {
+        errno = EIO;
+        return -1;
+    }
+    s = accept_offer(ls, id, (unsigned)strtoul(seq + 1, NULL, 10));
+    if (s == NULL) {
+        return -1;
+    }
+    s->v6only = ls->v6only;
+    s->bound = ls->bound;
+    /* The peer, best effort. */
+    if (peer != seq && ep_parse(peer + 1, &s->peer) != NULL) {
+        s->peer_set = 1;
+        ep_put(s, &s->peer, addr, addrlen);
+    }
+    fd = s->data_fd;
+    sock_publish(s);
+    return fd;
+}
+
 static int accept_body(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
-    struct myos_sock *ls = sock_lookup(sockfd);
+    struct listener l = {.fd = sockfd, .at = sock_lookup(sockfd)};
     struct timeval start;
-    if (ls == NULL) {
+    if (l.at == NULL) {
         errno = ENOTSOCK;
         return -1;
     }
-    if (ls->type == SOCK_DGRAM) {
+    l.s = *l.at;
+    if (!listener_open(&l)) {
+        return -1;
+    }
+    if (l.s.type == SOCK_DGRAM) {
         errno = EOPNOTSUPP;
         return -1;
     }
-    if (ls->state != SOCK_LISTENING) {
+    if (l.s.family == AF_UNIX) {
+        /* Whatever the state here: one shut down has its queue still, and
+         * netfs knows what is no listener. */
+        return un_accept(&l, addr, addrlen);
+    }
+    if (l.s.state != SOCK_LISTENING) {
         errno = EINVAL;
         return -1;
-    }
-    if (ls->family == AF_UNIX) {
-        return un_accept(ls, addr, addrlen);
-    }
-    if (ls->nonblock) {
-        /* Nonblocking accept: one check, EAGAIN when nothing is pending. */
-        char stbuf[STATUS_LINE];
-        if (!ls->accept_armed) {
-            if (listener_ctl(ls, "accept") != 0) {
-                return -1;
-            }
-            ls->accept_armed = 1;
-        }
-        if (listener_status(ls, stbuf, sizeof stbuf) < 0) {
-            errno = EAGAIN;
-            return -1;
-        }
-        if (strncmp(stbuf, "accepted", 8) != 0) {
-            errno = EAGAIN;
-            return -1;
-        }
-        if (status_accept_seq(stbuf) == ls->last_accept_seq) {
-            listener_retry_taken(ls, ls->last_accept_seq);
-            errno = EAGAIN;
-            return -1;
-        }
-        ls->accept_armed = 0;
-        return accept_from_status(ls, stbuf, addr, addrlen);
     }
     if (gettimeofday(&start, NULL) != 0) {
         errno = EIO;
         return -1;
     }
-    /* Blocking accept: arm netd once, then wait for the listener status to
-     * report "accepted <N>" (REP_STATUS lands asynchronously from netd;
-     * netfs reports POLLIN for an accept not yet taken). */
-    if (!ls->accept_armed) {
-        if (listener_ctl(ls, "accept") < 0) {
+    /* The status says "accepted <N> ..." while netd offers a connection
+     * nobody has accepted; netfs reports POLLIN then. */
+    for (;;) {
+        char status[STATUS_LINE] = "";
+        int r = listener_status(&l.s, status, sizeof status);
+        /* First: closed, its status may well have failed to read. */
+        if (!listener_open(&l)) {
             return -1;
         }
-        ls->accept_armed = 1;
-    }
-    for (;;) {
-        char stbuf[STATUS_LINE];
-        if (listener_status(ls, stbuf, sizeof stbuf) == 0
-            && strncmp(stbuf, "accepted", 8) == 0) {
-            if (status_accept_seq(stbuf) != ls->last_accept_seq) {
-                ls->accept_armed = 0;
-                return accept_from_status(ls, stbuf, addr, addrlen);
+        if (r < 0 && accept_must_end()) {
+            return -1;
+        }
+        if (status[0] != '\0' && strncmp(status, "listening", 9) != 0 && strncmp(status, "accepted ", 9) != 0) {
+            /* Shut down, by a process it is shared with. */
+            errno = EINVAL;
+            return -1;
+        }
+        if (strncmp(status, "accepted ", 9) == 0) {
+            int fd = accept_from_status(&l.s, status, addr, addrlen);
+            if (fd >= 0 || accept_must_end()) {
+                return fd;
             }
-            listener_retry_taken(ls, ls->last_accept_seq);
+            /* Another accept() took it: wait for the next. */
+        }
+        if (l.s.nonblock) {
+            errno = EAGAIN;
+            return -1;
         }
         if (elapsed_ms(&start) >= 180000L) {
             errno = ETIMEDOUT;
             return -1;
         }
-        if (sock_wait(ls->data_fd, POLLIN, ms_left(&start, 180000L)) < 0) {
+        if (sock_wait(l.s.data_fd, POLLIN, ms_left(&start, 180000L)) < 0) {
             return -1;
         }
     }
-}
-
-/* Parse "accepted <N>[ <ip>!<port>][ <seq>]" and open the new conv as a socket fd. */
-static int accept_from_status(struct myos_sock *ls, char *status,
-    struct sockaddr *addr, socklen_t *addrlen) {
-    char path[64];
-    int data_fd;
-    unsigned int n = 0;
-    unsigned int seq = 0;
-    const char *p = status + 8; /* skip "accepted" */
-    while (*p == ' ') {
-        p++;
-    }
-    if (*p < '0' || *p > '9') {
-        errno = EIO;
-        return -1;
-    }
-    while (*p >= '0' && *p <= '9') {
-        n = n * 10 + (unsigned)(*p - '0');
-        p++;
-    }
-    /* The trailing " <seq>" token is a per-listener monotonic counter; strip
-     * it so the peer parser below sees the old "[ <ip>!<port>]" form. */
-    {
-        int L = (int)strlen(status);
-        int j = L - 1;
-        while (j >= 0 && status[j] != ' ') {
-            j--;
-        }
-        if (j >= 0) {
-            const char *t = status + j + 1;
-            if (*t >= '0' && *t <= '9') {
-                unsigned int v = 0;
-                while (*t >= '0' && *t <= '9') {
-                    v = v * 10 + (unsigned)(*t - '0');
-                    t++;
-                }
-                if (*t == '\0') {
-                    seq = v;
-                    status[j] = '\0';
-                }
-            }
-        }
-    }
-    ls->last_accept_seq = (int)seq;
-    struct myos_sock *s = sock_alloc();
-    if (s == NULL) {
-        errno = EMFILE;
-        return -1;
-    }
-    strncpy(s->proto_path, ls->proto_path, sizeof s->proto_path - 1);
-    s->proto_path[sizeof s->proto_path - 1] = '\0';
-    s->conv = (unsigned short)n;
-    s->ctl_fd = -1;
-    s->type = SOCK_STREAM;
-    s->family = ls->family;
-    s->v6only = ls->v6only;
-    s->state = SOCK_CONNECTED;
-    s->bound = ls->bound;
-    if (conv_path(path, sizeof path, s->proto_path, s->conv, "data") < 0) {
-        sock_free(s);
-        errno = EIO;
-        return -1;
-    }
-    data_fd = open(path, O_RDWR);
-    if (data_fd < 0) {
-        sock_free(s);
-        errno = EIO;
-        return -1;
-    }
-    s->data_fd = data_fd;
-    /* Consume the parked head in netd without re-advertising it. A plain
-     * ctl "accept" would take+reply the same <N> (and with accepted_pending
-     * bump seq), so the next __myos_accept() re-opened the live Child — dropbear
-     * Integrity error bad packet size 0x53534831 on sequential SSH. */
-    listener_send_taken(ls, (int)seq);
-    /* Optional peer from "accepted <N> <ip>!<port>" — best effort. */
-    while (*p == ' ') {
-        p++;
-    }
-    if (*p != '\0' && ep_parse(p, &s->peer) != NULL) {
-        s->peer_set = 1;
-        ep_put(s, &s->peer, addr, addrlen);
-    }
-    sock_publish(s);
-    return data_fd;
 }
 
 static int connect_body(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
@@ -1742,7 +1665,9 @@ int __myos_shutdown(int sockfd, int how) {
         return 0;
     }
     hangup_sock(s);
-    s->state = SOCK_OPEN;
+    if (s->family != AF_UNIX || s->state != SOCK_LISTENING) {
+        s->state = SOCK_OPEN;
+    } /* else what is queued is there to accept still */
     return 0;
 }
 

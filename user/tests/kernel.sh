@@ -1831,7 +1831,8 @@ sec_net_peek() {
 	return 0
 }
 # Nor through an fd that was open before: a process that becomes bob reads
-# nothing from a connection made before it did (loopback_smoke.c).
+# nothing from a connection made before it did, and its close of one, the
+# last, still ends it (loopback_smoke.c).
 sec_net_held() {
 	/bin/etc/loopback_smoke owner bob bob-pw > /tmp/sec-net.held 2>&1 || { cat /tmp/sec-net.held; rm -f /tmp/sec-net.held; return 1; }
 	rm -f /tmp/sec-net.held
@@ -1903,6 +1904,13 @@ sec_slot_stop() {
 	done
 	return 0
 }
+sec_slot_pause() {
+	read -r _ ssr_since < /proc/cpu
+	ssr_now=$ssr_since
+	while [ $((ssr_now - ssr_since)) -lt $1 ]; do
+		read -r _ ssr_now < /proc/cpu
+	done
+}
 sec_signal_slot_reuse() {
 	ssr_round=0
 	while [ $ssr_round -lt 8 ]; do
@@ -1944,7 +1952,12 @@ sec_signal_slot_reuse() {
 			[ $ssr_bob != $ssr_target ] || break
 			ssr_others="$ssr_others $ssr_bob"
 			ssr_n=$((ssr_n + 1))
-			[ $ssr_n -lt 20 ] || {
+			# The first tries follow each other closely, for the window.
+			# The exit is collected before the target has freed its
+			# memory, which it does in its turns beside all that spins
+			# here: the later tries give it time.
+			[ $ssr_n -lt 20 ] || sec_slot_pause 250
+			[ $ssr_n -lt 40 ] || {
 				sec_slot_stop $ssr_senders $ssr_others
 				echo "slot $ssr_target was not taken again:$ssr_others"
 				return 1

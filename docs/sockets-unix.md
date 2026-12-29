@@ -19,7 +19,8 @@ The files are those of `/net/tcp`, plus `listen`, `rights`, `from` and
 | `N/ctl` | the commands below; a read says `seqpacket` for a record conversation (`seqpacket cut` after a read cut a record short) |
 | `N/data` | the byte stream or the records; `st_size` is the bytes waiting (or the next record's length) |
 | `N/status` | `open`, `announced`, `connected` or `hangup` |
-| `N/listen` | a read hands out the next queued connection's number (`"M\n"`); `st_size` is how many wait |
+| `N/listen` | the next queued connection's number and its offer's (`"M SEQ\n"`; empty when none waits); `st_size` is how many wait |
+| `N.SEQ` | opening it accepts that connection: the fd is its `M/data`, which does not open before. Refused when it is not queued any more; with no fd free it stays queued |
 | `N/rights` | a read installs the fds that came with the last read of `data` and gives their numbers (`"5 6\n"`) |
 | `N/from` | the pid whose write the last read of `data` returned (`"12\n"`) |
 | `N/peer` | the uid that owns the peer endpoint; empty once the peer is gone |
@@ -30,11 +31,13 @@ The `ctl` commands:
   `/net/unix` only: nothing is created in the filesystem, and the name is
   free again once the listener closes.
 - **`connect NAME`** connects at once. The server's end is a new
-  conversation queued on the listener (up to 8) until taken from its
-  `listen`. With no listener or a full queue the write fails.
+  conversation queued on the listener (up to 8) until accepted
+  (`N.SEQ`). With no listener or a full queue the write fails.
 - **`pair`** makes a second conversation connected to this one and queues
   it on this one's `listen` (`socketpair`).
-- **`hangup`** ends the connection both ways (`shutdown`).
+- **`hangup`** ends the connection both ways (`shutdown`). A listener
+  takes no more connections and its name is free; `accept` hands out those
+  queued before, then fails with `EINVAL`, in every process that has it.
 - **`seqpacket`**, written before `announce`, `connect` or `pair`, makes
   the conversation keep records.
 - **`rights FD...`** passes the writer's fds with the next write of
@@ -79,9 +82,9 @@ The `ctl` commands:
 |------|-------------|
 | `socket(AF_UNIX, SOCK_STREAM \| SOCK_SEQPACKET, 0)` | opens `clone` (and writes `seqpacket` for records) |
 | `bind` | remembers the name; an abstract name (leading NUL) becomes `@name` |
-| `listen` / `accept` | `announce NAME` (`EADDRINUSE` if taken); a number from `listen`, then its `data` |
+| `listen` / `accept` | `announce NAME` (`EADDRINUSE` if taken); `N.SEQ`, the offer `listen` names |
 | `connect` | `connect NAME`; done at once, or `ECONNREFUSED` |
-| `socketpair` | `pair`, then the second end from `listen` |
+| `socketpair` | `pair`, then the second end accepted as from a listener |
 | `read` / `write` | `data`; a blocking call waits in `poll`; a closed peer is EOF or `EPIPE` (no `SIGPIPE`) |
 | `sendmsg` / `recvmsg` | `rights` with an `SCM_RIGHTS` message; fds `msg_control` has no room for are closed (`MSG_CTRUNC`); `MSG_TRUNC` from `ctl` |
 | `getsockname` / `getpeername` | the bound or connected name; an accepted socket has the listener's name |

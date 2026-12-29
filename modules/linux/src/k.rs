@@ -532,6 +532,7 @@ pub mod signal {
     pub const SYSERR_EFBIG: usize = myos_abi::MYOS_SYSERR_EFBIG;
     pub const SYSERR_EPIPE: usize = myos_abi::MYOS_SYSERR_EPIPE;
     pub const SYSERR_ENAMETOOLONG: usize = myos_abi::MYOS_SYSERR_ENAMETOOLONG;
+    pub const SYSERR_EMFILE: usize = myos_abi::MYOS_SYSERR_EMFILE;
     /// The lowest of the native failure sentinels: a result at or above it
     /// failed.
     pub const SYSERR_LOWEST: usize = myos_abi::MYOS_SYSERR_LOWEST;

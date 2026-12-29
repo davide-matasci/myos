@@ -11,6 +11,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use myos_net::smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use myos_net::smoltcp::socket::{dhcpv4, icmp, tcp, udp};
@@ -62,6 +63,10 @@ const REP_PEER: u8 = 9;
 /// netd's conversation table as `/net/convs` text, see [`convs_text`].
 /// In a `REP_CONVS` status (the piece's offset): the table's last piece.
 const CONVS_LAST: i32 = 1 << 30;
+/// In a `REP_STATUS` status: the connection, which nobody took, is gone
+/// ([`force_free_orphan`]), and netfs is to send its REQ_CLOSE when no fd
+/// is open on it.
+const ORPHANED: i32 = 1;
 /// How often the table goes to netfs when it did not change.
 const CONVS_RESEND: Duration = Duration::from_secs(5);
 const REP_CONVS: u8 = 10;
@@ -83,12 +88,19 @@ const REP_HDR: usize = 9;
 /// (`FILE_IO_TMP` in task/fd.rs).
 const MSG_CAP: usize = 2048;
 const REP_CAP: usize = 8192;
-/// Conversations at once (netfs has the same number of slots). 32 was too
-/// few for a server on the internet: a scanner's connection every few
-/// seconds, each held by nginx or dropbear for its request timeout and
-/// then for the peer's half of the close, kept the table at the brim and
-/// every other new connection was reset at the accept.
-const MAX_CONV: usize = 128;
+/// Conversations at once (netfs has the same number of slots), half of
+/// them accepted connections. 32 was too few of those for a server on the
+/// internet: a scanner's connection every few seconds, each held by nginx
+/// or dropbear for its request timeout and then for the peer's half of the
+/// close, kept the table at the brim and every other new connection was
+/// reset at the accept.
+const MAX_CONV: usize = 256;
+/// The indices below this are netfs's to give out, one per `clone` (its
+/// CLONE_CONVS); the others are given out here, to accepted connections
+/// ([`hand_off`]). Both gave out any index once: a connection accepted
+/// while another process's REQ_CLONE was on its way got the index of that
+/// clone, and one of the two read the other's hangup (issue #887).
+const CLONE_CONVS: usize = 128;
 const FILE_IO: usize = 2048;
 const DHCP_POLLS: usize = 3000;
 /// Minimum clock advance per poll (when not a whole millisecond went by); the
@@ -206,9 +218,7 @@ struct Conv {
     pending: Vec<u8>,
     /// TCP listener (Plan 9 "announce"): nonzero = advertised port.
     listen_port: u16,
-    /// A ctl "accept" arrived and is parked until a connection lands.
-    accept_wait: bool,
-    /// Head of the parked accept queue (next ctl "accept" / status read).
+    /// Head of the parked accept queue (the status names it).
     accepted: Option<u16>,
     /// Second parked accept. Prefer queueing over holding a SYN on the listen
     /// handle (which leaves no Listen socket). Always re-arm Listen when the
@@ -219,10 +229,7 @@ struct Conv {
     /// back what the reader drained. While it is 0 the data waits in the
     /// smoltcp socket and the TCP window throttles the peer.
     rx_room: u16,
-    /// Monotonic per-listener handoff counter. Letting libgloss tell a fresh
-    /// "accepted <N> <seq>" from a stale one (the status file keeps the last
-    /// accepted string until netd replies again) prevents the app's blocking
-    /// accept() from returning the same connection several times.
+    /// The number of the head's handoff ([`ACCEPT_SEQ`]).
     accept_seq: u32,
     /// Graceful close in flight: close() sent, socket removed once Closed.
     closing: bool,
@@ -239,7 +246,8 @@ struct Conv {
     /// connect() (aarch64 socket_smoke connect fail on tip 0b4444e).
     from_accept: bool,
     /// A process holds the conversation's files (a client clone, or an
-    /// accepted connection the library took): the index is that process's
+    /// accepted connection the library took), or may (one gone untaken,
+    /// [`force_free_orphan`]): the index is that process's
     /// until its REQ_CLOSE, whatever the socket does meanwhile. Freeing it
     /// at the peer's hangup let pump_accepts hand the same index to the
     /// next connection while the old holder still read and wrote it: an
@@ -293,7 +301,6 @@ impl Conv {
         hungup: false,
         pending: Vec::new(),
         listen_port: 0,
-        accept_wait: false,
         accepted: None,
         accepted_pending: None,
         accept_seq: 0,
@@ -791,7 +798,7 @@ fn handle_clone(
     owner: u32,
 ) {
     let i = conv as usize;
-    if i >= MAX_CONV {
+    if i >= CLONE_CONVS {
         return;
     }
     release_conv(convs, sockets, lingering, i);
@@ -841,20 +848,23 @@ fn handle_clone(
 
 
 
+/// The next handoff's number, over all listeners: an accept() whose listener
+/// was closed under it by another thread must not take the connection of the
+/// one that has the listener's index since.
+static ACCEPT_SEQ: AtomicU32 = AtomicU32::new(1);
+
 /// Install `head` as listener `l`'s advertised handoff and publish it.
 ///
-/// Every head change bumps `accept_seq` and replies with the new status, so
-/// libgloss (which only accepts a seq it has not consumed yet) can never miss
-/// a parked connection: a head promoted by `taken`, by orphan reclaim or by the
-/// stale-pointer cleanup used to be installed silently, and with no fresh
+/// Every head change takes a new `accept_seq` and replies with the new status,
+/// so an accept() can never miss a parked connection: a head promoted by
+/// `taken`, by orphan reclaim or by the stale-pointer cleanup used to be installed silently, and with no fresh
 /// "accepted <N> <seq>" the listener looked idle while clients hung (riscv64
 /// SSH smoke: 5 minutes without a `Child connection`).
 fn publish_head(convs: &mut [Conv; MAX_CONV], chan: usize, l: usize, head: Option<u16>) {
     convs[l].accepted = head;
     match head {
         Some(n) => {
-            convs[l].accept_seq = convs[l].accept_seq.wrapping_add(1);
-            convs[l].accept_wait = false;
+            convs[l].accept_seq = ACCEPT_SEQ.fetch_add(1, Ordering::Relaxed);
             let seq = convs[l].accept_seq;
             let rep = accept_reply(convs, n, seq);
             reply(chan, REP_STATUS, l as u16, 0, &rep);
@@ -1103,6 +1113,24 @@ fn close_listener(
     }
 }
 
+/// A listener hung up through its `ctl` (`shutdown`): closed as by its last
+/// close, but its fd is still open, so the index stays that process's, a
+/// tombstone as after a peer's hangup ([`retire`]), until the REQ_CLOSE.
+fn hang_up_listener(
+    convs: &mut [Conv; MAX_CONV],
+    sockets: &mut SocketSet<'_>,
+    handshakes: &mut Vec<Handshake>,
+    lingering: &mut Vec<Lingering>,
+    chan: usize,
+    i: usize,
+    now: Instant,
+    turn: &mut usize,
+) {
+    close_listener(convs, sockets, handshakes, lingering, chan, i, now, turn);
+    convs[i] = Conv { kind: Kind::Tcp, held: true, ..Conv::EMPTY };
+    retire(convs, i);
+}
+
 /// Reset a connection that is nobody's (its handshake not done, or done
 /// with no room for it; one its listener was offered and closed without
 /// accepting) and forget its socket, once its RST has left: smoltcp sends
@@ -1155,10 +1183,11 @@ fn handle_ctl(
     }
     let cmd = trim(payload);
     if cmd == b"hangup" {
-        // A parked accept on a closing listener fails loudly.
-        if convs[i].accept_wait {
-            reply(chan, REP_ERR, conv, -1, b"hangup");
-        }
+        // Not a listener (`hang_up_listener`).
+        // netfs sends this one while an fd is open on the conversation (a
+        // REQ_CLOSE otherwise): the index is its holder's until that comes,
+        // also when the `taken` of an accepted one did not.
+        convs[i].held = !matches!(convs[i].kind, Kind::Empty);
         drop_conv(convs, sockets, lingering, i);
         reply(chan, REP_STATUS, conv, 0, b"hangup");
         return;
@@ -1177,6 +1206,16 @@ fn handle_ctl(
     // nothing done: passed over, a misspelt `v6only` would listen for IPv4
     // too.
     if let Some(rest) = cmd.strip_prefix(b"announce") {
+        // A listener already (a process that has it since before the other's
+        // listen): it stays as it is, and so does what it offers.
+        if matches!(convs[i].kind, Kind::Tcp) && convs[i].listen_port != 0 {
+            let rep = match convs[i].accepted {
+                Some(n) => accept_reply(convs, n, convs[i].accept_seq),
+                None => alloc::format!("listening {}", convs[i].listen_port).into_bytes(),
+            };
+            reply(chan, REP_STATUS, conv, 0, &rep);
+            return;
+        }
         let mut words = rest.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
         let ep = words.next().unwrap_or(b"");
         let (mut reuseport, mut v6only) = (false, false);
@@ -1271,17 +1310,10 @@ fn handle_ctl(
         }
         return;
     }
-    // Userspace finished open() on the advertised head handoff. Drop that
-    // head without re-advertising it (ctl "accept" used to take+reply the
-    // same <N>, and with accepted_pending a seq bump made the next accept()
-    // re-open the live Child — dropbear "bad packet size 0x53534831" / SSH1).
-    // Promote pending to head and advertise it; otherwise status=listening.
-    //
-    // "taken <seq>" names the handoff it consumed, which makes it idempotent:
-    // libgloss re-sends it while the status still shows that seq (the first
-    // write can fail when the netfs request ring is full), and a late
-    // duplicate must not drop the *next* head. A bare "taken" is accepted
-    // for older userspace.
+    // An accept() opened the advertised head handoff (netfs's `accept_offer`
+    // sends this, in the same step). Promote pending to head and advertise
+    // it; otherwise status=listening. The seq names the handoff: the head may
+    // have changed meanwhile (`force_free_orphan`).
     if let Some(rest) = cmd.strip_prefix(b"taken") {
         match convs[i].kind {
             Kind::Tcp if convs[i].listen_port != 0 => {}
@@ -1290,18 +1322,7 @@ fn handle_ctl(
                 return;
             }
         }
-        let want = parse_seq(trim(rest));
-        let stale = convs[i].accepted.is_none()
-            || want.is_some_and(|s| s != convs[i].accept_seq);
-        if stale {
-            // Already consumed: re-publish the current state unchanged.
-            match convs[i].accepted {
-                Some(n) => {
-                    let rep = accept_reply(convs, n, convs[i].accept_seq);
-                    reply(chan, REP_STATUS, conv, 0, &rep);
-                }
-                None => reply(chan, REP_STATUS, conv, 0, b"listening"),
-            }
+        if convs[i].accepted.is_none() || parse_seq(trim(rest)) != Some(convs[i].accept_seq) {
             return;
         }
         if let Some(n) = convs[i].accepted {
@@ -1311,31 +1332,6 @@ fn handle_ctl(
         }
         let next = convs[i].accepted_pending.take();
         publish_head(convs, chan, i, next);
-        return;
-    }
-    // Arm accept-wait (or re-advertise a parked head). Never *take* the
-    // head here — that used to re-hand the live Child to the next accept()
-    // (dropbear Integrity / bad packet size 0x53534831). Only ctl "taken"
-    // (libgloss after open) removes the head / promotes pending.
-    if cmd == b"accept" {
-        match convs[i].kind {
-            Kind::Tcp if convs[i].listen_port != 0 => {}
-            _ => {
-                reply(chan, REP_ERR, conv, -1, b"not listening");
-                return;
-            }
-        }
-        if let Some(n) = convs[i].accepted {
-            let seq = convs[i].accept_seq;
-            let rep = accept_reply(convs, n, seq);
-            reply(chan, REP_STATUS, conv, 0, &rep);
-            return;
-        }
-        // Idempotent: a repeated arm used to answer REP_ERR "accept busy",
-        // which overwrote the listener status. pump_accepts publishes every
-        // new head whether or not an accept is parked.
-        reply(chan, REP_STATUS, conv, 0, b"listening");
-        convs[i].accept_wait = true;
         return;
     }
     let Some((addr, port)) = parse_connect(cmd) else {
@@ -1653,7 +1649,7 @@ fn udp_disconnect(convs: &mut [Conv; MAX_CONV], sockets: &mut SocketSet<'_>, i: 
 
 /// Poll TCP listeners: when smoltcp moved a listening socket out of the
 /// Listen state, an incoming connection landed. Hand it to a fresh conv,
-/// re-arm a listener on the same port, and complete any parked "accept".
+/// and re-arm a listener on the same port.
 fn rearm_listener(convs: &mut [Conv; MAX_CONV], sockets: &mut SocketSet<'_>, i: usize) {
     if let Some(h) = convs[i].handle.take() {
         {
@@ -1708,6 +1704,10 @@ fn drain_tcp_rx_into_rep(
 
 /// Free a never-connected accepted TCP slot (failed handshake / peer abort).
 /// Clears any listener `accepted` pointer at this id and notifies netfs.
+/// Its user may be about to take it, an fd open on it but its `taken` not
+/// here yet: the index stays a tombstone until netfs's REQ_CLOSE, at once
+/// when no fd is open on it. Freed here, it was the next connection's with
+/// that fd still open.
 fn force_free_orphan(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
@@ -1730,18 +1730,17 @@ fn force_free_orphan(
     if let Some(h) = convs[i].handle.take() {
         reset_socket(sockets, lingering, h);
     }
-    if !matches!(convs[i].kind, Kind::Empty) {
-        reply(chan, REP_STATUS, i as u16, 0, b"hangup");
-    }
-    convs[i] = Conv::EMPTY;
+    convs[i].held = true;
+    retire(convs, i);
+    reply(chan, REP_STATUS, i as u16, ORPHANED, b"hangup");
 }
 
 /// Move a connection whose handshake is done, socket `h` of listener `l`,
 /// to a free conv and tell the listener's user; the caller checks first
 /// that the listener's queue has room ([`queue_full`]). False when every
-/// index is a live session; the caller resets the connection and the port
-/// stays answerable (keeping it on the listener instead left no Listen
-/// socket and dropped every later SYN, CI #1164).
+/// index for accepted connections is taken; the caller resets the
+/// connection and the port stays answerable (keeping it on the listener
+/// instead left no Listen socket and dropped every later SYN, CI #1164).
 fn hand_off(
     convs: &mut [Conv; MAX_CONV],
     sockets: &mut SocketSet<'_>,
@@ -1764,37 +1763,8 @@ fn hand_off(
     if queue_full(convs, l) {
         return false;
     }
-    let slot = (0..MAX_CONV).find(|&n| matches!(convs[n].kind, Kind::Empty));
-    let n = match slot {
-        Some(n) => n,
-        None => {
-            // No free index: reclaim the oldest accepted connection nobody
-            // took that is not a live session; if every index is one, this
-            // connection is the one reset.
-            let victim = (0..MAX_CONV).find(|&n| {
-                convs[n].from_accept
-                    && !convs[n].held
-                    && !convs[n].connected
-                    && !convs[n].hungup
-                    && !convs[n].closing
-                    && !convs[n].closing_after_flush
-            });
-            match victim {
-                Some(v) => {
-                    force_free_orphan(convs, sockets, lingering, chan, v);
-                    // Drop any queue pointer that named the freed slot; the
-                    // handoff below re-queues the fresh conv instead.
-                    if convs[l].accepted == Some(v as u16) {
-                        convs[l].accepted = convs[l].accepted_pending.take();
-                    }
-                    if convs[l].accepted_pending == Some(v as u16) {
-                        convs[l].accepted_pending = None;
-                    }
-                    v
-                }
-                None => return false,
-            }
-        }
+    let Some(n) = (CLONE_CONVS..MAX_CONV).find(|&n| matches!(convs[n].kind, Kind::Empty)) else {
+        return false;
     };
     convs[n] = Conv {
         kind: Kind::Tcp,
@@ -1813,9 +1783,6 @@ fn hand_off(
     // the client's open of /net/tcp/<n>/data fails.
     reply(chan, REP_CLONE_OK, n as u16, 0, b"tcp");
     if convs[l].accepted.is_none() {
-        // Publish even when no accept is parked: libgloss arms only once
-        // per consumed handoff, and a lost/late arm must not hide this
-        // connection behind a stale "listening".
         publish_head(convs, chan, l, Some(n as u16));
     } else {
         // Head still parked; queue second without bumping head seq/status.
@@ -2297,6 +2264,12 @@ fn handle_req(
             handle_clone(convs, sockets, lingering, proto, conv, owner);
             reply(chan, REP_CLONE_OK, conv, 0, &[]);
         }
+        REQ_CTL
+            if trim(payload) == b"hangup" && convs.get(conv as usize).is_some_and(|c| c.listen_port != 0) =>
+        {
+            hang_up_listener(convs, sockets, handshakes, lingering, chan, conv as usize, now, turn);
+            reply(chan, REP_STATUS, conv, 0, b"hangup");
+        }
         REQ_CTL => handle_ctl(convs, sockets, lingering, nics, lo, chan, conv, payload, local_ports),
         REQ_SEND => handle_send(convs, sockets, nics, chan, conv, payload, local_ports),
         REQ_CLOSE => {
@@ -2511,7 +2484,7 @@ fn main() -> ! {
             if text != convs_text_last || now - convs_text_sent_at >= CONVS_RESEND {
                 // In pieces of what one reply carries, `status` the piece's
                 // offset, CONVS_LAST on the last: netfs starts the table
-                // over at 0 (a full table's text is 14 KiB).
+                // over at 0 (a full table's text is some 40 KiB).
                 let b = text.as_bytes();
                 let mut off = 0;
                 loop {

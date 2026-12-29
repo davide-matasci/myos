@@ -82,6 +82,8 @@ pub const SYSERR_ENAMETOOLONG: isize = (usize::MAX - 13) as isize;
 /// [`renameat`]'s result for a rename from one filesystem to another
 /// (`myos_abi::MYOS_SYSERR_EXDEV`).
 pub const SYSERR_EXDEV: isize = (usize::MAX - 14) as isize;
+/// [`openat`]'s result with no free fd (`myos_abi::MYOS_SYSERR_EMFILE`).
+pub const SYSERR_EMFILE: isize = (usize::MAX - 15) as isize;
 
 /// Linux's `PATH_MAX` (`myos_abi::MYOS_PATH_MAX`): a path is at most
 /// `PATH_MAX - 1` bytes.

@@ -133,7 +133,9 @@ pub use sleep_lock::{SleepGuard, SleepLock};
 /// longer the `poll` sleepers with them ([`KernelApi::wake_any`] does).
 /// 74: a signal's sender: [`SignalDelivery::pid`] and `uid`, and
 /// [`KernelApi::signal_take`]'s `from`.
-pub const ABI_VERSION: u32 = 74;
+/// 75: an open that finds no free fd is told apart ([`MYOS_SYSERR_EMFILE`]),
+/// before the module's `open` hook hears of it.
+pub const ABI_VERSION: u32 = 75;
 
 /// [`ModuleVfsOps::mmap`]: map the page uncached, as device registers
 /// (x86 PCD|PWT, aarch64 Device-nGnRE; riscv64 takes it from the
@@ -306,6 +308,7 @@ pub struct ModuleVfsOps {
     // --- ABI 20: exclusive files ---
     /// Optional: an `open(2)` of `path` (not a `dup` or a `fork`): 0 lets it
     /// through, negative refuses it (a file one program holds at a time).
+    /// Called once there is an fd for the open, which cannot fail after it.
     /// `release` follows when the last fd of the file closes. Positive
     /// (ABI 50): the fd is on another file, named by that many bytes the
     /// hook wrote to `out` (at most `out_cap`), relative to `path`'s
@@ -590,7 +593,10 @@ pub const MYOS_SYSERR_EPIPE: usize = usize::MAX - 12;
 pub const MYOS_SYSERR_ENAMETOOLONG: usize = usize::MAX - 13;
 /// A rename from one filesystem to another: the caller copies instead.
 pub const MYOS_SYSERR_EXDEV: usize = usize::MAX - 14;
-pub const MYOS_SYSERR_LOWEST: usize = MYOS_SYSERR_EXDEV;
+/// An open of a file with no free fd, or no room in the system's table of
+/// open files (a device that makes an fd of its own says `MYOS_SYSERR`).
+pub const MYOS_SYSERR_EMFILE: usize = usize::MAX - 15;
+pub const MYOS_SYSERR_LOWEST: usize = MYOS_SYSERR_EMFILE;
 
 /// [`KernelApi::ptimer_create`]'s result when the process has every one of
 /// its POSIX timers taken (the caller's `EAGAIN`).

@@ -26,5 +26,6 @@ fn std_port_copies_agree() {
     assert_eq!(usize::MAX - sentinel_offset(&src, "SYSERR_EEXIST"), myos_abi::MYOS_SYSERR_EEXIST);
     assert_eq!(usize::MAX - sentinel_offset(&src, "SYSERR_ENAMETOOLONG"), myos_abi::MYOS_SYSERR_ENAMETOOLONG);
     assert_eq!(usize::MAX - sentinel_offset(&src, "SYSERR_EXDEV"), myos_abi::MYOS_SYSERR_EXDEV);
+    assert_eq!(usize::MAX - sentinel_offset(&src, "SYSERR_EMFILE"), myos_abi::MYOS_SYSERR_EMFILE);
     assert_eq!(plain(&src, "PATH_MAX"), myos_abi::MYOS_PATH_MAX);
 }

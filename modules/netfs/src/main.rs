@@ -81,6 +81,9 @@ const REP_PEER: u8 = 9;
 const REP_CONVS: u8 = 10;
 /// In a `REP_CONVS` status (the piece's offset): the table's last piece.
 const CONVS_LAST: i32 = 1 << 30;
+/// In a `REP_STATUS` status: an accepted connection nobody took is gone,
+/// and netd keeps its index until the REQ_CLOSE.
+const ORPHANED: i32 = 1;
 
 /// The header of a udp conv's datagrams to and from netd: remote address,
 /// local address (16 bytes each, an IPv4 one as `::ffff:a.b.c.d`), remote
@@ -103,7 +106,12 @@ const RING: usize = 128; /* SSH writev/kex burst; was 32 — riscv EIO */
 /// #574: EIO on a listener's second `socket()`, two conversations into
 /// the smoke); now they wait for netd's next read (`with_ring_room`).
 const RING_WAIT_NS: u64 = 5_000_000_000;
-const MAX_CONV: usize = 128; /* netd's, see its MAX_CONV */
+const MAX_CONV: usize = 256; /* netd's, see its MAX_CONV */
+/// The indices below this are given out here, one per `clone`
+/// (`alloc_conv`); the others by netd, to the connections it accepts (its
+/// CLONE_CONVS): with one owner to each, a `clone` and an accept at the
+/// same time never get the same index (issue #887).
+const CLONE_CONVS: usize = 128;
 /// Per-conversation RX staging. Cert chains exceed 512; drop = TLS timeout.
 const DATA_CAP: usize = 32768;
 /// TCP bytes a conv's writers may have queued in netd at once: a write
@@ -116,8 +124,10 @@ const NDB_CAP: usize = 512;
 /// `/net/ifaddrs`: a line per address of each interface.
 const IFADDRS_CAP: usize = 1024;
 /// `/net/convs`: netd's table, a line per index in use and per handshake
-/// in progress (128 + 64 lines of up to 80 bytes).
-const CONVS_CAP: usize = 16384;
+/// in progress (256 + 64 lines of up to 130 bytes, more with IPv6
+/// addresses: what does not fit is cut, never a `clone`'s index, which
+/// `alloc_conv` looks for).
+const CONVS_CAP: usize = 49152;
 
 #[derive(Clone, Copy)]
 struct Msg {
@@ -230,23 +240,28 @@ struct Conv {
     /// Dropped, netd held the index on (`/net/convs` showed it `held`,
     /// never `released`) and the slot waited here for a reclaim.
     close_pending: bool,
+    /// An fd is open on its `data` (`net_open`), until the last of them
+    /// closes (`net_release`): the slot is not another conversation's
+    /// before that. Given out again earlier, an fd left on the old one was
+    /// on the new one, and its close could end that.
+    opened: bool,
+    /// Hung up through `ctl` with an fd still open: netd ended the
+    /// conversation and keeps the index, as when the peer hangs up, for
+    /// the REQ_CLOSE of the last close.
+    hung: bool,
     proto: u8,
     /// The unread bytes: `data_len` of them from `data_off` on (a read
     /// moves the start instead of the rest of the buffer; an append that
     /// would run past the end moves what is left to the front first).
     data_off: u16,
     data_len: u16,
-    /// `DATA_CAP` bytes once the first append grows it: 128 slots' worth
+    /// `DATA_CAP` bytes once the first append grows it: 256 slots' worth
     /// in the module's static would not fit the 4 MiB a module may be.
     data: Vec<u8>,
     /// Drained bytes not yet returned to netd as REQ_CREDIT.
     credit: u16,
     status_len: u16,
     status: [u8; STATUS_CAP],
-    /// Listener: the accept seq named by the socket library's last
-    /// `taken <seq>` ([`NO_SEQ`] before any); a newer "accepted ... <seq>"
-    /// status is a connection to accept (`poll`).
-    taken: u32,
     /// TCP: `SO_REUSEPORT`, set by `reuseport` and `noreuseport` on `ctl`
     /// ([`set_reuseport`]) and nothing else, and read there. Kept here, for
     /// whoever has the socket (dup, fork, exec, an fd sent over a unix
@@ -259,7 +274,8 @@ struct Conv {
     tx_room: u16,
     /// The uid of the user whose process opened `clone` (an accepted
     /// connection: the listener's), the only one whose processes may open
-    /// its files; [`NO_OWNER`] until an accepted connection is claimed.
+    /// its files; [`NO_OWNER`] until a connection netd offers is accepted
+    /// (`accept_offer`).
     owner: u32,
     /// udp: the error netd reported, for the next read or write (empty:
     /// none).
@@ -277,9 +293,6 @@ fn uid() -> u32 {
     API.get().current_uid()
 }
 
-/// [`Conv::taken`] before the first `taken`.
-const NO_SEQ: u32 = u32::MAX;
-
 impl Conv {
     const EMPTY: Self = Self {
         used: false,
@@ -287,6 +300,8 @@ impl Conv {
         suppress_stale_hangup: false,
         cloning: false,
         close_pending: false,
+        opened: false,
+        hung: false,
         proto: 0,
         data_off: 0,
         data_len: 0,
@@ -294,7 +309,6 @@ impl Conv {
         credit: 0,
         status_len: 0,
         status: [0; STATUS_CAP],
-        taken: NO_SEQ,
         reuseport: false,
         tx_room: TX_CAP,
         owner: NO_OWNER,
@@ -432,8 +446,10 @@ fn parse_proto(s: &str) -> Option<u8> {
     }
 }
 
+/// A conversation's number in a path or a status. Not with a leading zero:
+/// `05` would be a second name of 5's files, whose last close is not 5's.
 fn parse_u16(s: &str) -> Option<u16> {
-    if s.is_empty() || s.len() > 5 {
+    if s.is_empty() || s.len() > 5 || (s.len() > 1 && s.starts_with('0')) {
         return None;
     }
     let mut n = 0u32;
@@ -459,6 +475,9 @@ enum Node {
     Slots,
     Proto(u8),
     Clone(u8),
+    /// `/net/tcp/N.SEQ`, `/net/unix/N.SEQ`: the connection listener N is
+    /// offered as SEQ, to accept (`accept_offer`).
+    Offer(u8, u16, u32),
     ConvDir(u8, u16),
     Ctl(u8, u16),
     Data(u8, u16),
@@ -492,7 +511,8 @@ impl Node {
             | Node::Rights(p, _)
             | Node::From(p, _)
             | Node::Peer(p, _)
-            | Node::Peek(p, _) => Some(p),
+            | Node::Peek(p, _)
+            | Node::Offer(p, _, _) => Some(p),
             Node::Hdata(_) => Some(PROTO_UDP),
         }
     }
@@ -527,6 +547,10 @@ fn parse_path(path: &str) -> Option<Node> {
             }
         }
         Some(id) => {
+            if let Some((conv, seq)) = id.split_once('.').filter(|_| matches!(proto, PROTO_TCP | PROTO_UNIX)) {
+                let offer = Node::Offer(proto, parse_u16(conv)?, parse_u32(seq.as_bytes())?);
+                return it.next().is_none().then_some(offer);
+            }
             let conv = parse_u16(id)?;
             match it.next() {
                 None => Some(Node::ConvDir(proto, conv)),
@@ -616,8 +640,9 @@ fn enqueue_req(req: &mut RingBuf, typ: u8, conv: u16, proto: u8, payload: &[u8])
 /// status "..." data D tx T gen G owner U`. The
 /// flags: `cloning` (netd's CLONE_OK still to come), `closing` (its
 /// REQ_CLOSE went to netd, its hangup still to come), `close-pending`
-/// (its REQ_CLOSE waits for room in the ring), `stale-hangup` (the next
-/// hangup is the previous occupant's). netd's `/net/convs` is the other
+/// (its REQ_CLOSE waits for room in the ring), `hung-up` (through its
+/// `ctl`, an fd still open on it), `stale-hangup` (the next hangup is the
+/// previous occupant's). netd's `/net/convs` is the other
 /// side: a slot in use here that netd does not list is one nobody can
 /// clone again, and 128 of them refuse every socket() with EIO (issue
 /// #574).
@@ -655,6 +680,7 @@ fn slots_text(st: &State) -> Vec<u8> {
             (" cloning", c.cloning),
             (" closing", c.closing),
             (" close-pending", c.close_pending),
+            (" hung-up", c.hung),
             (" stale-hangup", c.suppress_stale_hangup),
         ] {
             if on {
@@ -700,21 +726,47 @@ fn parse_u32(s: &[u8]) -> Option<u32> {
     Some(n)
 }
 
-/// A listener whose status advertises a connection ("accepted <N> ...
-/// <seq>") the socket library has not taken yet.
-fn accept_ready(c: &Conv) -> bool {
-    let s = &c.status[..c.status_len as usize];
-    if !s.starts_with(b"accepted") {
-        return false;
+/// The connection the caller's listener `id` offers (`accepted <N> ...
+/// <SEQ>` on its `status`) and the offer's number, if nobody has accepted it.
+fn offered(convs: &[Conv; MAX_CONV], id: u16) -> Option<(u16, u32)> {
+    if !conv_ok(convs, id, PROTO_TCP) {
+        return None;
     }
-    let seq = s.rsplit(|&b| b == b' ').next().and_then(parse_u32);
-    seq.is_some_and(|seq| seq != c.taken)
+    let l = &convs[id as usize];
+    let status = &l.status[..l.status_len as usize];
+    let n = accepted_id(status)?;
+    let seq = status.rsplit(|&b| b == b' ').next().and_then(parse_u32)?;
+    let c = convs.get(n as usize)?;
+    (c.used && c.proto == PROTO_TCP && c.owner == NO_OWNER && !c.closing && !c.close_pending).then_some((n, seq))
 }
 
+/// Accept that connection, if the offer is number `seq` still: its
+/// listener's user's from now on, held for the fd that is about to be on
+/// its `data`, and netd told to offer the next. All in one step: an
+/// `accept` that read the offer, and came to open the connection once its
+/// listener was shut down, opened the one of another listener that had the
+/// index by then, and two processes that accept from one listener could
+/// both open the same.
+fn accept_offer(st: &mut State, id: u16, seq: u32) -> Option<u16> {
+    let (n, _) = offered(&st.convs, id).filter(|&(_, now)| now == seq)?;
+    if !enqueue_req(&mut st.req, REQ_CTL, id, PROTO_TCP, alloc::format!("taken {seq}").as_bytes()) {
+        return None;
+    }
+    let owner = st.convs[id as usize].owner;
+    let c = &mut st.convs[n as usize];
+    c.owner = owner;
+    c.opened = true;
+    // Until netd says so.
+    set_status(&mut st.convs[id as usize], b"listening");
+    changed(st, id);
+    Some(n)
+}
+
+/// A slot for a `clone`, of the indices that are netfs's to give out.
 fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
     let convs = &mut st.convs;
     // First pass: truly free slots.
-    for i in 0..MAX_CONV {
+    for i in 0..CLONE_CONVS {
         if !convs[i].used {
             convs[i] = Conv {
                 used: true,
@@ -722,6 +774,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 suppress_stale_hangup: false,
                 cloning: true,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -729,7 +783,6 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
@@ -740,12 +793,14 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
         }
     }
     // Second pass: reclaim peer-hangup slots with no pending RX (client forgot
-    // ctl hangup). Skip `closing` — those still await netd's CLOSE ack.
-    // Without reclaim, curl after https can starve at MAX_CONV.
-    for i in 0..MAX_CONV {
+    // ctl hangup). Skip `closing` — those still await netd's CLOSE ack — and
+    // the ones an fd is open on, which its close gives back.
+    // Without reclaim, curl after https can starve at CLONE_CONVS.
+    for i in 0..CLONE_CONVS {
         let c = &convs[i];
         if c.used
             && !c.closing
+            && !c.opened
             && c.data_len == 0
             && (status_is(c, b"hangup") || status_is(c, b"error"))
         {
@@ -755,6 +810,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 suppress_stale_hangup: false,
                 cloning: true,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -762,7 +819,6 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
@@ -781,7 +837,7 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
     // netd (cloning, closing).
     if st.table_complete {
         let listed = listed_indices(&st.table[..st.table_len as usize]);
-        for i in 0..MAX_CONV {
+        for i in 0..CLONE_CONVS {
             let c = &convs[i];
             if !c.used
                 || c.cloning
@@ -799,6 +855,8 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 suppress_stale_hangup: false,
                 cloning: true,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -806,7 +864,6 @@ fn alloc_conv(st: &mut State, proto: u8) -> Option<u16> {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner: uid(),
@@ -997,9 +1054,8 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
     // (closing still true) → dropbear Child then banner write EIO.
     // Do NOT wipe a live (!closing) client clone — that races HTTPS/curl.
     // A conversation netd accepted (its CLONE_OK names the protocol) always
-    // reinstalls: netd frees an index a process took only on that process's
-    // REQ_CLOSE, so a used slot it names again is one nobody opened, left
-    // with the hangup of a connection that died before anyone accepted it.
+    // reinstalls: its index is netd's to give out, never a `clone`'s, and
+    // netd frees one only on its REQ_CLOSE, so no fd is open on it.
     if typ == REP_CLONE_OK {
         if conv as usize >= MAX_CONV {
             return;
@@ -1024,8 +1080,8 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
             return;
         }
         if !slot.used || slot.closing || !payload.is_empty() {
-            // An accept clone (netd's, with its proto) is the listener's
-            // user's once that listener's status names it.
+            // An accept clone (netd's, with its proto) is nobody's until
+            // it is accepted (`accept_offer`).
             let owner = if payload.is_empty() { slot.owner } else { NO_OWNER };
             *slot = Conv {
                 used: true,
@@ -1037,6 +1093,8 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
                 suppress_stale_hangup: payload.is_empty(),
                 cloning: false,
                 close_pending: false,
+                opened: false,
+                hung: false,
                 proto,
                 data_off: 0,
                 data_len: 0,
@@ -1044,7 +1102,6 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
                 credit: 0,
                 status_len: 0,
                 status: [0; STATUS_CAP],
-                taken: NO_SEQ,
                 reuseport: false,
                 tx_room: TX_CAP,
                 owner,
@@ -1065,6 +1122,17 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
     };
     // Not this client clone's yet (see `cloning`).
     if c.cloning {
+        return;
+    }
+    // No fd is open on it, and from here on none will be (`net_open`
+    // refuses one that is closing): the index is netd's again. With one
+    // open, its last close gives it back.
+    if typ == REP_STATUS && status == ORPHANED && !c.opened {
+        teardown_conv(st, conv);
+        return;
+    }
+    // Its holder hung it up: the status stays `hangup`.
+    if c.hung && !c.closing && matches!(typ, REP_STATUS | REP_ERR) {
         return;
     }
     match typ {
@@ -1094,13 +1162,6 @@ fn apply_reply(st: &mut State, buf: &[u8]) {
                 && (status_is(c, b"hangup") || status_is(c, b"error"))
             {
                 *c = Conv::EMPTY;
-            }
-            // A connection this listener accepted belongs to its user.
-            if let Some(accepted) = accepted_id(payload) {
-                let owner = st.convs[conv as usize].owner;
-                if let Some(a) = st.convs.get_mut(accepted as usize).filter(|a| a.used) {
-                    a.owner = owner;
-                }
             }
         }
         REP_PEER => {
@@ -1206,6 +1267,12 @@ unsafe extern "C" fn net_stat(path: *const u8, path_len: usize, out: *mut VfsSta
         Node::Slots => (S_IFREG | 0o444, slots_text(st).len() as u32, 5),
         Node::Proto(p) => (S_IFDIR | 0o755, 0, 10 + p as u32),
         Node::Clone(p) => (S_IFCHR | 0o666, 0, 20 + p as u32),
+        Node::Offer(_, id, seq) => {
+            let Some((n, _)) = offered(&st.convs, id).filter(|&(_, now)| now == seq) else {
+                return -1;
+            };
+            (S_IFCHR | 0o666, 0, 200 + (n as u32) * 4)
+        }
         Node::ConvDir(p, id) => {
             if !conv_ok(&st.convs, id, p) {
                 return -1;
@@ -1319,7 +1386,8 @@ unsafe extern "C" fn net_listdir(
 
 /// `open` of `clone`: a new conversation, the opener's user's, and the fd
 /// is on its `N/data` (the kernel opens that next), which holds it: its
-/// last close hangs it up (`net_release`). Every other file opens as it is.
+/// last close hangs it up (`net_release`). The same for the connection a
+/// listener offers, opened as `N.SEQ`. Every other file opens as it is.
 unsafe extern "C" fn net_open(path: *const u8, path_len: usize, out: *mut u8, out_cap: usize) -> i32 {
     let Some(path) = (unsafe { c_str(path, path_len) }) else {
         return -1;
@@ -1327,19 +1395,44 @@ unsafe extern "C" fn net_open(path: *const u8, path_len: usize, out: *mut u8, ou
     let Some(out) = (unsafe { c_buf_mut(out, out_cap) }) else {
         return -1;
     };
-    let Some(Node::Clone(p)) = parse_path(path) else {
-        return 0;
-    };
-    let id = if p == PROTO_UNIX {
-        unix::clone()
-    } else {
-        let Some((id, wake)) = with_ring_room(|st| clone_locked(st, p)) else {
-            return -1;
-        };
-        if wake {
-            wake_any();
+    let id = match parse_path(path) {
+        Some(Node::Clone(PROTO_UNIX)) => unix::clone(),
+        Some(Node::Clone(p)) => {
+            let Some((id, wake)) = with_ring_room(|st| clone_locked(st, p)) else {
+                return -1;
+            };
+            if wake {
+                wake_any();
+            }
+            id
         }
-        id
+        Some(Node::Offer(PROTO_UNIX, id, seq)) => unix::accept(id, seq),
+        Some(Node::Offer(_, id, seq)) => {
+            let Some((n, wake)) = with_ring_room(|st| accept_offer(st, id, seq)) else {
+                return -1;
+            };
+            if wake {
+                wake_any();
+            }
+            n
+        }
+        // Refused on a conversation that ended since the path was looked
+        // up, or whose last close is on its way to netd: the slot is free
+        // soon, and would be the next one's with this fd on it.
+        Some(node @ Node::Data(PROTO_UNIX, _)) => return if unix::opened(node) { 0 } else { -1 },
+        Some(Node::Data(p, id)) => {
+            let st = &mut *lock();
+            if !conv_ok(&st.convs, id, p) {
+                return -1;
+            }
+            let c = &mut st.convs[id as usize];
+            if c.closing || c.close_pending {
+                return -1;
+            }
+            c.opened = true;
+            return 0;
+        }
+        _ => return 0,
     };
     let Some(id) = id else {
         return -1;
@@ -1520,6 +1613,11 @@ fn trim_ctl(buf: &[u8]) -> &[u8] {
 /// aarch64 ostest FAR~"/net/tcp", PREP-RC=139). Dropbear fork still works:
 /// parent and child share the data fd open count, so hangup fires only when
 /// the last holder closes. Explicit ctl `hangup` write still tears down.
+/// Whose process closes last does not matter: an fd may be passed to
+/// another user's (a fork that became them, `SCM_RIGHTS`), and a close of
+/// theirs left alone kept the index in netd, and the peer waiting, for
+/// good. No fd is left here, so a conversation whose `data` was opened has
+/// lost its last holder; one whose was not is new on the slot.
 unsafe extern "C" fn net_release(path: *const u8, path_len: usize) -> i32 {
     let Some(path) = (unsafe { c_str(path, path_len) }) else {
         return -1;
@@ -1539,9 +1637,10 @@ unsafe extern "C" fn net_release(path: *const u8, path_len: usize) -> i32 {
         Node::Ctl(_, _) | Node::Status(_, _) => return 0,
         _ => return 0,
     };
-    if !conv_ok(&st.convs, id, p) {
+    let Some(c) = conv_mut(&mut st.convs, id).filter(|c| c.proto == p && c.opened) else {
         return 0;
-    }
+    };
+    c.opened = false;
     teardown_conv(st, id);
     0
 }
@@ -1565,7 +1664,8 @@ fn teardown_conv(st: &mut State, id: u16) {
     if !enqueue_req(&mut st.req, REQ_CLOSE, id, st.convs[i].proto, &[]) {
         // Ring full: the close goes out when netd has taken a request
         // (`retry_closes`); until then the slot is used+hangup, which the
-        // second-pass reclaim may take (clone's drop_conv then cleans netd).
+        // second-pass reclaim may take if it is a `clone`'s (whose
+        // drop_conv then cleans netd).
         st.convs[i].close_pending = true;
         return;
     }
@@ -1653,32 +1753,36 @@ fn write_locked(st: &mut State, node: Node, src: &[u8]) -> i32 {
             }
             let cmd = trim_ctl(src);
             if cmd == b"hangup" {
-                {
+                let opened = {
                     let c = &mut st.convs[id as usize];
-                    if c.closing {
+                    if c.closing || c.hung {
                         return src.len() as i32;
                     }
                     set_status(c, b"hangup");
-                }
+                    c.opened
+                };
                 changed(st, id);
-                if !enqueue_req(&mut st.req, REQ_CLOSE, id, p, &[]) {
+                // With an fd open the index stays taken until its last
+                // close (`Conv::hung`).
+                let (typ, arg) = if opened { (REQ_CTL, cmd) } else { (REQ_CLOSE, &b""[..]) };
+                if !enqueue_req(&mut st.req, typ, id, p, arg) {
                     return -1;
                 }
-                st.convs[id as usize].closing = true;
-            } else {
-                if !enqueue_req(&mut st.req, REQ_CTL, id, p, cmd) {
-                    return -1;
-                }
-                // The library consumed that accept: no longer pollable.
-                if let Some(seq) = cmd.strip_prefix(b"taken ").and_then(parse_u32) {
-                    st.convs[id as usize].taken = seq;
-                    changed(st, id);
-                }
+                let c = &mut st.convs[id as usize];
+                c.hung = opened;
+                c.closing = !opened;
+            } else if st.convs[id as usize].hung
+                // netfs's own word to netd (`accept_offer`): from anyone else
+                // it would name a connection nobody has.
+                || cmd.starts_with(b"taken")
+                || !enqueue_req(&mut st.req, REQ_CTL, id, p, cmd)
+            {
+                return -1;
             }
             src.len() as i32
         }
         Node::Data(p, id) => {
-            if !conv_ok(&st.convs, id, p) {
+            if !conv_ok(&st.convs, id, p) || st.convs[id as usize].hung {
                 return -1;
             }
             // TCP takes what one request carries and netd has room for; none
@@ -1759,7 +1863,7 @@ fn poll_locked(st: &mut State, node: Node, changes: &mut u64) -> u32 {
     return_credit(st, id, p);
     let c = &st.convs[id as usize];
     let mut bits = 0;
-    if c.data_len != 0 || accept_ready(c) {
+    if c.data_len != 0 || offered(&st.convs, id).is_some() {
         bits |= MYOS_POLLIN;
     }
     if status_is(c, b"hangup") {

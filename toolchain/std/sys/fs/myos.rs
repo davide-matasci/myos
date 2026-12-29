@@ -21,6 +21,7 @@ pub use crate::sys::fs::common::{Dir, copy, exists, remove_dir_all};
 const ENOENT: i32 = 2;
 const EEXIST: i32 = 17;
 const EXDEV: i32 = 18;
+const EMFILE: i32 = 24;
 const ENOTDIR: i32 = 20;
 const EISDIR: i32 = 21;
 const EINVAL: i32 = 22;
@@ -483,6 +484,9 @@ fn open_path(path: &Path, opts: &OpenOptions) -> io::Result<File> {
     let fd = abi::openat(abi::AT_FDCWD, bytes, flags);
     if fd == abi::SYSERR_EEXIST {
         return os_err(EEXIST);
+    }
+    if fd == abi::SYSERR_EMFILE {
+        return os_err(EMFILE);
     }
     if fd < 0 {
         return os_err(match kstat_or(bytes) {

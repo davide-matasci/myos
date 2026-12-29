@@ -487,8 +487,9 @@ forms of the legacy calls. Anything not handled returns `ENOSYS`, and
   - A TCP `listen` announces the bound address and port to netd (any
     address and a free port when not bound) and takes the port netd
     chose for port 0; `accept` opens the connection netd offers on the
-    listener's `status` and tells it `taken` (`docs/net.md`
-    "Listening"). An `AF_INET6` listener on `::` takes IPv4 connections
+    listener's `status`, by the offer's number
+    (`docs/net.md` "Listening"), and holds a listener that another
+    thread closes until it returns. An `AF_INET6` listener on `::` takes IPv4 connections
     too. A port already taken is `EADDRINUSE` at `listen`, not at
     `bind`, unless both listeners set `SO_REUSEPORT` and are the same
     myos user's (a Linux program sees uid 0 whoever runs it): they share

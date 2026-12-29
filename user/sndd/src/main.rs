@@ -511,11 +511,14 @@ fn main() -> ! {
     };
     let mut streams = scan();
     let mut buf = vec![0u8; 16 * 1024];
+    let mut full = false;
     loop {
         // What to wait for: the listener; per running stream its `data`
         // (writable for playback, readable for capture); each player while
-        // its buffer has room, each recorder (its close).
-        let mut fds = Vec::from([PollFd { fd: listener.data as i32, events: POLLIN, revents: 0 }]);
+        // its buffer has room, each recorder (its close). With no fd free
+        // for a program that came, first for something else, as one going.
+        let come = if full { 0 } else { POLLIN };
+        let mut fds = Vec::from([PollFd { fd: listener.data as i32, events: come, revents: 0 }]);
         for s in streams.iter() {
             if let Some(o) = s.open.as_ref() {
                 fds.push(PollFd { fd: o.data as i32, events: if s.capture { POLLIN } else { POLLOUT }, revents: 0 });
@@ -615,8 +618,10 @@ fn main() -> ! {
         // player read what another fd's poll said, and a read of its
         // empty socket (0 bytes) ended it: one of two plays started at
         // once lost the server (issue #639).
-        if revents(&fds, 0) & POLLIN != 0 {
+        full = revents(&fds, 0) & POLLIN != 0;
+        if full {
             while let Some(conv) = listener.accept() {
+                full = false;
                 serve(&mut streams, conv);
             }
         }

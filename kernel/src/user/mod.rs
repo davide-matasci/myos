@@ -97,6 +97,8 @@ const SYSERR_EACCES: usize = usize::MAX - 9;
 const SYSERR_ENAMETOOLONG: usize = myos_abi::MYOS_SYSERR_ENAMETOOLONG;
 /// A rename from one mount to another (EXDEV, `myos_abi::MYOS_SYSERR_EXDEV`).
 const SYSERR_EXDEV: usize = myos_abi::MYOS_SYSERR_EXDEV;
+/// An open with no free fd (EMFILE, `myos_abi::MYOS_SYSERR_EMFILE`).
+const SYSERR_EMFILE: usize = myos_abi::MYOS_SYSERR_EMFILE;
 /// The first process, from the initramfs.
 const INIT_PATH: &str = "/bin/custom/init";
 

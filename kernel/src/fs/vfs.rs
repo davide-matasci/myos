@@ -710,10 +710,14 @@ pub fn set_size(node: &Vnode, size: usize) -> Result<(), WriteError> {
     done
 }
 
-/// One more open file description on `node` (an `open` that became an
-/// fd). A fork's and a dup's fds share theirs: see [`close_ref`].
-pub fn open_ref(node: &Vnode) {
-    node::opened(node);
+/// Take a node with `take` once no hook of it runs: who runs one holds the
+/// tree meanwhile, and letting go of that wakes.
+fn node_wait<G>(take: impl Fn() -> Option<G>) -> G {
+    loop {
+        if let Some(got) = take().or_else(|| tree_wait(&take)) {
+            return got;
+        }
+    }
 }
 
 /// An open file description on `node` went away. The last one runs its
@@ -721,10 +725,10 @@ pub fn open_ref(node: &Vnode) {
 /// as the parent of a fork may close an accepted socket the child still
 /// writes to (dropbear).
 pub fn close_ref(node: &Vnode) {
-    if node::closed(node) {
+    if node_wait(|| node::closed(node)) {
         let backend = {
             let _tree = tree_read();
-            node::location(node).and_then(|(idx, rel)| {
+            let backend = node::location(node).and_then(|(idx, rel)| {
                 let ops = match MOUNTS.read().get(idx)?.backend {
                     MountBackend::Module(ops) => ops,
                     MountBackend::Kernel(_) => return None,
@@ -734,7 +738,9 @@ pub fn close_ref(node: &Vnode) {
                     let _ = unsafe { (release)(rel.as_ptr(), rel.len()) };
                 }
                 Some(())
-            })
+            });
+            node::hooked(node, false);
+            backend
         };
         // A peer that just went away (a socket's hangup) is news for
         // pollers.
@@ -765,9 +771,19 @@ pub enum OpenHook {
 
 /// An `open(2)` of `node` is about to become an fd: its module's `open` hook
 /// may refuse it (a file one program holds at a time) or name another file
-/// for the fd.
+/// for the fd. Let through, it is one more open file description on `node`
+/// (a fork's and a dup's fds share theirs), for [`close_ref`] to undo, also
+/// when no fd comes of it. Counted only once there was an fd, an open that
+/// failed, or one beside the last close, had `release` run under an fd.
 pub fn open_hook(node: &Vnode) -> OpenHook {
     let _tree = tree_read();
+    node_wait(|| node::opening(node).then_some(()));
+    let hook = run_open_hook(node);
+    node::hooked(node, matches!(hook, OpenHook::Pass));
+    hook
+}
+
+fn run_open_hook(node: &Vnode) -> OpenHook {
     let Some((ops, rel)) = module_location(node) else {
         return OpenHook::Pass;
     };
@@ -784,18 +800,6 @@ pub fn open_hook(node: &Vnode) -> OpenHook {
             Ok(name) => OpenHook::Instead(alloc::string::String::from(name)),
             Err(_) => OpenHook::Refuse,
         },
-    }
-}
-
-/// [`open_hook`] let `node` through but no fd came of it: undo, as the last
-/// close would.
-pub fn open_hook_undo(node: &Vnode) {
-    let _tree = tree_read();
-    if let Some((ops, rel)) = module_location(node) {
-        if let Some(release) = ops.release {
-            let rel = rel.as_str();
-            let _ = unsafe { (release)(rel.as_ptr(), rel.len()) };
-        }
     }
 }
 

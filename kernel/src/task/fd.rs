@@ -395,66 +395,70 @@ pub fn user_range_ok(buf: usize, len: usize) -> bool {
     with_process_mut(|t| user_buf_ok(buf, len, t))
 }
 
+/// Why [`fd_open`] gave no fd.
+pub enum OpenErr {
+    /// None is free, of the process's or of the system's descriptions.
+    NoFd,
+    /// The file's module refused.
+    Refused,
+}
+
 /// An fd on `node`, opened with `flags`, granting `rights` beneath it (see
-/// [`OpenFile::rights`]). `Err(Some(name))`: its module put the fd on
-/// another file, `name` beside `node` (`OpenHook::Instead`), for the
-/// caller to open; `Err(None)`: no fd.
+/// [`OpenFile::rights`]). Its module may put the fd on another file
+/// (`OpenHook::Instead`), the one `beside` finds under the name it gave.
+///
+/// The fd and its description are set aside before the module hears of the
+/// open: what it hands over (a connection to accept) has an fd for sure.
 pub fn fd_open(
-    node: crate::fs::Vnode,
+    mut node: crate::fs::Vnode,
     flags: u32,
     rights: crate::sec::Rights,
-) -> Result<usize, Option<alloc::string::String>> {
+    beside: impl Fn(&str) -> Option<crate::fs::Vnode>,
+) -> Result<usize, OpenErr> {
     use crate::fs::vfs::OpenHook;
     let readable = flags & 3 != 1;
     let writable = crate::fs::open_writable(flags);
     let append = crate::fs::open_append(flags);
-    // A file one program holds at a time (`/dev/console/kbd`) may say no.
-    match crate::fs::vfs::open_hook(&node) {
-        OpenHook::Pass => {}
-        OpenHook::Refuse => return Err(None),
-        OpenHook::Instead(name) => return Err(Some(name)),
-    }
-    let Some(id) = open_file_alloc(node.clone(), readable, writable, append, rights) else {
-        crate::fs::vfs::open_hook_undo(&node);
-        return Err(None);
-    };
-    let fd = with_process_mut(|t| {
-        for i in 0..MAX_FDS {
-            if t.fds[i] == FdEntry::Empty {
-                t.fds[i] = FdEntry::File(id);
-                return Some(i);
-            }
-        }
-        None
-    });
-    if fd.is_some() {
-        crate::fs::vfs::open_ref(&node);
-    } else {
+    let id = open_file_alloc(node.clone(), readable, writable, append, rights).ok_or(OpenErr::NoFd)?;
+    let Some(fd) = with_process_mut(|t| {
+        let i = t.free_fd(0)?;
+        t.opening[i] = true;
+        Some(i)
+    }) else {
         open_file_unref(id);
-        crate::fs::vfs::open_hook_undo(&node);
+        return Err(OpenErr::NoFd);
+    };
+    let passed = match crate::fs::vfs::open_hook(&node) {
+        OpenHook::Pass => true,
+        // A file one program holds at a time (`/dev/console/kbd`).
+        OpenHook::Refuse => false,
+        OpenHook::Instead(name) => beside(&name).is_some_and(|other| {
+            node = other;
+            matches!(crate::fs::vfs::open_hook(&node), OpenHook::Pass)
+        }),
+    };
+    if passed && let Some(f) = OPEN_FILES.lock().get_mut(id) {
+        f.node = node;
     }
-    fd.ok_or(None)
+    with_process_mut(|t| {
+        t.opening[fd] = false;
+        if passed {
+            t.fds[fd] = FdEntry::File(id);
+        }
+    });
+    if !passed {
+        open_file_unref(id);
+        return Err(OpenErr::Refused);
+    }
+    Ok(fd)
 }
 
 /// A pipe: its read and write ends, both closing at exec if `cloexec`.
 pub fn pipe_open(cloexec: bool) -> Option<(usize, usize)> {
     let id = pipe::alloc()?;
     let out = with_process_mut(|t| {
-        let mut read_fd = None;
-        let mut write_fd = None;
-        for i in 0..MAX_FDS {
-            if t.fds[i] == FdEntry::Empty {
-                if read_fd.is_none() {
-                    read_fd = Some(i);
-                } else {
-                    write_fd = Some(i);
-                    break;
-                }
-            }
-        }
-        let (Some(r), Some(w)) = (read_fd, write_fd) else {
-            return None;
-        };
+        let r = t.free_fd(0)?;
+        let w = t.free_fd(r + 1)?;
         pipe::add_reader(id);
         pipe::add_writer(id);
         t.fds[r] = FdEntry::PipeRead(id);
@@ -517,7 +521,7 @@ pub fn fd_open_fifo(id: usize, flags: u32) -> Result<usize, FifoOpenErr> {
     let peer_there = if write { r0 > 0 } else { w0 > 0 };
     let entry = if write { FdEntry::PipeWrite(id) } else { FdEntry::PipeRead(id) };
     let fd = with_process_mut(|t| {
-        let i = (0..MAX_FDS).find(|&i| t.fds[i] == FdEntry::Empty)?;
+        let i = t.free_fd(0)?;
         t.fds[i] = entry;
         Some(i)
     });
@@ -742,13 +746,9 @@ pub fn entry_poll_changes(entry: FdEntry) -> (u16, bool, u64) {
 pub fn fd_open_pty_master() -> Option<usize> {
     let id = crate::pty::alloc()?;
     let out = with_process_mut(|t| {
-        for i in 0..MAX_FDS {
-            if t.fds[i] == FdEntry::Empty {
-                t.fds[i] = FdEntry::PtyMaster(id);
-                return Some(i);
-            }
-        }
-        None
+        let i = t.free_fd(0)?;
+        t.fds[i] = FdEntry::PtyMaster(id);
+        Some(i)
     });
     if out.is_none() {
         crate::pty::drop_master(id);
@@ -765,13 +765,9 @@ pub fn fd_open_pty_slave(id: usize) -> Option<usize> {
         return None;
     }
     let out = with_process_mut(|t| {
-        for i in 0..MAX_FDS {
-            if t.fds[i] == FdEntry::Empty {
-                t.fds[i] = FdEntry::PtySlave(id, crate::pty::hangups(id));
-                return Some(i);
-            }
-        }
-        None
+        let i = t.free_fd(0)?;
+        t.fds[i] = FdEntry::PtySlave(id, crate::pty::hangups(id));
+        Some(i)
     });
     if out.is_some() {
         crate::pty::slave_ref(id);
@@ -800,13 +796,9 @@ pub fn fd_open_evfd(kind: crate::fs::evfs::Kind, id: usize) -> Option<usize> {
         return None;
     }
     let out = with_process_mut(|t| {
-        for i in 0..MAX_FDS {
-            if t.fds[i] == FdEntry::Empty {
-                t.fds[i] = entry;
-                return Some(i);
-            }
-        }
-        None
+        let i = t.free_fd(0)?;
+        t.fds[i] = entry;
+        Some(i)
     });
     if out.is_none() {
         fd_drop(entry);
@@ -823,20 +815,31 @@ pub fn fd_dup2(oldfd: usize, newfd: usize, cloexec: bool) -> bool {
     }
     // Release the old entry outside TASKS: dropping a pipe/pty end wakes
     // its peers (and a pty hangup signals the session), which take TASKS.
-    let (ok, dropped) = with_process_mut(|t| {
-        let old = t.fds[oldfd];
-        if old == FdEntry::Empty {
-            return (false, FdEntry::Empty);
+    let (ok, dropped) = loop {
+        let seq = wait_seq();
+        let done = with_process_mut(|t| {
+            let old = t.fds[oldfd];
+            if old == FdEntry::Empty {
+                return Some((false, FdEntry::Empty));
+            }
+            if oldfd == newfd {
+                return Some((true, FdEntry::Empty));
+            }
+            if t.opening[newfd] {
+                return None;
+            }
+            let prev = t.fds[newfd];
+            t.fds[newfd] = fd_clone(old);
+            // The copy's own flag (`dup3`), whatever `oldfd`'s is.
+            t.cloexec[newfd] = cloexec;
+            Some((true, prev))
+        });
+        if let Some(done) = done {
+            break done;
         }
-        if oldfd == newfd {
-            return (true, FdEntry::Empty);
-        }
-        let prev = t.fds[newfd];
-        t.fds[newfd] = fd_clone(old);
-        // The copy's own flag (`dup3`), whatever `oldfd`'s is.
-        t.cloexec[newfd] = cloexec;
-        (true, prev)
-    });
+        // Another thread's open has it: once that is through.
+        block_until(WAIT_ANY, seq, deadline_ms(1));
+    };
     records_released(dropped);
     fd_drop(dropped);
     ok
@@ -853,14 +856,10 @@ pub fn fd_dup_min(oldfd: usize, minfd: usize, cloexec: bool) -> Option<usize> {
         if old == FdEntry::Empty {
             return None;
         }
-        for i in minfd..MAX_FDS {
-            if t.fds[i] == FdEntry::Empty {
-                t.fds[i] = fd_clone(old);
-                t.cloexec[i] = cloexec;
-                return Some(i);
-            }
-        }
-        None
+        let i = t.free_fd(minfd)?;
+        t.fds[i] = fd_clone(old);
+        t.cloexec[i] = cloexec;
+        Some(i)
     })
 }
 
@@ -1561,7 +1560,7 @@ pub fn fd_install(token: usize, cloexec: bool) -> Option<usize> {
     let mut held = HELD.lock();
     let entry = (*held.get(token.wrapping_sub(1))?)?;
     let fd = with_process_mut(|t| {
-        let i = (0..MAX_FDS).find(|&i| t.fds[i] == FdEntry::Empty)?;
+        let i = t.free_fd(0)?;
         t.fds[i] = entry;
         t.cloexec[i] = cloexec;
         Some(i)

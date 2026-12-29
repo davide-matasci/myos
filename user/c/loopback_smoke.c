@@ -41,7 +41,11 @@
  * their owner. netfs checked the owner where a conversation is written,
  * polled and closed, and not where it is read, so an fd held on a
  * conversation whose slot the next `clone` gave to another user read that
- * user's bytes. Prints [ OK ] loopback owner.
+ * user's bytes. And a socket ends with its last fd, whoever closes that:
+ * a child that became USER closes, after this process did, a connecting
+ * socket, an accepted one and an AF_UNIX one, and the peer of each reads
+ * the end. netfs passed over the close of another user, and the
+ * conversation stayed for good. Prints [ OK ] loopback owner.
  *
  * `loopback_smoke reuseport`: two TCP listeners on one port (issue #816).
  * The second listen fails with EADDRINUSE unless both sockets set
@@ -696,6 +700,62 @@ static int tcp_owner(const char *user, const char *password) {
     close(s);
     close(l);
     return 0;
+}
+
+/* The last close of `fd` is that of a child that became `user`: `peer`,
+ * its other end, reads the end. */
+static int last_close(const char *user, const char *password, int fd, int peer, const char *what) {
+    struct pollfd p = { peer, POLLIN, 0 };
+    int go[2];
+    int status = 0;
+    char b;
+    pid_t pid;
+    if (pipe(go) < 0 || (pid = fork()) < 0) {
+        return fail("owner: a child to close last");
+    }
+    if (pid == 0) {
+        close(go[1]);
+        close(peer);
+        if (myos_setuser(user, password) != 0) {
+            _exit(2);
+        }
+        /* Until this process has closed it. */
+        (void)read(go[0], &b, 1);
+        _exit(close(fd) != 0);
+    }
+    close(go[0]);
+    close(fd);
+    close(go[1]);
+    if (waitpid(pid, &status, 0) != pid || status != 0) {
+        return fail("owner: the child that closes last");
+    }
+    if (poll(&p, 1, 5000) != 1 || read(peer, &b, 1) != 0) {
+        printf("[ FAIL ] loopback owner: %s outlived its last close, another user's\n", what);
+        return 1;
+    }
+    close(peer);
+    return 0;
+}
+
+static int last_closes(const char *user, const char *password) {
+    struct sockaddr_in to = addr_of(htonl(INADDR_LOOPBACK), OWNER_PORT);
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    int c[2], s[2], u[2];
+    if (l < 0 || bind(l, (struct sockaddr *)&to, sizeof to) < 0 || listen(l, 2) < 0
+        || socketpair(AF_UNIX, SOCK_STREAM, 0, u) < 0) {
+        return fail("owner: sockets to close last");
+    }
+    for (int i = 0; i < 2; i++) {
+        c[i] = socket(AF_INET, SOCK_STREAM, 0);
+        if (c[i] < 0 || connect(c[i], (struct sockaddr *)&to, sizeof to) < 0 || (s[i] = accept(l, NULL, NULL)) < 0) {
+            return fail("owner: a connection to close last");
+        }
+    }
+    close(l);
+    /* All three, whichever fails. */
+    return last_close(user, password, c[0], s[0], "a connecting socket")
+        | last_close(user, password, s[1], c[1], "an accepted socket")
+        | last_close(user, password, u[0], u[1], "a unix socket");
 }
 
 /* A TCP listener on 127.0.0.1:`port`, with SO_REUSEPORT when `share`: its
@@ -1437,7 +1497,7 @@ int main(int argc, char **argv) {
         return reuse_of(atoi(argv[2])) != 1;
     }
     if (argc == 4 && strcmp(argv[1], "owner") == 0) {
-        if (tcp_owner(argv[2], argv[3])) {
+        if (tcp_owner(argv[2], argv[3]) || last_closes(argv[2], argv[3])) {
             return 1;
         }
         printf("[ OK ] loopback owner\n");

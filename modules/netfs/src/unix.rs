@@ -2,17 +2,20 @@
 //! without netd.
 //!
 //! The same files as `/net/tcp` (`clone`, `N/ctl`, `N/data`, `N/status`) plus
-//! `N/listen`, `N/rights`, `N/from` and `N/peer`. Opening `clone` makes a
+//! `N/listen`, `N/rights`, `N/from`, `N/peer` and `N.SEQ`. Opening `clone` makes a
 //! conversation (the fd is on its `data`); its `ctl` takes:
 //!
 //! - `announce NAME`: listen under NAME (a name, not a file: nothing appears
 //!   in the filesystem, and the name is free again when the listener closes);
 //! - `connect NAME`: connect to the listener of that name. The server's end
-//!   is a new conversation, queued on the listener: reading the listener's
-//!   `listen` file hands out its number (`"N\n"`, nothing when none waits);
-//! - `pair`: a second conversation connected to this one, handed out through
+//!   is a new conversation, queued on the listener: the listener's `listen`
+//!   file names the next one and the number it is offered under (`"M SEQ\n"`,
+//!   nothing when none waits), and opening `N.SEQ` accepts it: the fd is on
+//!   its `data`, which does not open before;
+//! - `pair`: a second conversation connected to this one, offered through
 //!   this one's `listen` the same way (`socketpair`);
-//! - `hangup`: close the connection both ways (`shutdown`);
+//! - `hangup`: close the connection both ways (`shutdown`), or stop
+//!   listening;
 //! - `seqpacket`: before it is announced, connected or paired, make the
 //!   conversation keep records (`SOCK_SEQPACKET`): each write is one,
 //!   taken whole or refused (a record larger than [`RECORD_MAX`] is
@@ -58,6 +61,7 @@
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use myos_abi::{Lock, MYOS_POLLERR, MYOS_POLLHUP, MYOS_POLLIN, MYOS_POLLOUT};
 
@@ -92,8 +96,8 @@ enum State {
     Open,
     Listening,
     Connected,
-    /// The peer is gone, or `hangup` was written: no more writes; what is
-    /// buffered can still be read.
+    /// The peer is gone, or `hangup` was written: no more writes, or no
+    /// more connections; what is buffered can still be read, or accepted.
     Hangup,
 }
 
@@ -114,11 +118,16 @@ struct Conv {
     /// by `connect`: the listener's), the only one whose processes may
     /// open its files.
     owner: u32,
+    /// An fd is or is about to be open on its `data` (see netfs's
+    /// `Conv::opened`), made by `clone` or by accepting it: its last close
+    /// is this conversation's.
+    opened: bool,
     peer: Option<u16>,
     name_len: usize,
     name: [u8; NAME_CAP],
-    /// Conversations waiting to be handed out through `listen`.
-    queue: [u16; BACKLOG],
+    /// Conversations waiting to be accepted, each with its offer's number
+    /// ([`NEXT_OFFER`]).
+    queue: [(u16, u32); BACKLOG],
     queued: usize,
     rx: VecDeque<u8>,
     /// The offset in this end's stream of `rx`'s first byte.
@@ -145,10 +154,11 @@ impl Conv {
         want: 0,
         changes: 0,
         owner: crate::NO_OWNER,
+        opened: false,
         peer: None,
         name_len: 0,
         name: [0; NAME_CAP],
-        queue: [0; BACKLOG],
+        queue: [(0, 0); BACKLOG],
         queued: 0,
         rx: VecDeque::new(),
         rx_base: 0,
@@ -178,6 +188,10 @@ impl Conv {
         }
     }
 }
+
+/// The next offer's number, over all listeners: one read from a listener
+/// that closed since names nothing on the one that has its number by then.
+static NEXT_OFFER: AtomicU32 = AtomicU32::new(1);
 
 /// The conversations by number; a free slot is used again first.
 static CONVS: Lock<Vec<Conv>> = Lock::new(Vec::new());
@@ -241,7 +255,27 @@ fn alloc(convs: &mut Vec<Conv>) -> Option<u16> {
 
 /// A new conversation (`clone`'s open), the opener's user's: its number.
 pub fn clone() -> Option<u16> {
-    with_drops(|convs, _| alloc(convs))
+    with_drops(|convs, _| {
+        let id = alloc(convs)?;
+        convs[id as usize].opened = true;
+        Some(id)
+    })
+}
+
+/// Accept the connection listener `id` offers as `seq`, if it still does:
+/// its number, taken off the queue for the fd that is about to be on its
+/// `data`.
+pub fn accept(id: u16, seq: u32) -> Option<u16> {
+    with(|convs| {
+        let c = get_own(convs, id)?;
+        let i = c.queue[..c.queued].iter().position(|&(_, s)| s == seq)?;
+        let (n, _) = c.queue[i];
+        c.queue.copy_within(i + 1..c.queued, i);
+        c.queued -= 1;
+        changed(convs, id);
+        convs[n as usize].opened = true;
+        Some(n)
+    })
 }
 
 /// Connect `a` and `b` (both just made or `Open`).
@@ -254,14 +288,15 @@ fn link(convs: &mut Vec<Conv>, a: u16, b: u16) {
     changed(convs, b);
 }
 
-/// End `id`'s connection: both ends see `hangup`.
+/// End `id`'s connection: both ends see `hangup`. A listener gets no more
+/// and gives its name back; those queued on it are still there to accept.
 fn disconnect(convs: &mut Vec<Conv>, id: u16) {
     if let Some(peer) = convs[id as usize].peer.take() {
         convs[peer as usize].peer = None;
         convs[peer as usize].state = State::Hangup;
         changed(convs, peer);
     }
-    if convs[id as usize].state == State::Connected {
+    if matches!(convs[id as usize].state, State::Connected | State::Listening) {
         convs[id as usize].state = State::Hangup;
     }
     changed(convs, id);
@@ -280,7 +315,7 @@ fn enqueue(convs: &mut Vec<Conv>, on: u16, id: u16) -> bool {
     if c.queued == BACKLOG {
         return false;
     }
-    c.queue[c.queued] = id;
+    c.queue[c.queued] = (id, NEXT_OFFER.fetch_add(1, Ordering::Relaxed));
     c.queued += 1;
     changed(convs, on);
     true
@@ -310,6 +345,11 @@ pub fn stat(node: Node) -> Option<(u32, u32, u32)> {
             Node::Rights(_, id) => (id, 5),
             Node::From(_, id) => (id, 6),
             Node::Peer(_, id) => (id, 7),
+            Node::Offer(_, id, seq) => {
+                let c = get_own(convs, id)?;
+                let &(n, _) = c.queue[..c.queued].iter().find(|&&(_, s)| s == seq)?;
+                return Some((S_IFCHR | 0o666, 0, 1000 + n as u32 * 8 + 2));
+            }
             Node::Root | Node::Ndb | Node::Ifaddrs | Node::Convs | Node::Slots | Node::Hdata(_) | Node::Peek(_, _) => {
                 return None
             }
@@ -468,11 +508,8 @@ fn read_locked(node: Node, pos: usize, out: &mut [u8]) -> i32 {
             if c.queued == 0 {
                 return 0;
             }
-            let next = c.queue[0];
-            c.queue.copy_within(1..c.queued, 0);
-            c.queued -= 1;
-            changed(convs, id);
-            dec(next, out)
+            let (next, seq) = c.queue[0];
+            crate::copy_at(alloc::format!("{next} {seq}\n").as_bytes(), pos, out)
         }
         Node::Ctl(_, id) => {
             let Some(c) = get_own(convs, id) else {
@@ -677,19 +714,28 @@ fn rights(convs: &mut Vec<Conv>, id: u16, list: &[u8], drops: &mut Vec<usize>) -
     true
 }
 
-/// Last close of `data`: end the conversation, and the connections still
-/// queued on it (nobody can open those any more), with the fds they carry.
+/// An fd is about to be open on `data`: whether it may (the conversation
+/// is there, the caller's user's, and not waiting to be accepted).
+pub fn opened(node: Node) -> bool {
+    let Node::Data(_, id) = node else {
+        return false;
+    };
+    with(|convs| get_own(convs, id).is_some_and(|c| c.opened))
+}
+
+/// Last close of `data`, whichever user's process it is (`net_release`):
+/// end the conversation, and the connections still queued on it (nobody
+/// can open those any more), with the fds they carry.
 pub fn release(node: Node) {
     let Node::Data(_, id) = node else {
         return;
     };
     with_drops(|convs, drops| {
-        if get_own(convs, id).is_none() {
+        let Some(c) = get(convs, id).filter(|c| c.opened) else {
             return;
-        }
-        let c = &mut convs[id as usize];
+        };
         let (queue, queued) = (c.queue, c.queued);
-        for &q in &queue[..queued] {
+        for &(q, _) in &queue[..queued] {
             disconnect(convs, q);
             convs[q as usize].take_rights(drops);
             reset(convs, q);

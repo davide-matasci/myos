@@ -45,17 +45,21 @@ static void dup_nonblock(int from, int to) {
 }
 
 int __myos_dup2(int oldfd, int newfd) {
-    long ret = myos_syscall3(MYOS_SYS_DUPFD, oldfd, newfd, MYOS_DUP_EXACT);
+    long ret;
+    if (oldfd != newfd && myos_syscall3(MYOS_SYS_FDFLAGS, oldfd, MYOS_FD_GET, 0) != (long)MYOS_SYSERR) {
+        /* What newfd was is closed, and what the library keeps of it goes
+         * first, as in __myos_close: an accept() of another thread on it
+         * must know (socket.c). */
+        myos_socket_on_close(newfd);
+        __myos_dir_closed(newfd);
+        myos_evfd_on_close(newfd);
+    }
+    ret = myos_syscall3(MYOS_SYS_DUPFD, oldfd, newfd, MYOS_DUP_EXACT);
     if (ret == (long)MYOS_SYSERR) {
         errno = EBADF;
         return -1;
     }
     if (oldfd != newfd) {
-        /* What newfd was is closed, and what the library keeps of it goes
-         * too, as in __myos_close. */
-        myos_socket_on_close(newfd);
-        __myos_dir_closed(newfd);
-        myos_evfd_on_close(newfd);
         dup_nonblock(oldfd, newfd);
     }
     return newfd;

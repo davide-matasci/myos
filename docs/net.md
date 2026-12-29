@@ -16,8 +16,9 @@ library and curl. Local `AF_UNIX` sockets are in `docs/sockets-unix.md`.
    its address, mask, gateway and DNS servers from DHCP.
 3. **Programs.** They dial `/net/tcp|udp|icmp/{clone,ctl,data,status}`
    (and a TCP conversation's `peek`). A conversation's files belong to the
-   user whose process opened `clone`; for an accepted connection, to the
-   listener's user. No other user can open them (`docs/security.md`).
+   user whose process opened `clone`; an accepted connection's, to the
+   user of the listener that accepted it, and until then to nobody. No
+   other user can open them (`docs/security.md`).
 
 ## Addresses and interfaces
 
@@ -109,8 +110,10 @@ mlibc share. C ports such as curl link with `-lc -lgloss`.
 | `connect` | write `connect a.b.c.d!port` (or `fec0::2!port`) to `ctl`. `O_NONBLOCK` gives `EINPROGRESS`, then `POLLOUT` and `SO_ERROR`. Local addresses go over `lo`, so a port nobody listens on is `ECONNREFUSED` at once |
 | `read`/`write`/`send`/`recv` | plain I/O on `data`. An empty read blocks unless `O_NONBLOCK`; a hangup is EOF; a write to a hung-up peer is `EPIPE`. A TCP write may be short (see "Flow control") |
 | `recv(MSG_PEEK)` (TCP) | a read of the conversation's `peek` (UDP: issue #454) |
-| `close` | writes `hangup` to `ctl`, then closes `data` |
-| `poll`/`select` | the kernel's `SYS_POLL` over netfs's `poll` hook; the library arms a listener's accept and finishes a connect around it |
+| `shutdown` | writes `hangup` to `ctl` |
+| `close` | closes `data`; the last close of it, by any process, ends the conversation |
+| `poll`/`select` | the kernel's `SYS_POLL` over netfs's `poll` hook; the library finishes a connect around it |
+| `accept` | open `/net/tcp/L.SEQ`, the connection the listener's `status` offers ("Listening" below) |
 | `AF_INET6` | a socket on `::` takes IPv4 peers too, as `::ffff:a.b.c.d`, unless `IPV6_V6ONLY`. `inet_pton`/`inet_ntop`, `getnameinfo` (numeric) and `getifaddrs` take both families |
 
 Most `SO_*`/`TCP_*` options are ignored: smoltcp's sockets keep their own
@@ -239,18 +242,27 @@ full ring refused them outright, and `socket()` failed with `EIO`, issue
 
 ### Conversation indices
 
-netd has 128 conversations (TCP, UDP and ICMP together), as netfs has
-slots. A conversation's index (`/net/tcp/N`) belongs to the process
-holding its files until it closes them, so a new connection never lands
-on an index a process still holds.
+netd has 256 conversations (TCP, UDP and ICMP together), as netfs has
+slots. The first 128 indices are the ones a `clone` gets, listeners among
+them, and netfs gives them out; the other 128 are the accepted
+connections', and netd gives those out. No index is both's to give: a
+`clone` whose request is still on its way to netd and a connection netd
+accepts meanwhile cannot get the same one. A conversation's index
+(`/net/tcp/N`) belongs to the processes with an fd on its `data` until the
+last of them closes it, so a new connection never lands on an index a
+process still holds. That close ends the conversation whichever user's
+process makes it: an fd may have been passed to another's.
 
 - When the peer hangs up first, netd keeps the index as a tombstone
   (status `hangup`) until the process closes it.
+- A `hangup` written to `ctl` (`shutdown`) ends the conversation, and a
+  listener's port is free at once, but the index stays as such a tombstone
+  while an fd is open on it.
 - When the process closes first, the index is free at once; netd finishes
   the close apart from the table and aborts it after 60 s without an
   answer, as Linux does for an orphaned connection.
 - At most 16 sockets wait out TIME-WAIT (10 s); past that the oldest go,
-  so a burst of loopback connections does not outgrow netd's 16 MiB heap.
+  so a burst of loopback connections does not outgrow netd's heap.
   A SYN to one of them from the same peer port, with a sequence number
   after what the peer sent on it, opens a new connection in its place,
   its sequence numbers above the old one's (`time-wait-reopen`): Linux
@@ -261,6 +273,10 @@ on an index a process still holds.
   its unaccepted connections are reset, so a restarted server does not
   share its port with its old listener (one that shared its port on
   purpose, with `SO_REUSEPORT`: "Listening" below).
+- A connection that is gone before anyone took it (its listener closed)
+  leaves such a tombstone too: `accept` may have opened it already, the
+  word of it on its way to netd. netfs gives the index back at once when no
+  fd is open on it, and refuses to open it from then on.
 
 ### Listening
 
@@ -307,6 +323,24 @@ the clone; the option travels as `announce ... reuseport`.
 - TCP only: a UDP `bind` shares a port with `SO_REUSEADDR` (its `bind`
   command, above), not with `SO_REUSEPORT`.
 
+netd offers a connection on the listener's `status`, `accepted N
+ADDR!PORT SEQ`; no two offers of any listeners have the same number.
+`accept` opens `/net/tcp/L.SEQ` (`L` the listener's number), which puts
+the fd on `/net/tcp/N/data`, as opening `clone` does for a new
+conversation. That one open is the whole accept. netfs checks the offer,
+gives the connection to the opener and tells netd to offer the next one
+(`taken SEQ`, which it takes from nobody else) in one step: the open fails
+when the listener no longer offers `SEQ` (it was shut down, and `N` may be
+another listener's connection by now) or another process has accepted it.
+Nothing else opens a connection that waits to be accepted. The kernel has
+an fd for the open before netfs hears of it: with none free `accept` is
+`EMFILE` and the connection waits for the next one. When its offer went to
+another process, `accept` waits for the next one (`EAGAIN` when
+non-blocking); once the listener is shut down it is `EINVAL`, as on Linux.
+Closing the listener in another thread ends the `accept` with `EBADF`,
+where Linux goes on waiting for a connection (the Linux layer too); if its
+fd is another file's by then, once that one is ready.
+
 A connection reaches the listener only once its handshake is done, as
 Linux's accept returns only completed handshakes. Until then netd holds
 it:
@@ -341,17 +375,19 @@ offered connection, the one behind it and the offer's sequence, `tx`,
 `N tcp|udp|icmp FLAGS status "..." data D tx T owner U`, the flags saying
 what the slot waits for from netd (`cloning`: its clone's answer;
 `closing`: the hangup that answers its close; `close-pending`: room in the
-request ring for that close; `stale-hangup`: the next hangup is the
-previous occupant's), and `gen`, which of netd's tables was current when
+request ring for that close; `hung-up`: the last close of a socket shut
+down; `stale-hangup`: the next hangup is the previous occupant's), and `gen`, which of netd's tables was current when
 the slot was taken; the first line counts those tables and the slots
 netfs took back. netd frees an index on its holder's close and lists every
 other one, held tombstones included, so a slot in use here that two whole
 tables since its creation did not list is one nobody can reach any more:
-netfs takes it back when it runs out of free ones (issue #574: with all
-128 gone, every `socket()` failed with `EIO` while netd had two
-conversations). netd resends its table every 5 s when it did not change,
-so those generations advance. The test runner prints how many slots are
-in use at the end of every boot, and lists them past a few.
+netfs takes it back when a `clone` finds none of its 128 free (issue
+#574: with all of them gone, every `socket()` failed with `EIO` while netd
+had two conversations). A slot left so among the accepted connections'
+needs no taking back: netd gives its index out again as it is. netd
+resends its table every 5 s when it did not change, so those generations
+advance. The test runner prints how many slots are in use at the end of
+every boot, and lists them past a few.
 
 ## curl
 
@@ -396,6 +432,28 @@ multi-NIC and loopback tests are in `user/c/test.sh` (tag `netfs`).
 
 ## History
 
+- **One owner per index** (issue #887). netfs gave a `clone` and netd an
+  accepted connection the lowest free index of the same 128, each by its
+  own table. A connection accepted while another process's `clone` was on
+  its way to netd got that clone's index: one of the two read the other's
+  hangup (a `connect` refused though its port had a listener) or lost its
+  bytes.
+- **The last close is anyone's.** netfs passed over the close of a process
+  of another user than the conversation's, so as not to end one that had
+  got the index of a socket shut down with its fd still open. When that
+  close was the last, the peer never read the end and the index was lost.
+  Now the index of an open fd is not given out again, and the last close
+  counts whoever makes it. An open that failed for want of an fd, or that
+  came beside the last close, is told from that close: it ended a
+  conversation with an fd open on it. So did the close of an fd opened as
+  `/net/tcp/05/data`, which is not a name of conversation 5 any more.
+- **An offer is accepted once.** `accept` read `N` from the listener's
+  status and opened `/net/tcp/N/data`. With the listener shut down in
+  between it opened, and so could end, the connection another listener was
+  offered as `N`; two processes accepting from one listener could both get
+  the same connection. With no fd free the connection was lost, and
+  `taken`, a second step then, could fail or be interrupted after the
+  first.
 - **Closing connections freed their index** (issue #483). One kept at its
   index while closing pinned it, and was lost when a new clone took it
   (issue #473), leaking netd's memory.
