@@ -400,8 +400,8 @@ jobs:
           retention-days: 7
 
   # Master (a push, or the daily scheduled full boot): the packages and the
-  # ISO go to the rolling GitHub release `rolling` (the default mirror of
-  # get-myos), once every boot of this run passed. A pull request labelled
+  # ISO go to the rolling GitHub release `rolling` (get-myos's default
+  # system mirror), once every boot of this run passed. A pull request labelled
   # `ci:prerelease` gets the same as `pr-N`, deleted when it closes or loses
   # the label (cleanup-pr-artifacts.yml). The tag moves to the published
   # commit: the binaries of the copyleft ports (git, lynx, make, ...) are

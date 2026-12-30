@@ -49,7 +49,8 @@ pages under [`docs/`](docs/) explain each part.
   mlibc, C++, and ported programs such as sbase, ubase and curl ([userspace](docs/userspace.md),
   [ports](docs/ports.md), [mlibc](docs/mlibc.md)).
 - **[Optional packages](https://github.com/my2791/myos-packages)** include ripgrep, Git, TinyCC and Python. Install them with
-  `get-myos` and run them with `run-myos` ([packages](docs/packages.md)).
+  `get-myos` (for example, `get-myos git`) and run them with `run-myos`
+  ([packages](docs/packages.md)).
 - **Linux binaries**: an optional syscall layer runs musl programs and
   Alpine packages ([Linux layer](docs/linux-compat.md)).
 - **Install and upgrade** on a disk with two boot slots

@@ -3,24 +3,40 @@
 [myos-packages](https://github.com/my2791/myos-packages) owns the optional
 applications, libraries, guest tests and versioned releases. The OS owns
 the image, system mirror, installer, launcher and package file format.
-Choose a [release](https://github.com/my2791/myos-packages/releases) and
-replace TAG with its full `packages-...` tag.
+On a fresh system, `get-myos` uses the app release GitHub marks as
+[Latest](https://github.com/my2791/myos-packages/releases/latest).
 
 ```sh
-mirror=https://github.com/my2791/myos-packages/releases/download/TAG
-get-myos -m "$mirror" -u -l
 get-myos coreutils ripgrep
 run-myos coreutils:ls /tmp
 run-myos ripgrep:rg --version
 ```
 
-**Migrating from rolling.** If your app root still uses the OS rolling
-release, run `get-myos -m "$mirror" -u -l` once for that root. This refreshes
-the cached index and saves the app mirror without upgrading installed apps.
-Otherwise boot-time `--sync` and `get-myos -u` can fail to find those apps.
-Existing apps remain installed.
+If an app root still points at the OS rolling release, the next command
+that uses the app index fetches it from myos-packages and saves the new
+mirror. Migration itself leaves installed apps alone. Other saved mirrors
+stay in use.
 
-To change the release and upgrade all apps, use `get-myos -m "$mirror" -u`.
+If you installed an image program such as `curl` as an app, `--sync` may
+report `not in the index: curl` after migration. Run `get-myos -d curl`
+to remove the duplicate app, then retry `get-myos --sync`. The image's
+`curl` stays installed.
+
+To pin a [release](https://github.com/my2791/myos-packages/releases),
+replace TAG with its full `packages-...` tag. Use `-u -l` to refresh and
+list the index without upgrading installed apps, or `-u` to upgrade them.
+
+```sh
+mirror=https://github.com/my2791/myos-packages/releases/download/TAG
+get-myos -m "$mirror" -u -l
+```
+
+To follow GitHub's Latest selection again, switch back to the default app mirror.
+
+```sh
+get-myos -m https://github.com/my2791/myos-packages/releases/latest/download -u -l
+```
+
 Each app version lives in
 `ROOT/<name>-<version>/`. The link `ROOT/<name>` selects the current version.
 
@@ -45,14 +61,21 @@ and `pkgtools.c`, the download, tar and gzip code it shares with
   boot disk's data partition is mounted at `/data` (`docs/install.md`),
   else `/tmp/apps` (the tmpfs, gone at reboot). `get-myos --root` prints
   it. An app in `/data/apps` survives a reboot.
-- **The mirror** is `-m`, else `$MYOS_MIRROR`, else the one the root's
-  index came from (`ROOT/.get-myos/mirror`), else the project's rolling
-  GitHub release (`.../releases/download/rolling`).
+- **The mirror** can be set with `-m` or `$MYOS_MIRROR` (`-m` wins).
+  Otherwise apps use the saved mirror (`ROOT/.get-myos/mirror`) or
+  `https://github.com/my2791/myos-packages/releases/latest/download`.
+  Switching mirrors refreshes the cached index on its next use.
+  `--upgrade` and `--install` default to the OS rolling release and
+  leave the saved app mirror alone.
 
 ### Installing
 
-`get-myos` keeps the mirror's index in `ROOT/.get-myos/`; `-u` refreshes
-it. Each package's tarball is streamed from `curl` through gunzip and tar
+`get-myos` caches the mirror's index in `ROOT/.get-myos/`. If the default
+mirror moves to a new release, a changed archive can fail with
+`checksum mismatch`. Run `get-myos -u -l` to refresh the index without
+upgrading installed apps, then retry the install.
+
+Each package's tarball is streamed from `curl` through gunzip and tar
 into `ROOT/.<name>-<version>.new/`, never stored (in `/tmp` it would take
 the kernel heap a second time). Only when the SHA-256 matches the index
 does the directory become `ROOT/<name>-<version>/`. What is unpacked
@@ -256,13 +279,11 @@ real packages and runs their own guest tests instead.
 On master (a push or the daily run), once the build, the boots and the
 ISO passed, the `publish` job of `ci-runtime.yml` uploads `target/packages/*` and
 `myos-x86_64.iso` to the rolling prerelease **`rolling`** and moves its
-tag to the published commit. It is get-myos's default mirror
+tag to the published commit. It is the default system mirror
 (`https://github.com/davide-matasci/myos/releases/download/rolling`).
 
 The rolling mirror supplies system upgrades and installation media.
-Use the versioned application mirror above for apps. `--upgrade` and
-`--install` ignore the app root's saved mirror. They respect an explicit
-`-m` or `MYOS_MIRROR`.
+The app mirror is published independently by myos-packages.
 
 ### A pull request's release
 
