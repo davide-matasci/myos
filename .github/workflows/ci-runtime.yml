@@ -152,6 +152,8 @@ jobs:
           command -v fsck.fat > /dev/null && command -v mtype > /dev/null \
             || { apt-get update -q && apt-get install -y -q --no-install-recommends dosfstools mtools; }
           cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa
+          rustc --edition 2024 --test kernel/src/arch/x86/calibration.rs -o target/test-calibration
+          target/test-calibration
           # The patched smoltcp is laid out when netd is built; a current
           # kernels bundle skips that build, so lay it out here (a no-op
           # when it is there).
