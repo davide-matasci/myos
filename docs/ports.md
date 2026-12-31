@@ -70,7 +70,7 @@ minimal port needs only `PORT_FILES`.
 | `PORT_CORE` | `0` | `1` for what a boot needs |
 | `PORT_DEPS` | | ports to build first (`vim` needs `ncurses`); build order only |
 | `PORT_RDEPS` | | packages this one needs on the running system, which `get-myos` installs first (`docs/packages.md`) |
-| `PORT_REQUIRES` | build's syscall ABI | mixed mirrors only, minimum `abi=N` and optional exact `mlibc=N` and `modules=N` interfaces (`docs/packages.md`) |
+| `PORT_REQUIRES` | build's syscall ABI | mixed mirrors only, minimum `abi=N` and optional exact `mlibc=N`, `modules=N` and `netfs=N` interfaces (`docs/packages.md`) |
 | `PORT_BUILD` | | the build script: a name in the port directory, or a repo-relative path with `/`. Empty: nothing to build |
 | `PORT_STAMP` | `.myos-<name>-version` | the `target/` file the script writes its input hash to when done ("Cache keys" below) |
 | `PORT_ARCH_JOBS` | `0` | `1` for a port too long to build in one CI job (below) |
@@ -139,10 +139,11 @@ their paths in the registry's existing format. This saves starting a
 checksum program and checking the ELF type in separate processes for
 each of the thousands of files in a source package.
 
-A port's **input hash** is its cache key: its stamp (`PORT_STAMP`, what
-its build script writes when done and `myos_<name>_is_current` compares),
-the tag of its artifact on GHCR (`scripts/ci-registry.sh`) and its package
-version (`docs/packages.md`). `myos_<name>_version_hash` computes it from
+A port's **input hash** is its cache key. The build script writes that
+hash to `PORT_STAMP` for `myos_<name>_is_current` and the registry uses
+it as the GHCR artifact tag (`scripts/ci-registry.sh`). The installed
+package version includes the manifest (`docs/packages.md`).
+`myos_<name>_version_hash` computes the input hash from
 the port's own sources (its directory, the build glue it uses) and, for
 every port it builds against, that port's **output hash**
 (`myos_dep_hash <dep>`): a hash of the files the dependency leaves under
