@@ -177,6 +177,9 @@ pub(super) fn lapic_eoi() {
 }
 
 pub fn init() {
+    // Keep IF clear through I/O APIC and FPU setup. Start the BSP timer
+    // immediately before checking its delivery in wait_for_interrupt_proof.
+    x86_64::instructions::interrupts::disable();
     super::gdt::init();
 
     let idt = IDT.call_once(|| {
@@ -239,60 +242,71 @@ pub fn init() {
     chip.init_cpu();
     let mode = if X2APIC.load(Ordering::Relaxed) { "x2apic" } else { "xapic" };
     crate::console::status_info(&alloc::format!("{}: {mode}", chip.name()));
-
-    lapic_w(DIV, 0xB);
-    // Measure first: the calibration reprograms LVT_TIMER (masked one-shot).
-    let count = timer_init_count();
-    // Periodic (bit 17). Do not mask after the first tick: preemption needs
-    // the timer to keep firing.
-    lapic_w(LVT_TIMER, u32::from(TIMER_VECTOR) | (1 << 17));
-    lapic_w(INIT_COUNT, count);
-
-    x86_64::instructions::interrupts::enable();
 }
 
 /// Scheduler tick rate: 100 Hz, as on aarch64 and riscv64 ([`timer_deadline`]
 /// brings a sleep's wake-up forward). At 1 kHz the ticks and the vCPU exits
 /// they cause cost a self-hosted core+alloc build 10-14% under TCG.
 const TICK_HZ: u64 = 100;
-/// Fallback when the TSC is not calibrated (no PIT): the historical
-/// INIT_COUNT, "several kHz" in QEMU.
-const FALLBACK_INIT_COUNT: u32 = 100_000;
+// A nominal 1 GHz LAPIC at divide-by-one. The old 100_000 fallback
+// could produce 10,000 interrupts/s on a VM with an uncalibrated TSC.
+const FALLBACK_INIT_COUNT: u32 = (1_000_000_000 / TICK_HZ) as u32;
 static INIT_COUNT_CACHED: AtomicUsize = AtomicUsize::new(0);
 
-/// LAPIC timer INIT_COUNT for [`TICK_HZ`], measured once on the BSP against
-/// the calibrated TSC (`time::init` runs before interrupts come up). The old
-/// fixed 100_000 fired 10-20k ticks per second per CPU under QEMU, and every
-/// tick takes the scheduler lock. A tick also drains a UART without its
-/// interrupt (`input::tick`): QEMU holds input back while the 16-byte FIFO
-/// is full, so a slower drain delays typed input but loses none.
 fn timer_init_count() -> u32 {
-    let cached = INIT_COUNT_CACHED.load(Ordering::SeqCst);
-    if cached != 0 {
-        return cached as u32;
-    }
-    let count = if crate::time::clock_hz() == 0 {
-        FALLBACK_INIT_COUNT
-    } else {
-        // One-shot, maximal count, masked: watch how far it counts in 20 ms.
-        lapic_w(LVT_TIMER, u32::from(TIMER_VECTOR) | (1 << 16));
-        lapic_w(INIT_COUNT, 0xFFFF_FFFF);
-        let t0 = crate::time::monotonic_ns();
-        while crate::time::monotonic_ns().wrapping_sub(t0) < 20_000_000 {
-            core::hint::spin_loop();
+    INIT_COUNT_CACHED.load(Ordering::SeqCst) as u32
+}
+
+/// Masked one-shot at divide-by-one. Bound the spin independently of
+/// the clock we are using, in case the TSC itself stops advancing.
+fn measure_lapic() -> Option<u64> {
+    lapic_w(LVT_TIMER, u32::from(TIMER_VECTOR) | (1 << 16));
+    lapic_w(DIV, 0xB);
+    lapic_w(INIT_COUNT, u32::MAX);
+    let start = crate::time::monotonic_ns();
+    let mut rate = None;
+    for _ in 0..5_000_000 {
+        let ns = crate::time::monotonic_ns().wrapping_sub(start);
+        if ns >= 20_000_000 {
+            let counts = u32::MAX - lapic_r(CUR_COUNT);
+            let end = crate::time::monotonic_ns().wrapping_sub(start);
+            // Discard a read delayed by more than 5% of the interval.
+            if end.wrapping_sub(ns) <= ns / 20 {
+                rate = super::calibration::lapic_rate(counts, end);
+            }
+            break;
         }
-        let elapsed = u64::from(0xFFFF_FFFFu32 - lapic_r(CUR_COUNT));
-        lapic_w(INIT_COUNT, 0);
-        let per_tick = elapsed * 1000 / 20 / TICK_HZ;
-        // Sanity: a tick needs at least a few thousand counts; cap at 2^31.
-        if per_tick < 1_000 || per_tick > u64::from(u32::MAX / 2) {
+        core::hint::spin_loop();
+    }
+    lapic_w(INIT_COUNT, 0);
+    rate
+}
+
+fn arm_timer(count: u32) {
+    lapic_w(DIV, 0xB);
+    lapic_w(LVT_TIMER, u32::from(TIMER_VECTOR) | (1 << 17)); // periodic
+    lapic_w(INIT_COUNT, count);
+}
+
+fn start_bsp_timer() {
+    // A delayed register read can spoil one sample on a busy host.
+    let rate = measure_lapic().or_else(measure_lapic);
+    let count = match rate {
+        Some(hz) if (1_000..=u64::from(u32::MAX / 2)).contains(&(hz / TICK_HZ)) => {
+            let count = (hz / TICK_HZ) as u32;
+            let source = if crate::time::clock_hz() == 0 { "nominal TSC" } else { "TSC" };
+            crate::console::status_info(&alloc::format!("lapic timer: {hz} Hz ({source}), initial count {count}"));
+            count
+        }
+        _ => {
+            crate::console::status_warn(&alloc::format!(
+                "lapic timer: calibration failed, fallback initial count {FALLBACK_INIT_COUNT}"
+            ));
             FALLBACK_INIT_COUNT
-        } else {
-            per_tick as u32
         }
     };
     INIT_COUNT_CACHED.store(count as usize, Ordering::SeqCst);
-    count
+    arm_timer(count);
 }
 
 /// The CPUs whose current timer period [`cut_period`] cut short.
@@ -388,19 +402,46 @@ pub fn ap_init(logical: usize) {
     super::user::load_percpu_gs(logical);
 
     crate::irqchip::root().init_cpu();
-    lapic_w(DIV, 0xB);
-    let count = timer_init_count();
-    lapic_w(LVT_TIMER, u32::from(TIMER_VECTOR) | (1 << 17));
-    lapic_w(INIT_COUNT, count);
+    arm_timer(timer_init_count());
     // Leave IF clear — `task::ap_idle_loop` enables IRQs only after CURRENT
     // and the idle task exist (otherwise an early IPI/timer schedules with
     // CURRENT==0 and corrupts the BSP's task 0).
 }
 
+/// A halted BSP cannot notice a deadline when the timer never fires.
+/// Poll with interrupts enabled, then retry once with a fresh calibration.
 pub fn wait_for_interrupt_proof() {
-    while !TIMER_FIRED.load(Ordering::SeqCst) {
-        x86_64::instructions::hlt();
+    use x86_64::instructions::interrupts;
+
+    for attempt in 1..=2 {
+        start_bsp_timer();
+        let start = crate::time::monotonic_ns();
+        interrupts::enable();
+        for _ in 0..20_000_000 {
+            if TIMER_FIRED.load(Ordering::SeqCst) {
+                return;
+            }
+            if crate::time::monotonic_ns().wrapping_sub(start) >= 1_000_000_000 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        interrupts::disable();
+        if TIMER_FIRED.load(Ordering::SeqCst) {
+            interrupts::enable();
+            return;
+        }
+        // Snapshot before masking or reprogramming. Vector 32 is bit 0
+        // of the second pending (IRR) and in-service (ISR) registers.
+        crate::console::status_warn(&alloc::format!(
+            "lapic timer: no tick (attempt {attempt}) lvt={:#x} div={:#x} initial={} current={} \
+             svr={:#x} tpr={:#x} irr1={:#x} isr1={:#x}",
+            lapic_r(LVT_TIMER), lapic_r(DIV), lapic_r(INIT_COUNT), lapic_r(CUR_COUNT),
+            lapic_r(SVR), lapic_r(TPR), lapic_r(0x210), lapic_r(0x110),
+        ));
     }
+    crate::console::status_fail("interrupts: no LAPIC timer tick after retry");
+    super::halt();
 }
 
 extern "x86-interrupt" fn breakpoint(frame: InterruptStackFrame) {

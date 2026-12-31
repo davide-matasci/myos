@@ -1,6 +1,7 @@
 //! x86_64: Limine already dropped us in long mode with HHDM + framebuffer.
 
 mod apic;
+mod calibration;
 pub mod gdt;
 mod interrupts;
 mod intx;
