@@ -115,31 +115,50 @@ commit date in UTC), its commit and its syscall **ABI**
 
 ### Per-package compatibility
 
-A mirror can combine apps with different requirements. In a prepared
-checkout, set `PORT_REQUIRES="abi=96 mlibc=1"` in a port descriptor to
-request the shared runtime as well as the syscall table. Omit `mlibc`
-for a static app. A package that builds loadable modules can also declare
-`modules=74`. Use the values for the interfaces the package depends on.
+An app names only the interfaces its installed files use. For example,
+`PORT_REQUIRES="abi=96 netfs=2"` requires at least 96 native syscall
+numbers and exactly version 2 of the netfs protocol. The image publishes
+its versions in `/lib/myos-release`.
 
-When any descriptor uses this field, the packer adds `per_package=1` to
-the index header and appends space-separated requirements after each
-row's dependency field. Rows without declarations default to the build's
-syscall ABI. The installer checks the requested packages and their runtime
-dependencies before downloads. It accepts a system with at least the
-requested syscall count and requires exact matches for any named shared
-mlibc and module interfaces. A missing or unknown requirement fails
-closed. Existing mirrors without the marker retain the header check.
-Use an updated installer for mixed mirrors. Older installers only know
-the header check.
+| Requirement | When to declare it | Version source |
+|---|---|---|
+| `abi=N` | Every package, as a minimum | Kernel syscall count |
+| `mlibc=N` | Shared libc or loader | `MLIBC_ABI` in `src/release.rs` |
+| `modules=N` | Loadable kernel modules | `ABI_VERSION` in `modules/abi` |
+| `netfs=N` | TCP or Unix connection acceptance or Unix socket pairs, including static libc code and shipped sysroots | `NETFS_ABI` in `src/release.rs` |
 
-The image publishes all three values in `/lib/myos-release`. Bump
-`MLIBC_ABI` in `src/release.rs` if the shared loader or libc breaks binary
-compatibility. The module version comes from `modules/abi` and the
-syscall count comes from the kernel.
+All except the syscall count match exactly. The netfs version covers the
+connection offer protocol (`N.SEQ`, see [Unix sockets](sockets-unix.md)).
+An X server accepts connections. An ordinary X client that only connects
+does not depend on that protocol. Build and test dependencies alone do not
+create runtime requirements.
+
+When a descriptor declares requirements, the index header has
+`per_package=1` and every row lists requirements after the dependency
+field. The default is the build's syscall count. Without this marker
+the installer checks the header. With it, `get-myos` checks the requested
+packages and runtime dependencies before downloading, then checks the
+archive manifest against the row. Missing or unknown interfaces fail.
+`run-myos` checks the selected manifests offline before binding anything,
+including exact dependency versions and rollbacks. At boot an incompatible
+global app is skipped without disabling unrelated global apps.
+
+**Migration.** Old archives have no `requires` line and cannot establish
+compatibility. After the package maintainer publishes a mirror with the
+new manifests, run `get-myos -u` once against it. Even unchanged programs
+need the repacked archive once. Old installations are left on disk until
+garbage collection. A version without metadata cannot be launched.
+
+For a breaking change, bump the corresponding constant in myos and test
+the new protocol. A maintainer updates the affected descriptors separately
+in myos-packages and publishes a tested mirror. Neither repository starts
+CI in the other.
 
 ### Versions
 
-The version is the index's: the build's input hash. `ROOT/<name>` is a
+The installed version is the first 12 hex digits of the compressed archive's
+SHA-256. A changed manifest or dependency pin therefore gets a new directory
+even when all compiled outputs came from cache. `ROOT/<name>` is a
 relative symlink to the current one (`ROOT/vim -> vim-f6df4b2886d8`), so
 an apps root needs a filesystem with symlinks: the tmpfs or ext2, not FAT.
 
@@ -191,6 +210,7 @@ have them (`ROOT/vim/bin/custom/vim`, `ROOT/vim/lib/vim/vimrc`), and its
 ```
 run /bin/custom/st
 needs x11-xft@698a36aea37a x11-fonts@1399fe7cc6d8
+requires abi=96
 ```
 
 `run` is the program `run-myos APP` starts (a library such as `x11-libs`
@@ -240,7 +260,7 @@ included, so the mechanism is tested while a port is in the image.
 | File | Content |
 |------|---------|
 | `<arch>-<name>.tar.gz` | reproducible ustar: the port's files at their image paths and the manifest `app`. A multicall program's aliases are relative symlinks, since the tmpfs has no hard links |
-| `<arch>-index.txt` | a header, `# myos release=<YYYYMMDDHHMM> commit=<short hash> mlibc=<version> modules=<version> abi=<syscall count>`, then `name version size sha256 file deps` per package; `deps` is comma separated (`x11-libs@88095b575f5d`) or `-` |
+| `<arch>-index.txt` | a header, `# myos release=<YYYYMMDDHHMM> commit=<short hash> mlibc=<version> modules=<version> netfs=<version> abi=<syscall count>`, then `name version size sha256 file deps [requirements...]` per package; `deps` is comma separated (`x11-libs@88095b575f5d`) or `-` |
 | `<arch>-boot.txt` | the release's boot files, for `get-myos --upgrade` and `--install` (`docs/install.md`) |
 | `<arch>-kernel`, `<arch>-initramfs` | the kernel and the initramfs of a default build (no Linux layer) |
 | `<arch>-packages.txt` | the names of the ports the image does not carry: what there is to install |

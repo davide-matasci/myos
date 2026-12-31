@@ -11,7 +11,7 @@
 # the mirror and, in every mode, with --local from the running system.
 release_file() {
 	cat /lib/myos-release
-	grep -q '^release=[0-9]* commit=[0-9a-f]* mlibc=[0-9][0-9]* modules=[0-9][0-9]* abi=[0-9][0-9]*$' /lib/myos-release
+	grep -q '^release=[0-9]* commit=[0-9a-f]* mlibc=[0-9][0-9]* modules=[0-9][0-9]* netfs=[0-9][0-9]* abi=[0-9][0-9]*$' /lib/myos-release
 }
 t -t smoke release release_file
 
@@ -69,24 +69,32 @@ get_myos_abi() {
 	echo abcdef12 > "$R/.get-myos/pkgs/good"
 	abi=$(sed 's/.*abi=//' /lib/myos-release)
 	mlibc=$(sed 's/.*mlibc=\([0-9]*\).*/\1/' /lib/myos-release)
+	netfs=$(sed 's/.*netfs=\([0-9]*\).*/\1/' /lib/myos-release)
 	modules=$(sed 's/.*modules=\([0-9]*\).*/\1/' /lib/myos-release)
 	cat > "$R/.get-myos/index" <<EOF
 # myos release=1 commit=12345678 abi=999999 per_package=1
-good abcdef12 1 0 good.tar.gz - abi=$abi mlibc=$mlibc modules=$modules
+good abcdef12 1 0 good.tar.gz - abi=$abi mlibc=$mlibc modules=$modules netfs=$netfs
+stale abcdef12 1 0 stale.tar.gz - abi=1 netfs=1
+newer abcdef12 1 0 newer.tar.gz - abi=1 netfs=999999
+wrapper abcdef12 1 0 wrapper.tar.gz stale@abcdef12 abi=1
+unknown abcdef12 1 0 unknown.tar.gz - abi=1 unknown=1
+duplicate abcdef12 1 0 duplicate.tar.gz - abi=1 netfs=$netfs netfs=$netfs
 future abcdef12 1 0 future.tar.gz - abi=999999
 loader abcdef12 1 0 loader.tar.gz - abi=1 mlibc=999999
 module abcdef12 1 0 module.tar.gz - abi=1 modules=999999
 parent abcdef12 1 0 parent.tar.gz loader@abcdef12 abi=1
 invalid abcdef12 1 0 invalid.tar.gz - abi=bad
 EOF
+	echo "requires abi=$abi mlibc=$mlibc modules=$modules netfs=$netfs" > "$R/good/app"
 	get-myos -r "$R" good || return 1
-	for name in future loader module parent invalid; do
+	for name in future loader module parent invalid stale newer wrapper unknown duplicate; do
 		if get-myos -r "$R" "$name" > "$R/log" 2>&1; then return 1; fi
 		grep -q -e 'requires' -e 'invalid package requirement' "$R/log" || return 1
 	done
 	# -u upgrades good before parent fails. Serve a new index locally
 	# and check that the upgrade has a generation we can roll back.
 	mkdir "$R/good-abcdef34" || return 1
+	cp "$R/good/app" "$R/good-abcdef34/app" || return 1
 	sed 's/^good abcdef12 /good abcdef34 /' "$R/.get-myos/index" > "$R/upgrade"
 	cat > "$R/curl" <<-EOF
 	#!/bin/sh
@@ -117,6 +125,34 @@ EOF
 	rm -rf "$R"
 }
 t -t smoke get_myos_abi get_myos_abi
+
+# With no mirror, the pinned version, not the current one, must be
+# checked before starting a command or binding an app globally.
+app_abi() (
+	R=/tmp/get-myos-launch
+	rm -rf "$R"
+	mkdir -p "$R/top-abcdef01" "$R/libtest-abcdef02" "$R/libtest-abcdef03" || exit 1
+	ln -s top-abcdef01 "$R/top" && ln -s libtest-abcdef03 "$R/libtest" || exit 1
+	netfs=$(sed 's/.*netfs=\([0-9]*\).*/\1/' /lib/myos-release)
+	echo 'needs libtest@abcdef02' > "$R/top/app"
+	echo 'requires abi=1' >> "$R/top/app"
+	echo 'requires abi=1 netfs=1' > "$R/libtest-abcdef02/app"
+	echo "requires abi=1 netfs=$netfs" > "$R/libtest/app"
+	run-myos -r "$R" libtest:/bin/sh -c 'exit 0' || exit 1
+	if run-myos -r "$R" top:/bin/sh -c 'exit 0' > "$R/log" 2>&1; then exit 1; fi
+	grep -q 'libtest-abcdef02 requires netfs' "$R/log" || exit 1
+	mkdir -p "$R/.get-myos/pkgs" || exit 1
+	echo abcdef01 > "$R/.get-myos/pkgs/top"
+	if get-myos -r "$R" --global top > "$R/log" 2>&1; then exit 1; fi
+	grep -q 'libtest-abcdef02 requires netfs' "$R/log" || exit 1
+	echo 'needs' > "$R/libtest-abcdef02/app"
+	if run-myos -r "$R" top:/bin/sh -c 'exit 0' > "$R/log" 2>&1; then exit 1; fi
+	grep -q 'missing ABI metadata' "$R/log" || exit 1
+	cp "$R/libtest/app" "$R/libtest-abcdef02/app" || exit 1
+	run-myos -r "$R" top:/bin/sh -c 'exit 0' || exit 1
+	rm -rf "$R"
+)
+t -t smoke app_abi app_abi
 
 get_myos_list() {
 	get-myos -m $MIRROR -l > /tmp/get-myos-list || return 1

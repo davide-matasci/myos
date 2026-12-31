@@ -46,9 +46,9 @@
  * image lacks (<arch>-packages.txt) and the tarballs (<arch>-<name>.tar.gz).
  * The index is downloaded once into ROOT/.get-myos/index; -u
  * refreshes it and upgrades the installed packages whose version changed.
- * -l lists the mirror's packages. An index whose ABI is above the running
- * system's (/lib/myos-release, written by the image build) is refused: its
- * programs could call syscalls this kernel lacks.
+ * -l lists the mirror's packages. Check the system's /lib/myos-release
+ * against the syscall count and each exact interface in the selected
+ * packages, including the versions used offline by run-myos.
  *
  * A package streams from curl through gunzip and the tar reader into
  * ROOT/.<name>-<version>.new (nothing is stored: in /tmp the tarball would
@@ -221,20 +221,15 @@ static void index_release(char *release, size_t rcap, char *abi, size_t acap) {
 
 /* The running system's release file, written by the image build:
  * "release=... commit=... abi=..."; abi is "" when the image has none. */
-static char system_abi[16], system_mlibc[16], system_modules[16];
+static char system_abi[16], system_fields[256];
 
-static void system_release(char *release, size_t rcap, char *abi, size_t acap) {
-    char line[256];
-    release[0] = abi[0] = '\0';
+static void system_release(void) {
     FILE *f = fopen(MYOS_RELEASE_FILE, "r");
     if (f == NULL) {
         return;
     }
-    if (fgets(line, sizeof line, f) != NULL) {
-        field_of(line, "release", release, rcap);
-        field_of(line, "abi", abi, acap);
-        field_of(line, "mlibc", system_mlibc, sizeof system_mlibc);
-        field_of(line, "modules", system_modules, sizeof system_modules);
+    if (fgets(system_fields, sizeof system_fields, f) != NULL) {
+        field_of(system_fields, "abi", system_abi, sizeof system_abi);
     }
     fclose(f);
 }
@@ -242,9 +237,8 @@ static void system_release(char *release, size_t rcap, char *abi, size_t acap) {
 /* The index's packages were built against a syscall ABI this kernel has:
  * the numbers only grow, so a greater one means calls the kernel lacks. */
 static int check_abi(void) {
-    char rel[32], abi[16], srel[32];
+    char rel[32], abi[16];
     index_release(rel, sizeof rel, abi, sizeof abi);
-    system_release(srel, sizeof srel, system_abi, sizeof system_abi);
     if (per_package) {
         return 0; /* queue_fetch checks the requested packages and their dependencies */
     }
@@ -260,41 +254,90 @@ static int check_abi(void) {
 
 /* One index line: "name version size sha256 file [deps]"; deps are comma
  * separated, "-" (or absent, in an older index) for none. */
+#define MAX_REQUIREMENTS 96
 typedef struct {
     char name[128], version[64], size[24], csum[72], file[160], deps[256];
-    char requires[96];
+    char requires[MAX_REQUIREMENTS];
 } package;
 
-/* A newer syscall table covers the older numbers. Shared libc and kernel
- * modules instead require exactly the interface they were built for. */
-static int compatible(const package *pkg) {
-    if (!per_package) {
-        return 0;
+/* The syscall count is a floor. A binary speaking a file protocol (even
+ * through a statically linked libc) needs that exact interface. */
+static int compatible(const char *name, const char *requires) {
+    char text[MAX_REQUIREMENTS];
+    if (strlen(requires) >= sizeof text) {
+        return die("invalid package requirements for ", name);
     }
-    char text[sizeof pkg->requires];
-    strcpy(text, pkg->requires);
-    int seen = 0;
+    strcpy(text, requires);
+    static const char *const interfaces[] = {"abi", "mlibc", "modules", "netfs"};
+    unsigned seen = 0;
     for (char *word = strtok(text, " "); word != NULL; word = strtok(NULL, " ")) {
         char *value = strchr(word, '=');
-        if (value == NULL || value[1] == '0' || value[1] == '\0' ||
+        if (value == NULL || value == word || value[1] == '0' || value[1] == '\0' ||
             strspn(value + 1, "0123456789") != strlen(value + 1) || strlen(value + 1) > 9) {
-            return die("invalid package requirement for ", pkg->name);
+            return die("invalid package requirement for ", name);
         }
         *value++ = '\0';
-        if (strcmp(word, "abi") == 0) {
-            seen = 1;
-            if (atoi(system_abi) >= atoi(value)) {
-                continue;
-            }
-        } else if (strcmp(word, "mlibc") == 0 && strcmp(value, system_mlibc) == 0) {
-            continue;
-        } else if (strcmp(word, "modules") == 0 && strcmp(value, system_modules) == 0) {
+        unsigned i = 0;
+        while (i < sizeof interfaces / sizeof interfaces[0] && strcmp(word, interfaces[i]) != 0) {
+            i++;
+        }
+        if (i == sizeof interfaces / sizeof interfaces[0] || (seen & (1u << i))) {
+            return die("invalid package requirement for ", name);
+        }
+        seen |= 1u << i;
+        char have[16];
+        field_of(system_fields, word, have, sizeof have);
+        if (strcmp(word, "abi") == 0 ? atoi(have) >= atoi(value) : strcmp(have, value) == 0) {
             continue;
         }
-        say(pkg->name, " requires ", word);
-        return die("incompatible system, required version ", value);
+        char detail[MAX_REQUIREMENTS + 48];
+        strcpy(detail, word);
+        strcat(detail, "=");
+        strcat(detail, value);
+        strcat(detail, ", system provides ");
+        strcat(detail, *have ? have : "no such interface");
+        say(name, " requires ", detail);
+        return 1;
     }
-    return seen ? 0 : die("missing syscall ABI for ", pkg->name);
+    return (seen & 1) ? 0 : die("missing syscall ABI for ", name);
+}
+
+/* Check the actual version in the view, even offline, after a rollback
+ * or a system upgrade. Never infer its requirements from today's mirror. */
+static int check_app(const char *dir, const char *expected) {
+    char path[PATH_MAX_GV], line[512];
+    const char *name = strrchr(dir, '/');
+    name = name ? name + 1 : dir;
+    if (strlen(dir) + sizeof "/app" > sizeof path) {
+        return die("app path too long: ", dir);
+    }
+    strcpy(path, dir);
+    strcat(path, "/app");
+    FILE *f = fopen(path, "r");
+    if (f == NULL) {
+        return die("cannot read ", path);
+    }
+    char requires[MAX_REQUIREMENTS] = "";
+    while (fgets(line, sizeof line, f) != NULL) {
+        if (strncmp(line, "requires ", 9) != 0) {
+            continue;
+        }
+        line[strcspn(line, "\n")] = '\0';
+        if (requires[0] || !line[9] || strlen(line + 9) >= sizeof requires) {
+            fclose(f);
+            return die("invalid ABI metadata: ", name);
+        }
+        strcpy(requires, line + 9);
+    }
+    int failed = ferror(f);
+    fclose(f);
+    if (failed || !requires[0]) {
+        return die("missing ABI metadata, update this package: ", name);
+    }
+    if (expected != NULL && strcmp(requires, expected) != 0) {
+        return die("manifest disagrees with index: ", name);
+    }
+    return compatible(name, requires);
 }
 
 static int find_package(const char *want, package *pkg) {
@@ -1460,6 +1503,15 @@ static int unbind(const char *target) {
     return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
 
+static int add_global_version(app_set *apps, const char *name, const char *version) {
+    app_at *have = set_find(apps, name);
+    if (have != NULL && strcmp(have->version, version) != 0) {
+        say(name, " is needed at two versions: ", have->version);
+        return die("and ", version);
+    }
+    return set_add(apps, name, version) == NULL ? die("too many global apps", NULL) : 0;
+}
+
 /* Bind every global app (and `adding`, NULL for none) and what it needs,
  * at the versions now current (what an app needs: the version its
  * manifest names), and take away the binds no global app has any more.
@@ -1501,27 +1553,42 @@ static int rebind_global(const char *adding) {
     if (apps.n == 0 && ours.n == 0) {
         return 0;
     }
-    /* The global apps and, transitively, what they need: one version of
-     * each (`owner`: who brought it, for the messages). */
-    static app_set all;
+    /* Validate one whole view at a time. An obsolete app kept across a
+     * reboot must not hide unrelated global apps or leave stale binds. */
+    static app_set all, view;
     all.n = 0;
-    for (int i = 0; i < apps.n; i++) {
-        set_add(&all, apps.a[i].name, apps.a[i].version);
-    }
-    for (int i = 0; i < all.n; i++) {
-        char needs[512], dep[64], dv[64];
-        needs_of(all.a[i].name, all.a[i].version, needs, sizeof needs);
-        for (const char *p = needs; (p = next_need(p, dep, dv)) != NULL;) {
-            if (dv[0] == '\0' && current_version(dep, dv, sizeof dv) != 0) {
-                return die(all.a[i].name, " needs an app that is not installed");
+    for (int root = 0; root < apps.n; root++) {
+        app_at *app = &apps.a[root];
+        view.n = 0;
+        set_add(&view, app->name, app->version);
+        int valid = 1;
+        for (int i = 0; i < view.n; i++) {
+            char dir[PATH_MAX_GV], needs[512], dep[64], dv[64];
+            app_at *item = &view.a[i];
+            if (version_path(dir, item->name, item->version, "", 0) != 0 || check_app(dir, NULL) != 0) {
+                valid = 0;
+                break;
             }
-            app_at *have = set_find(&all, dep);
-            if (have != NULL && strcmp(have->version, dv) != 0) {
-                say(dep, " is needed at two versions: ", have->version);
-                return die("and ", dv);
+            needs_of(item->name, item->version, needs, sizeof needs);
+            for (const char *p = needs; (p = next_need(p, dep, dv)) != NULL;) {
+                if (dv[0] == '\0' && current_version(dep, dv, sizeof dv) != 0) {
+                    return die(item->name, " needs an app that is not installed");
+                }
+                if (add_global_version(&view, dep, dv) != 0) {
+                    return 1;
+                }
             }
-            if (have == NULL && set_add(&all, dep, dv) == NULL) {
-                return die("too many global apps", NULL);
+        }
+        if (!valid) {
+            if (adding != NULL && strcmp(adding, app->name) == 0) {
+                return 1;
+            }
+            say("skipping incompatible global app ", app->name, NULL);
+            continue;
+        }
+        for (int i = 0; i < view.n; i++) {
+            if (add_global_version(&all, view.a[i].name, view.a[i].version) != 0) {
+                return 1;
             }
         }
     }
@@ -1725,6 +1792,10 @@ static int fetch_version(const package *pkg) {
         remove_tree(tmp);
         return die("checksum mismatch: ", pkg->file);
     }
+    if (check_app(tmp, per_package ? pkg->requires : NULL) != 0) {
+        remove_tree(tmp);
+        return 1;
+    }
     if (rename(tmp, dir) != 0) {
         /* Why, before anything else can change errno. */
         int err = errno;
@@ -1771,7 +1842,7 @@ static int queue_fetch(const char *want, int depth) {
     if (depth > MAX_DEPTH || find_package(want, &pkg) != 0 || !is_version(pkg.version)) {
         return 0;
     }
-    if (compatible(&pkg) != 0) {
+    if (per_package && compatible(pkg.name, pkg.requires) != 0) {
         return 1;
     }
     for (int i = 0; i < fetch_n; i++) {
@@ -1787,7 +1858,12 @@ static int queue_fetch(const char *want, int depth) {
             }
         }
     }
-    if (!has_version(pkg.name, pkg.version) && fetch_n < MAX_APPS) {
+    if (has_version(pkg.name, pkg.version)) {
+        char dir[PATH_MAX_GV];
+        return version_path(dir, pkg.name, pkg.version, "", 0) != 0 ||
+               check_app(dir, per_package ? pkg.requires : NULL);
+    }
+    if (fetch_n < MAX_APPS) {
         fetch_queue[fetch_n] = pkg;
         fetch_ok[fetch_n] = 0;
         fetch_n++;
@@ -2156,9 +2232,9 @@ static void list_one(const char *version, void *ctx) {
  * at another version) or "-", and the installed versions; the releases
  * first. */
 static int list_packages(void) {
-    char rel[32], abi[16], srel[32], sabi[16], path[PATH_MAX_GV], line[1024];
+    char rel[32], abi[16], srel[32], path[PATH_MAX_GV], line[1024];
     index_release(rel, sizeof rel, abi, sizeof abi);
-    system_release(srel, sizeof srel, sabi, sizeof sabi);
+    field_of(system_fields, "release", srel, sizeof srel);
     fputs("mirror: release ", stdout);
     fputs(rel[0] != '\0' ? rel : "unknown", stdout);
     fputs(" abi ", stdout);
@@ -2166,7 +2242,7 @@ static int list_packages(void) {
     fputs("\nsystem: release ", stdout);
     fputs(srel[0] != '\0' ? srel : "unknown", stdout);
     fputs(" abi ", stdout);
-    fputs(sabi[0] != '\0' ? sabi : "unknown", stdout);
+    fputs(system_abi[0] != '\0' ? system_abi : "unknown", stdout);
     fputs("\n", stdout);
     FILE *f = db_path(path, "packages") == 0 ? fopen(path, "r") : NULL;
     if (f == NULL) {
@@ -2275,6 +2351,16 @@ int main(int argc, char **argv) {
     int remove = 0, gc = 0, sync = 0, gens = 0, to = 0, global = 0, unglobal = 0;
     const char *install_disk = NULL, *m = NULL;
     pkg_prog = "get-myos";
+    system_release();
+    /* Internal to run-myos. All directories are resolved before any binds. */
+    if (argc > 2 && strcmp(argv[1], "--check-apps") == 0) {
+        for (i = 2; i < argc; i++) {
+            if (check_app(argv[i], NULL) != 0) {
+                return 1;
+            }
+        }
+        return 0;
+    }
     pkg_root = default_root();
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (strcmp(argv[i], "-r") == 0 && i + 1 < argc) {

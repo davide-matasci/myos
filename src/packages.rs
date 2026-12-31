@@ -19,6 +19,7 @@
 //! needs x11-xft@39e48858a655 x11-fonts@1399fe7cc6d8
 //!                            PORT_RDEPS, the apps whose files it uses, each
 //!                            at the version of this build
+//! requires abi=96            runtime interface requirements from the index
 //! ```
 //!
 //! `deps` are the package's runtime dependencies (`PORT_RDEPS`), comma
@@ -57,10 +58,15 @@ pub const MIRROR_PORT: u16 = 8765;
 pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
     let out = manifest_dir.join("target/packages");
     std::fs::create_dir_all(&out).expect("create target/packages");
-    let all = ports::load_all(manifest_dir);
+    let mut all = ports::load_all(manifest_dir);
     check_rdeps(&all);
     let release = Release::of_build(manifest_dir);
     let mixed = all.iter().any(|p| !p.requires.is_empty());
+    for port in &mut all {
+        if port.requires.is_empty() {
+            port.requires.push(format!("abi={}", release.abi));
+        }
+    }
     let mut index = format!("# myos {}", release.text());
     if mixed {
         index.pop();
@@ -82,14 +88,10 @@ pub fn build(manifest_dir: &Path, arch: &str) -> PathBuf {
         }
         pack(manifest_dir, &out, arch, &all, port, &mut built);
         if let Some((line, _)) = built.get(&port.name) {
-            index.push_str(line.trim_end());
+            index.push_str(line);
             if mixed {
-                if port.requires.is_empty() {
-                    index.push_str(&format!(" abi={}", release.abi));
-                } else {
-                    index.push(' ');
-                    index.push_str(&port.requires.join(" "));
-                }
+                index.push(' ');
+                index.push_str(&port.requires.join(" "));
             }
             index.push('\n');
         }
@@ -130,7 +132,7 @@ fn pack(
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries.push(Entry {
         name: "app".into(),
-        data: app_manifest(&entries, &port.name, &deps).into_bytes(),
+        data: app_manifest(&entries, &port.name, &deps, &port.requires.join(" ")).into_bytes(),
         ino: entries.len() as u64 + 1,
         nlink: 1,
         mode: 0o100644,
@@ -149,14 +151,12 @@ fn pack(
     let file = format!("{arch}-{}.tar.gz", port.name);
     let gz = out.join(&file);
     let size = std::fs::metadata(&gz).expect("package size").len();
-    // The version is the port's input hash (its stamp); a user program
-    // has no stamp, its tarball's own hash stands in.
+    // A cached build can be repackaged with different ABI requirements or
+    // dependency versions. The installed identity must include its manifest.
     let sha = sha256_file(&gz);
-    let version = std::fs::read_to_string(manifest_dir.join("target").join(&port.stamp))
-        .map(|s| s.trim().chars().take(12).collect::<String>())
-        .unwrap_or_else(|_| sha.chars().take(12).collect());
+    let version = sha[..12].to_owned();
     let deps = if deps.is_empty() { "-".to_string() } else { deps.join(",") };
-    let line = format!("{} {version} {size} {sha} {file} {deps}\n", port.name);
+    let line = format!("{} {version} {size} {sha} {file} {deps}", port.name);
     built.insert(port.name.clone(), (line, version));
 }
 
@@ -202,7 +202,7 @@ pub(crate) fn write_boot(manifest_dir: &Path, out: &Path, arch: &str) {
 /// `run`, its command (`bin/custom/<name>`, else its first program there),
 /// and `needs`, its runtime dependencies at their versions (`deps`:
 /// `name@version`; `run-myos`, user/get-myos/run-myos).
-fn app_manifest(entries: &[Entry], name: &str, deps: &[String]) -> String {
+fn app_manifest(entries: &[Entry], name: &str, deps: &[String], requires: &str) -> String {
     let own = format!("bin/custom/{name}");
     let in_bin = format!("/{name}");
     let run = entries
@@ -214,7 +214,7 @@ fn app_manifest(entries: &[Entry], name: &str, deps: &[String]) -> String {
     if let Some(e) = run {
         text.push_str(&format!("run /{}\n", e.name));
     }
-    text.push_str(&format!("needs {}\n", deps.join(" ")));
+    text.push_str(&format!("needs {}\nrequires {requires}\n", deps.join(" ")));
     text
 }
 
@@ -391,9 +391,13 @@ fn test_mirror(dir: PathBuf, arch: &str) -> PathBuf {
     std::fs::create_dir_all(&out).unwrap();
     let index = format!("{arch}-index.txt");
     let mut rows = std::fs::read_to_string(dir.join(&index)).unwrap();
+    let abi = Release::of_build(root).abi;
     let mut fixtures = Vec::new();
     for e in std::fs::read_dir(root.join("user/get-myos/fixtures")).unwrap() {
-        if let Some(port) = ports::load_one(&e.unwrap().path(), ports::Role::Package) {
+        if let Some(mut port) = ports::load_one(&e.unwrap().path(), ports::Role::Package) {
+            if port.requires.is_empty() {
+                port.requires.push(format!("abi={abi}"));
+            }
             fixtures.push(port);
         }
     }
@@ -403,6 +407,7 @@ fn test_mirror(dir: PathBuf, arch: &str) -> PathBuf {
     for p in &fixtures {
         pack(root, &out, arch, &fixtures, p, &mut built);
         rows.push_str(&built[&p.name].0);
+        rows.push('\n');
         names.push_str(&format!("{}\n", p.name));
     }
     std::fs::write(out.join(index), rows).unwrap();
