@@ -289,7 +289,8 @@ fn arm_timer(count: u32) {
 }
 
 fn start_bsp_timer() {
-    let rate = measure_lapic();
+    // A delayed register read can spoil one sample on a busy host.
+    let rate = measure_lapic().or_else(measure_lapic);
     let count = match rate {
         Some(hz) if (1_000..=u64::from(u32::MAX / 2)).contains(&(hz / TICK_HZ)) => {
             let count = (hz / TICK_HZ) as u32;

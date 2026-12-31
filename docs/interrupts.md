@@ -47,7 +47,7 @@ can be inaccurate on that path.
 
 After the I/O APIC and FPU are ready, the bootstrap CPU measures the local
 APIC timer against the TSC for at least 20 ms. The serial log reports the
-rate and initial count for a 100 Hz tick. If measurement fails, the timer
+rate and initial count for a 100 Hz tick. If two measurements fail, the timer
 starts with a fallback count of 10,000,000. Secondary CPUs use the same
 count as the bootstrap CPU.
 
