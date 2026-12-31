@@ -39,11 +39,14 @@ and up the devices.
 ### x86_64 boot timer
 
 The bootstrap CPU reads the TSC rate from CPUID when available. Otherwise
-it times five 10 ms intervals on PIT channel 2. It takes the middle rate
-of the closest three samples that agree within 5%. If the PIT responded
-but the samples disagree, it takes five more and checks the combined set.
-Without a reliable rate it logs the samples and assumes 1 GHz. Timeouts
-can be inaccurate on that path.
+it times 10 ms intervals on PIT channel 2. It brackets the count write
+and gate opening with TSC reads, then brackets the rising edge from
+before the last low read until after the first high read. A sample is
+discarded if those two gaps together exceed 2% of the measured interval.
+The kernel takes the median of three rates that agree within 5%. After
+32 attempts without agreement it logs the samples (zero for a rejected
+or missing sample) and assumes 1 GHz. Timeouts can be inaccurate on that
+path.
 
 After the I/O APIC and FPU are ready, the bootstrap CPU measures the local
 APIC timer against the TSC for at least 20 ms. The serial log reports the

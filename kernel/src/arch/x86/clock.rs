@@ -127,15 +127,18 @@ mod x86clock {
             return;
         }
         let port61 = inb(0x61);
-        // Five samples normally suffice. On a busy host a vCPU can be
-        // descheduled across several PIT edges. Allow one more batch
-        // when we saw edges but could not establish a consistent rate.
-        let mut samples = [0; 10];
-        samples[..5].fill_with(|| pit_sample(port61));
-        let mut rate = super::super::calibration::pit_rate(samples);
-        if rate.is_none() && samples.iter().any(|&hz| hz != 0) {
-            samples[5..].fill_with(|| pit_sample(port61));
-            rate = super::super::calibration::pit_rate(samples);
+        // A busy host can delay several consecutive edges. Stop as soon
+        // as three vetted samples agree, but bound even a missing PIT.
+        let mut samples = [0; 32];
+        let mut rate = None;
+        for i in 0..samples.len() {
+            samples[i] = pit_sample(port61);
+            if samples[i] != 0 {
+                rate = super::super::calibration::pit_rate(samples);
+                if rate.is_some() {
+                    break;
+                }
+            }
         }
         outb(0x61, port61);
         if let Some(hz) = rate {
@@ -147,28 +150,33 @@ mod x86clock {
         TSC_BASE.store(rdtsc(), Ordering::Relaxed);
     }
 
-    /// Load channel 2 with the gate closed and the speaker off. Time from
-    /// opening the gate, and require OUT low before accepting a rising edge.
+    /// Bracket the final count write and gate opening together: some
+    /// virtual PITs start counting at the write, others at the gate.
     fn pit_sample(port61: u8) -> u64 {
         const PIT_HZ: u64 = 1_193_182;
         const COUNT: u16 = (PIT_HZ / 100) as u16;
         outb(0x61, port61 & !0x03);
         outb(0x43, 0xB0);
         outb(0x42, COUNT as u8);
+        let start = rdtsc();
         outb(0x42, (COUNT >> 8) as u8);
-        let t0 = rdtsc();
         outb(0x61, (port61 & !0x02) | 0x01);
+        let armed = rdtsc();
+        let mut last_low = armed;
         if inb(0x61) & 0x20 != 0 {
             return 0;
         }
-        // Bound even a missing PIT or a stopped TSC.
-        for spin in 0..1_000_000 {
+        // Timestamp *before* each low read: a VM can pause during the
+        // read itself or between that read and the first high one.
+        for _ in 0..1_000_000 {
+            let before = rdtsc();
             if inb(0x61) & 0x20 != 0 {
-                let ticks = rdtsc().wrapping_sub(t0);
+                let ticks = super::super::calibration::pit_ticks(start, armed, last_low, rdtsc());
                 return ticks.saturating_mul(PIT_HZ) / u64::from(COUNT);
             }
+            last_low = before;
             // Beyond 200M ticks the sample would exceed 20 GHz.
-            if spin % 1024 == 0 && rdtsc().wrapping_sub(t0) > 200_000_000 {
+            if before.wrapping_sub(start) > 200_000_000 {
                 break;
             }
             core::hint::spin_loop();
