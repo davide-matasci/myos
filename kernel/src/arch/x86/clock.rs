@@ -12,6 +12,10 @@ pub fn monotonic_ns() -> u64 {
 pub fn init() {
     x86clock::init();
     let hz = x86clock::tsc_hz();
+    if hz == 0 {
+        crate::console::status_warn("tsc: uncalibrated, assuming 1 GHz");
+        return;
+    }
     crate::console::status_info(&alloc::format!(
         "tsc: {} MHz ({})",
         hz / 1_000_000,
@@ -40,7 +44,7 @@ mod x86clock {
     use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
     /// TSC ticks per second; 0 until calibrated (then `now_ns` falls back to a
-    /// nominal 1 GHz, which only mis-scales timeouts during early boot).
+    /// nominal 1 GHz; timeouts may be inaccurate without calibration).
     static TSC_HZ: AtomicU64 = AtomicU64::new(0);
     static TSC_BASE: AtomicU64 = AtomicU64::new(0);
     /// Where the rate came from, for the boot log.
@@ -122,33 +126,54 @@ mod x86clock {
             TSC_BASE.store(rdtsc(), Ordering::Relaxed);
             return;
         }
-        const PIT_HZ: u64 = 1_193_182;
-        const WINDOW_MS: u64 = 10;
-        let count = (PIT_HZ * WINDOW_MS / 1000) as u16;
-        // Gate channel 2 on, speaker off.
         let port61 = inb(0x61);
-        outb(0x61, (port61 & !0x02) | 0x01);
-        outb(0x43, 0xB0); // channel 2, lobyte/hibyte, mode 0, binary
-        outb(0x42, count as u8);
-        outb(0x42, (count >> 8) as u8);
+        // Five samples normally suffice. On a busy host a vCPU can be
+        // descheduled across several PIT edges. Allow one more batch
+        // when we saw edges but could not establish a consistent rate.
+        let mut samples = [0; 10];
+        samples[..5].fill_with(|| pit_sample(port61));
+        let mut rate = super::super::calibration::pit_rate(samples);
+        if rate.is_none() && samples.iter().any(|&hz| hz != 0) {
+            samples[5..].fill_with(|| pit_sample(port61));
+            rate = super::super::calibration::pit_rate(samples);
+        }
+        outb(0x61, port61);
+        if let Some(hz) = rate {
+            TSC_HZ.store(hz, Ordering::Relaxed);
+            SOURCE.store(2, Ordering::Relaxed);
+        } else {
+            crate::console::status_warn(&alloc::format!("pit: no consistent TSC rate (Hz): {samples:?}"));
+        }
+        TSC_BASE.store(rdtsc(), Ordering::Relaxed);
+    }
+
+    /// Load channel 2 with the gate closed and the speaker off. Time from
+    /// opening the gate, and require OUT low before accepting a rising edge.
+    fn pit_sample(port61: u8) -> u64 {
+        const PIT_HZ: u64 = 1_193_182;
+        const COUNT: u16 = (PIT_HZ / 100) as u16;
+        outb(0x61, port61 & !0x03);
+        outb(0x43, 0xB0);
+        outb(0x42, COUNT as u8);
+        outb(0x42, (COUNT >> 8) as u8);
         let t0 = rdtsc();
-        let mut spins = 0u32;
-        while inb(0x61) & 0x20 == 0 {
-            spins += 1;
-            if spins > 50_000_000 {
-                break; // no PIT: keep the nominal scale
+        outb(0x61, (port61 & !0x02) | 0x01);
+        if inb(0x61) & 0x20 != 0 {
+            return 0;
+        }
+        // Bound even a missing PIT or a stopped TSC.
+        for spin in 0..1_000_000 {
+            if inb(0x61) & 0x20 != 0 {
+                let ticks = rdtsc().wrapping_sub(t0);
+                return ticks.saturating_mul(PIT_HZ) / u64::from(COUNT);
+            }
+            // Beyond 200M ticks the sample would exceed 20 GHz.
+            if spin % 1024 == 0 && rdtsc().wrapping_sub(t0) > 200_000_000 {
+                break;
             }
             core::hint::spin_loop();
         }
-        let t1 = rdtsc();
-        outb(0x61, port61 & !0x03);
-        let delta = t1.wrapping_sub(t0);
-        // Sanity: accept 50 MHz .. 20 GHz.
-        if spins <= 50_000_000 && delta > 500_000 && delta < 200_000_000 {
-            TSC_HZ.store(delta * (1000 / WINDOW_MS), Ordering::Relaxed);
-            SOURCE.store(2, Ordering::Relaxed);
-        }
-        TSC_BASE.store(rdtsc(), Ordering::Relaxed);
+        0
     }
 
     pub fn tsc_base() -> u64 {

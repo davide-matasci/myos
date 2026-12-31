@@ -36,6 +36,38 @@ controllers number their interrupts as the GIC does, which the interrupt
 entry relies on: SGI 0 and 1 are the IPIs, PPI 27 and 30 the timers, 32
 and up the devices.
 
+### x86_64 boot timer
+
+The bootstrap CPU reads the TSC rate from CPUID when available. Otherwise
+it times five 10 ms intervals on PIT channel 2. It takes the middle rate
+of the closest three samples that agree within 5%. If the PIT responded
+but the samples disagree, it takes five more and checks the combined set.
+Without a reliable rate it logs the samples and assumes 1 GHz. Timeouts
+can be inaccurate on that path.
+
+After the I/O APIC and FPU are ready, the bootstrap CPU measures the local
+APIC timer against the TSC for at least 20 ms. The serial log reports the
+rate and initial count for a 100 Hz tick. If measurement fails, the timer
+starts with a fallback count of 10,000,000. Secondary CPUs use the same
+count as the bootstrap CPU.
+
+Before starting the scheduler, the bootstrap CPU polls for a timer
+interrupt with interrupts enabled. Each attempt ends after one second
+on the guest clock or 20 million polls, whichever comes first. A missed
+tick prints the timer registers, APIC enable and priority state, and the
+pending and in-service bits for vectors 32 through 63. The kernel measures
+and arms the timer once more. A second timeout prints
+`[ FAIL ] interrupts: no LAPIC timer tick after retry` and halts.
+For a stalled VM, capture COM1 from the TSC line through the last
+`lapic timer` or `interrupts` line.
+
+Run the calibration tests on the host with
+
+```sh
+rustc --edition 2024 --test kernel/src/arch/x86/calibration.rs -o /tmp/myos-calibration
+/tmp/myos-calibration
+```
+
 ### GICv3
 
 The GICv3 driver runs the distributor with affinity routing and the CPU
