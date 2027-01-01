@@ -1,0 +1,51 @@
+virtio-drivers: use 32-bit writes for the PCI queue addresses
+
+VirtualBox rejects an eight-byte store in virtioMmioWrite. Keep the
+common configuration offsets and use the same low/high order as the
+crate's virtio-mmio transport. Derived from virtio-drivers (MIT).
+
+--- a/src/transport/pci.rs
++++ b/src/transport/pci.rs
+@@ -222 +222,9 @@
++// VirtualBox accepts at most 32 bits per PCI MMIO write. Program both
++// halves while the queue is disabled, including a zero upper half.
++fn write_queue_address(reg: UniqueMmioPointer<'_, [ReadPureWrite<u32>; 2]>, addr: PhysAddr) {
++    let [mut low, mut high] = reg.split();
++    low.write(addr as u32);
++    high.write((addr >> 32) as u32);
++}
++
+ impl Transport for PciTransport {
+@@ -284,5 +292,5 @@
+         field!(self.common_cfg, queue_size).write(size as u16);
+-        field!(self.common_cfg, queue_desc).write(descriptors);
+-        field!(self.common_cfg, queue_driver).write(driver_area);
+-        field!(self.common_cfg, queue_device).write(device_area);
++        write_queue_address(field!(self.common_cfg, queue_desc), descriptors);
++        write_queue_address(field!(self.common_cfg, queue_driver), driver_area);
++        write_queue_address(field!(self.common_cfg, queue_device), device_area);
+         field!(self.common_cfg, queue_enable).write(1);
+@@ -402,5 +410,5 @@
+     pub queue_notify_off: ReadPureWrite<u16>,
+-    pub queue_desc: ReadPureWrite<u64>,
+-    pub queue_driver: ReadPureWrite<u64>,
+-    pub queue_device: ReadPureWrite<u64>,
++    pub queue_desc: [ReadPureWrite<u32>; 2],
++    pub queue_driver: [ReadPureWrite<u32>; 2],
++    pub queue_device: [ReadPureWrite<u32>; 2],
+ }
+@@ -518,2 +526,14 @@
+     #[test]
++    fn pci_queue_addresses() {
++        assert_eq!(core::mem::offset_of!(CommonCfg, queue_desc), 0x20);
++        assert_eq!(core::mem::offset_of!(CommonCfg, queue_driver), 0x28);
++        assert_eq!(core::mem::offset_of!(CommonCfg, queue_device), 0x30);
++        let mut reg = [ReadPureWrite(0), ReadPureWrite(0)];
++        write_queue_address((&mut reg).into(), 0x1234_5678_9abc_d000);
++        assert_eq!(reg, [ReadPureWrite(0x9abc_d000), ReadPureWrite(0x1234_5678)]);
++        write_queue_address((&mut reg).into(), 0x1000);
++        assert_eq!(reg, [ReadPureWrite(0x1000), ReadPureWrite(0)]);
++    }
++
++    #[test]
+     fn transitional_device_ids() {
