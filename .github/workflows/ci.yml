@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     # In the container for its sh and the shells the check asks (yash).
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 15
     steps:

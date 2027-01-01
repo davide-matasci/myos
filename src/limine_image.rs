@@ -141,6 +141,10 @@ impl LimineFiles {
 }
 
 pub fn fetch_limine(cache_dir: &Path) -> LimineFiles {
+    // One thread at a time: `packages::build_all` packs the arches in
+    // parallel, and each would download to the same file.
+    static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _fetch = FETCH.lock().expect("another thread failed to fetch Limine");
     fs::create_dir_all(cache_dir).expect("create limine cache");
     let marker = cache_dir.join("BOOTX64.EFI");
     if !marker.is_file() {
