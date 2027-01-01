@@ -1,7 +1,7 @@
 # Build (and push) the reusable CI container image from the repo-root
 # Dockerfile. Kept as an INDEPENDENT workflow on purpose:
 #   - push to master/main + workflow_dispatch on master/main: build AND push
-#     ghcr.io/davide-matasci/myos-ci:latest (with gha layer cache).
+#     ghcr.io/my2791/myos-ci:latest (with gha layer cache).
 #   - pull_request and dispatches of other refs: build ONLY (no push, no GHCR
 #     login) so unreviewed code cannot mutate the shared image registry.
 #
@@ -53,7 +53,7 @@ jobs:
           context: .
           file: Dockerfile
           push: false
-          tags: ghcr.io/davide-matasci/myos-ci:latest
+          tags: ghcr.io/my2791/myos-ci:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -92,6 +92,6 @@ jobs:
           context: .
           file: Dockerfile
           push: true
-          tags: ghcr.io/davide-matasci/myos-ci:latest
+          tags: ghcr.io/my2791/myos-ci:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
