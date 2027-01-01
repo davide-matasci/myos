@@ -40,6 +40,20 @@ devices itself: both change the memory map while the other CPUs run.
 That is legitimate, and QEMU 10.1 and 10.2 mishandle it
 (`docs/testing.md`, "QEMU versions").
 
+### Virtio PCI queues
+
+The block, SCSI, sound and network modules share a patched
+`virtio-drivers` PCI transport. VirtualBox rejects an eight-byte register
+write during queue setup. Each address at offset `0x20`, `0x28` or `0x30`
+in the common configuration is written as two 32-bit words, low then
+high, before enabling the queue. The separate virtio-mmio transport
+already uses this order.
+
+`kernel/build.rs` prepares the pinned crate automatically. Before building
+a virtio module on its own, run `./modules/virtio/crate/prepare.sh`.
+To test the register layout and both halves of an address on the host,
+run `cargo test --manifest-path target/virtio-drivers-myos/Cargo.toml --lib transport::pci::tests`.
+
 ## I/O BARs
 
 A module reaches a function's I/O BAR (UHCI's registers, for example)

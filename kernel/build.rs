@@ -41,10 +41,15 @@ const MODULES: &[(&str, &str)] = &[
     ("linux", "linux"),
 ];
 
-/// A module's script to run before its build (repo-relative), as a user
-/// program's `PORT_PREPARE`: the acpi crate with myos's patches, which the
-/// acpi module's `[patch.crates-io]` names.
-const MODULE_PREPARE: &[(&str, &str)] = &[("acpi", "modules/acpi/crate/prepare.sh")];
+/// Prepare patched crates before Cargo resolves the module's dependencies.
+const VIRTIO_PREPARE: &str = "modules/virtio/crate/prepare.sh";
+const MODULE_PREPARE: &[(&str, &str)] = &[
+    ("acpi", "modules/acpi/crate/prepare.sh"),
+    ("virtio_blk", VIRTIO_PREPARE),
+    ("virtio_scsi", VIRTIO_PREPARE),
+    ("virtio_sound", VIRTIO_PREPARE),
+    ("virtio_net", VIRTIO_PREPARE),
+];
 
 fn main() {
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -71,6 +76,7 @@ fn main() {
     // initramfs (`/lib/modules`: the kernel loads the boot ones from there,
     // `insmod` the others). The kernel embeds none of them.
     let repo = manifest.join("..");
+    println!("cargo:rerun-if-changed={}", repo.join("modules/virtio").display());
     for &(dir, bin) in MODULES {
         if let Some((_, script)) = MODULE_PREPARE.iter().find(|(d, _)| *d == dir) {
             prepare(&repo, script, bin);
