@@ -4,4 +4,4 @@
 channel = "nightly-2026-07-26"
 version = "pending"
 triples = ["x86_64-unknown-myos", "aarch64-unknown-myos"]
-repository = "https://github.com/davide-matasci/myos"
+repository = "https://github.com/my2791/myos"

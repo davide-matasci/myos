@@ -84,7 +84,7 @@ The doc must explain:
 
 - Designated target maintainers (CC on target-specific PRs)
 - myos CI boots BIOS/UEFI/aarch64/riscv64 and types `heap` for the same `std ok` needles on every arch
-- Point upstream reviewers at https://github.com/davide-matasci/myos CI
+- Point upstream reviewers at https://github.com/my2791/myos CI
 
 ### 5. Suggested PR sequence
 

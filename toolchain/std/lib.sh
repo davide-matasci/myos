@@ -129,7 +129,7 @@ myos_write_sysroot_manifest() (
 channel = "$MYOS_NIGHTLY"
 version = "$version"
 triples = [$(printf '"%s", ' $MYOS_SYSROOT_TRIPLES | sed 's/, $//')]
-repository = "https://github.com/davide-matasci/myos"
+repository = "https://github.com/my2791/myos"
 pal_hash = "$version"
 EOF
 )

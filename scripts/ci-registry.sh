@@ -28,7 +28,7 @@
 # Env:
 #   GITHUB_TOKEN              required for private GHCR; pull is anonymous only when unset
 #   GITHUB_ACTOR              oras login user (fallback: GITHUB_REPOSITORY_OWNER)
-#   GITHUB_REPOSITORY         owner/repo (default davide-matasci/myos)
+#   GITHUB_REPOSITORY         owner/repo (default my2791/myos)
 #   MYOS_CI_REGISTRY_PUSH     false/0 skips push (pull requests: their jobs
 #                             have no token that writes to the registry)
 #   MYOS_CI_STORE             a directory of pieces the earlier jobs of the
@@ -206,7 +206,7 @@ lower() {
 }
 
 repo_lower() {
-  lower "${GITHUB_REPOSITORY:-davide-matasci/myos}"
+  lower "${GITHUB_REPOSITORY:-my2791/myos}"
 }
 
 registry_ref() {
@@ -350,7 +350,7 @@ oras_login() (
     return 0
   fi
   token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
-  user="${GITHUB_ACTOR:-${GITHUB_REPOSITORY_OWNER:-${GITHUB_REPOSITORY:-davide-matasci/myos}}}"
+  user="${GITHUB_ACTOR:-${GITHUB_REPOSITORY_OWNER:-${GITHUB_REPOSITORY:-my2791/myos}}}"
   user="${user%%/*}"
   user="$(lower "$user")"
   if [ -z "$token" ] || [ -z "$user" ]; then
@@ -435,7 +435,7 @@ try_public_package() (
   port="$1"
   token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
   [ -n "$token" ] || return 0
-  owner="${GITHUB_REPOSITORY_OWNER:-${GITHUB_REPOSITORY:-davide-matasci/myos}}"; owner="${owner%%/*}"
+  owner="${GITHUB_REPOSITORY_OWNER:-${GITHUB_REPOSITORY:-my2791/myos}}"; owner="${owner%%/*}"
   pkg="$(package_name "$port")"
   enc="$(printf '%s\n' "$pkg" | sed 's|/|%2F|g')"
   for url in \

@@ -26,7 +26,7 @@ if [ -z "$D" ]; then
 fi
 R=$D/alpine
 SRC=/src/myos
-URL=https://github.com/davide-matasci/myos
+URL=https://github.com/my2791/myos
 ARCH=x86_64
 TARGET=$ARCH-unknown-none
 

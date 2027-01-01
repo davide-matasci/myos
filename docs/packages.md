@@ -300,7 +300,7 @@ On master (a push or the daily run), once the build, the boots and the
 ISO passed, the `publish` job of `ci-runtime.yml` uploads `target/packages/*` and
 `myos-x86_64.iso` to the rolling prerelease **`rolling`** and moves its
 tag to the published commit. It is the default system mirror
-(`https://github.com/davide-matasci/myos/releases/download/rolling`).
+(`https://github.com/my2791/myos/releases/download/rolling`).
 
 The rolling mirror supplies system upgrades and installation media.
 The app mirror is published independently by myos-packages.
@@ -318,7 +318,7 @@ token cannot write releases), nor does one that changes only
 documentation (no boot runs).
 
 ```sh
-m=https://github.com/davide-matasci/myos/releases/download/pr-735
+m=https://github.com/my2791/myos/releases/download/pr-735
 get-myos -m $m --upgrade && reboot    # the system (no Linux layer: the ISO has it)
 ```
 
