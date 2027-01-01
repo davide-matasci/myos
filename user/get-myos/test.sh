@@ -21,7 +21,7 @@ get_myos_mirrors() (
 	R=/tmp/get-myos-mirrors
 	db=$R/.get-myos
 	apps=https://github.com/my2791/myos-packages/releases/latest/download
-	os=https://github.com/davide-matasci/myos/releases/download/rolling
+	os=https://github.com/my2791/myos/releases/download/rolling
 	rm -rf "$R"
 	mkdir "$R" || exit 1
 	cat > "$R/curl" <<-'EOF'

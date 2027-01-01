@@ -97,7 +97,7 @@
 #endif
 
 #define APP_MIRROR "https://github.com/my2791/myos-packages/releases/latest/download"
-#define SYSTEM_MIRROR "https://github.com/davide-matasci/myos/releases/download/rolling"
+#define SYSTEM_MIRROR "https://github.com/my2791/myos/releases/download/rolling"
 
 /* The running system's release (src/release.rs), written by the image build. */
 #ifndef MYOS_RELEASE_FILE

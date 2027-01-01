@@ -91,7 +91,7 @@ written by Eric Young (eay@cryptsoft.com).
 
 If you received a myos image or ISO from the maintainers and would like these
 sources on a physical medium, or cannot download them from the locations above,
-open an issue at https://github.com/davide-matasci/myos/issues. For at
+open an issue at https://github.com/my2791/myos/issues. For at
 least three years after distributing an image, the maintainers will provide a
 copy of the corresponding source of those components, for a charge no more
 than the cost of physically performing the distribution.

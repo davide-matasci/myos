@@ -2,12 +2,12 @@
 
 **Tier:** 3
 
-**Maintainers:** myos developers ([myos repository](https://github.com/davide-matasci/myos))
+**Maintainers:** myos developers ([myos repository](https://github.com/my2791/myos))
 
 ## Overview
 
 `*-unknown-myos` targets compile Rust userspace programs for
-[myos](https://github.com/davide-matasci/myos), a small `no_std` kernel with
+[myos](https://github.com/my2791/myos), a small `no_std` kernel with
 a minimal syscall ABI (write, exit, read, close, brk, open, fork, exec, wait,
 listdir).
 
@@ -36,7 +36,7 @@ and PAL grow.
 Until this target lands in upstream Rust, build the myos patched sysroot:
 
 ```sh
-git clone https://github.com/davide-matasci/myos
+git clone https://github.com/my2791/myos
 cd myos
 ./toolchain/std/fetch-sysroot.sh
 cargo +nightly build -Z unstable-options -Z json-target-spec \
