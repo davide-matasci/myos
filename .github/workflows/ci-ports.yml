@@ -46,7 +46,7 @@ jobs:
     # In the container for its sh: the runner's own (dash 0.5.12) has no
     # pipefail, which the scripts set.
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 15
     steps:
@@ -68,7 +68,7 @@ jobs:
     # The same container (and so the same workspace path) as the jobs that
     # build: a port's input hash includes the paths sha256sum prints.
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 5
     outputs:
@@ -91,7 +91,7 @@ jobs:
   sysroot:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 45
     needs: [plan, wire-myos]
@@ -146,7 +146,7 @@ jobs:
   newlib:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 45
     needs: [plan, wire-myos]
@@ -186,7 +186,7 @@ jobs:
   ports:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     # The port's own limit (PORT_TIMEOUT, docs/ports.md).
     timeout-minutes: ${{ matrix.timeout }}
@@ -260,7 +260,7 @@ jobs:
   replan:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     timeout-minutes: 5
     needs: [plan, wire-myos, sysroot, newlib, ports]
@@ -299,7 +299,7 @@ jobs:
   ports-after:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/davide-matasci/myos-ci:latest
+      image: ghcr.io/my2791/myos-ci:latest
       options: -e HOME=/root
     # The port's own limit (PORT_TIMEOUT, docs/ports.md).
     timeout-minutes: ${{ matrix.timeout }}
