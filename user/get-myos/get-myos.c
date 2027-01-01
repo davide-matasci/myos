@@ -98,6 +98,8 @@
 
 #define APP_MIRROR "https://github.com/my2791/myos-packages/releases/latest/download"
 #define SYSTEM_MIRROR "https://github.com/my2791/myos/releases/download/rolling"
+/* SYSTEM_MIRROR before the repository moved: app roots still have it saved. */
+#define OLD_SYSTEM_MIRROR "https://github.com/davide-matasci/myos/releases/download/rolling"
 
 /* The running system's release (src/release.rs), written by the image build. */
 #ifndef MYOS_RELEASE_FILE
@@ -2334,7 +2336,7 @@ static int select_mirror(const char *m, int boot_op) {
     }
     if (m == NULL || m[0] == '\0') {
         m = boot_op ? SYSTEM_MIRROR : APP_MIRROR;
-        if (saved[0] != '\0' && strcmp(saved, SYSTEM_MIRROR) != 0) {
+        if (saved[0] != '\0' && strcmp(saved, SYSTEM_MIRROR) != 0 && strcmp(saved, OLD_SYSTEM_MIRROR) != 0) {
             m = saved;
         }
     }

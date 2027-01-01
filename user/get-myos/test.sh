@@ -40,12 +40,15 @@ get_myos_mirrors() (
 	get-myos -l || exit 1
 	[ "$(cat "$db/mirror")" = "$apps" ] || exit 1
 
-	# A cached OS index must be replaced even without -u.
-	echo "$os" > "$db/mirror"
-	echo '# myos release=1 abi=1' > "$db/index"
-	get-myos -l > "$R/log" || exit 1
-	grep -q '^mirror: release 42 ' "$R/log" || exit 1
-	[ "$(cat "$db/mirror")" = "$apps" ] || exit 1
+	# A cached OS index must be replaced even without -u, also one from
+	# the OS mirror's address before the repository moved.
+	for saved in "$os" https://github.com/davide-matasci/myos/releases/download/rolling; do
+		echo "$saved" > "$db/mirror"
+		echo '# myos release=1 abi=1' > "$db/index"
+		get-myos -l > "$R/log" || exit 1
+		grep -q '^mirror: release 42 ' "$R/log" || exit 1
+		[ "$(cat "$db/mirror")" = "$apps" ] || exit 1
+	done
 
 	MYOS_MIRROR=custom get-myos -m pinned -l || exit 1
 	get-myos -u -l || exit 1
