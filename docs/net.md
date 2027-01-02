@@ -345,8 +345,11 @@ A connection reaches the listener only once its handshake is done, as
 Linux's accept returns only completed handshakes. Until then netd holds
 it:
 
-- up to 64 half-open connections in all, past which a SYN gets a reset;
-  one without the final ACK is aborted after 15 s;
+- 64 places shared by half-open connections and completed ones waiting
+  for queue space. The last eight admit only local ports with fewer than
+  two entries each, counting all listeners on the port together. This
+  leaves room for SSH when HTTP and HTTPS are busy. Excess connections
+  are reset. A handshake without the final ACK expires after 15 s;
 - two completed connections per listener wait for accept, and up to 32
   more queue in netd, accepted in the order they completed; past that
   they are reset;

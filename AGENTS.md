@@ -88,6 +88,8 @@ scripts/local-ci.sh [bios|uefi|aarch64|riscv64] [mini|full]   # the same with OO
 cargo test -p myos-abi -p ps2-scancode -p ext2fs -p fatvol -p sdio -p iwx -p mtw -p bwfm -p wpa   # host unit tests (ext2fs needs e2fsprogs, fatvol dosfstools and mtools)
 rustc --edition 2024 --test kernel/src/arch/x86/calibration.rs -o target/test-calibration
 target/test-calibration
+rustc --edition 2024 --test user/netd/src/backlog.rs -o target/test-backlog
+target/test-backlog
 cargo test --manifest-path target/smoltcp-myos/Cargo.toml --lib   # netd's patched smoltcp (user/net/smoltcp/prepare.sh lays it out)
 cargo test --manifest-path user/mkinitramfs/Cargo.toml          # the packer myos runs on itself
 ```
