@@ -117,15 +117,6 @@ const TICK_MS: u64 = 1;
 /// at the accept. Linux gives an orphaned connection about as long
 /// (tcp_fin_timeout).
 const CLOSE_GRACE: Duration = Duration::from_secs(60);
-/// How long an incoming connection may take to complete its handshake.
-/// netd answers a SYN with its SYN-ACK and keeps the half-open connection
-/// to itself until the peer's ACK makes it a conversation; an ACK that
-/// never comes (a scanner probing the port, a SYN flood with forged
-/// sources: a public host sees them all day) ends it here, the
-/// retransmitted SYN-ACKs unanswered. Linux gives up after about a minute
-/// (tcp_synack_retries); a client that is there answers within a round
-/// trip.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Completed connections one listener may have waiting for its queue
 /// ([`queue_full`]): half the backlog, so that a server that stopped
 /// taking its connections leaves the other ports their handshakes. Past
@@ -1079,7 +1070,7 @@ fn close_listener(
         !idle
     });
     if let Some(h) = landed {
-        if backlog_room(convs, handshakes, i) {
+        if backlog_room(convs, sockets, handshakes, i, h) {
             handshakes.push(Handshake { handle: h, listener: i as u16, since: now, waited: false });
         } else {
             reset_socket(sockets, lingering, h);
@@ -1800,9 +1791,32 @@ fn queued(convs: &[Conv; MAX_CONV], n: usize) -> bool {
     convs.iter().any(|c| c.accepted == Some(n as u16) || c.accepted_pending == Some(n as u16))
 }
 
-fn backlog_room(convs: &[Conv], handshakes: &[Handshake], listener: usize) -> bool {
+fn backlog_room(
+    convs: &[Conv],
+    sockets: &SocketSet<'_>,
+    handshakes: &[Handshake],
+    listener: usize,
+    handle: SocketHandle,
+) -> bool {
+    let port = convs[listener].listen_port;
     let ports = handshakes.iter().map(|hs| convs[hs.listener as usize].listen_port);
-    backlog::admits(ports, convs[listener].listen_port)
+    if !backlog::admits(ports, port) {
+        return false;
+    }
+    // A handshake may have completed since the last pass, including
+    // during listener handover. Only charge sockets still awaiting ACK.
+    let source = |h| {
+        let s = sockets.get::<tcp::Socket>(h);
+        if s.state() != tcp::State::SynReceived {
+            return None;
+        }
+        s.remote_endpoint().map(|peer| peer.addr)
+    };
+    let Some(peer) = source(handle) else { return true };
+    let pending = handshakes.iter().filter_map(|hs| {
+        Some((convs[hs.listener as usize].listen_port, source(hs.handle)?))
+    });
+    backlog::admits_source(handshakes.len(), port, peer, pending)
 }
 
 /// The completed connections among `handshakes` waiting for listener `l`'s
@@ -1858,6 +1872,7 @@ fn pump_accepts(
             }
         }
     }
+    let timeout = Duration::from_secs(backlog::timeout_secs(handshakes.len()));
     let mut k = 0;
     while k < handshakes.len() {
         let Handshake { handle: h, listener, since, .. } = handshakes[k];
@@ -1869,7 +1884,7 @@ fn pump_accepts(
             // health check that said its piece and left): accept returns
             // it, as on Linux, and its user reads what came and the end.
             tcp::State::Established | tcp::State::CloseWait => true,
-            tcp::State::SynReceived if listening && now - since < HANDSHAKE_TIMEOUT => {
+            tcp::State::SynReceived if listening && now - since < timeout => {
                 k += 1;
                 continue;
             }
@@ -1935,7 +1950,7 @@ fn pump_accepts(
             if !hand_off(convs, sockets, lingering, nics, chan, l, h) {
                 reset_socket(sockets, lingering, h);
             }
-        } else if backlog_room(convs, handshakes, l)
+        } else if backlog_room(convs, sockets, handshakes, l, h)
             && (!done || waiting(handshakes, sockets, l) < ACCEPT_WAIT)
         {
             handshakes.push(Handshake { handle: h, listener: l as u16, since: now, waited: done });
