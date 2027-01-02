@@ -341,22 +341,28 @@ Closing the listener in another thread ends the `accept` with `EBADF`,
 where Linux goes on waiting for a connection (the Linux layer too); if its
 fd is another file's by then, once that one is ready.
 
-A connection reaches the listener only once its handshake is done, as
-Linux's accept returns only completed handshakes. Until then netd holds
-it:
+As on Linux, accept returns only completed handshakes. Until then netd
+manages a shared queue.
 
-- 64 places shared by half-open connections and completed ones waiting
+- The queue has 64 places for half-open connections and completed ones waiting
   for queue space. The last eight admit only local ports with fewer than
   two entries each, counting all listeners on the port together. This
   leaves room for SSH when HTTP and HTTPS are busy. Excess connections
-  are reset. A handshake without the final ACK expires after 15 s;
-- two completed connections per listener wait for accept, and up to 32
+  are reset.
+- At 16 or more entries, a new half-open connection is refused if two
+  unfinished handshakes already share its source IP and local port.
+  Clients behind the same NAT share this allowance. Existing entries
+  stay in place and completed handshakes stop counting toward it.
+- A handshake without the final ACK expires after 15 s. When a pass starts
+  with at least 32 entries, netd expires all unfinished handshakes aged
+  4 s or more on that pass. Completed connections keep their queue order.
+- Two completed connections per listener wait for accept, and up to 32
   more queue in netd, accepted in the order they completed; past that
-  they are reset;
-- a connection whose peer already closed it is still accepted, with what
+  they are reset.
+- A connection whose peer already closed it is still accepted, with what
   it sent.
 
-So scanners and SYN floods never reach the server or pin an index. No
+Half-open connections do not occupy a conversation index. No
 boot test leaves a handshake half-open: QEMU's user networking completes
 it itself (issue #480).
 
