@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod backlog;
 mod lo;
 mod nics;
 
@@ -125,16 +126,11 @@ const CLOSE_GRACE: Duration = Duration::from_secs(60);
 /// (tcp_synack_retries); a client that is there answers within a round
 /// trip.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Half-open connections kept at a time, with the completed ones waiting
-/// for room in their listener's queue, every listener together (each
-/// holds a socket's buffers, 96 KiB); past this a SYN is answered with a
-/// reset, as Linux drops a SYN when its queue is full.
-const SYN_BACKLOG: usize = 64;
 /// Completed connections one listener may have waiting for its queue
 /// ([`queue_full`]): half the backlog, so that a server that stopped
 /// taking its connections leaves the other ports their handshakes. Past
 /// this a completed connection is reset, as it always was past two.
-const ACCEPT_WAIT: usize = SYN_BACKLOG / 2;
+const ACCEPT_WAIT: usize = backlog::SYN_BACKLOG / 2;
 /// Closed connections kept in TIME-WAIT at a time. The side that closed
 /// first keeps its socket, buffers and all (96 KiB), for smoltcp's 10 s of
 /// TIME-WAIT; a burst of short connections (a test's dozens over loopback,
@@ -1082,14 +1078,14 @@ fn close_listener(
         }
         !idle
     });
-    convs[i] = Conv::EMPTY;
     if let Some(h) = landed {
-        if handshakes.len() < SYN_BACKLOG {
+        if backlog_room(convs, handshakes, i) {
             handshakes.push(Handshake { handle: h, listener: i as u16, since: now, waited: false });
         } else {
             reset_socket(sockets, lingering, h);
         }
     }
+    convs[i] = Conv::EMPTY;
     handshakes.retain_mut(|hs| {
         if hs.listener as usize != i {
             return true;
@@ -1804,6 +1800,11 @@ fn queued(convs: &[Conv; MAX_CONV], n: usize) -> bool {
     convs.iter().any(|c| c.accepted == Some(n as u16) || c.accepted_pending == Some(n as u16))
 }
 
+fn backlog_room(convs: &[Conv], handshakes: &[Handshake], listener: usize) -> bool {
+    let ports = handshakes.iter().map(|hs| convs[hs.listener as usize].listen_port);
+    backlog::admits(ports, convs[listener].listen_port)
+}
+
 /// The completed connections among `handshakes` waiting for listener `l`'s
 /// queue ([`queue_full`]).
 fn waiting(handshakes: &[Handshake], sockets: &SocketSet<'_>, l: usize) -> usize {
@@ -1934,7 +1935,7 @@ fn pump_accepts(
             if !hand_off(convs, sockets, lingering, nics, chan, l, h) {
                 reset_socket(sockets, lingering, h);
             }
-        } else if handshakes.len() < SYN_BACKLOG
+        } else if backlog_room(convs, handshakes, l)
             && (!done || waiting(handshakes, sockets, l) < ACCEPT_WAIT)
         {
             handshakes.push(Handshake { handle: h, listener: l as u16, since: now, waited: done });
